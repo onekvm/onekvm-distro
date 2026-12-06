@@ -54,6 +54,14 @@ jobs:
               exit 1
             fi
           done < kas/components.lock
+          while IFS='|' read -r key repo url commit layer recipes branch extra machines; do
+            case "$key" in ''|'#'*) continue ;; esac
+            case ",$machines," in *,onekvm-qemux86-64,*) ;; *) continue ;; esac
+            if ! git -C "$ONEKVM_WORKSPACE_DIR/$repo" cat-file -e "$commit^{commit}"; then
+              echo "Required component commit is missing: $repo $commit"
+              exit 1
+            fi
+          done < kas/components-machines.lock
 
       - name: Build and run complete acceptance matrix
         working-directory: workspace/onekvm-distro

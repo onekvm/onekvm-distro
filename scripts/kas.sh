@@ -191,14 +191,15 @@ COMPONENT_LOCK=$REPO_DIR/kas/components.lock
 MACHINE_COMPONENT_LOCK=$REPO_DIR/kas/components-machines.lock
 EXTENSION_COMPONENT_LOCK=$REPO_DIR/kas/components-extensions.lock
 PRIVATE_COMPONENT_LOCK=$WORKSPACE_DIR/meta-onekvm-private/conf/components.lock
-DEBUG_COMPONENT_LOCK=/dev/null
+DEBUG_MACHINE_COMPONENT_LOCK=/dev/null
+DEBUG_EXTENSION_COMPONENT_LOCK=/dev/null
 if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     # The fixed base layers are shared by the machine configurations. Match
     # the other layers by machine, requested recipes, providers or debug repos.
     component_machine=$ONEKVM_MACHINE
     # These standalone configurations do not include the system userspace.
     case "${2:-}" in
-        *-kernel.yml|*/nanokvm-pro-firmware.yml|*/picokvm-firmware.yml) component_machine= ;;
+        *-kernel.yml|*/nanokvm-firmware.yml|*/nanokvm-pro-firmware.yml|*/picokvm-firmware.yml) component_machine= ;;
     esac
     if [ -r "$PRIVATE_COMPONENT_LOCK" ]; then
         selected_private_lock=$PRIVATE_COMPONENT_LOCK
@@ -247,7 +248,8 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     done
 else
     # Debug overrides still need the recipe mapping when layer loading is off.
-    DEBUG_COMPONENT_LOCK=$EXTENSION_COMPONENT_LOCK
+    DEBUG_MACHINE_COMPONENT_LOCK=$MACHINE_COMPONENT_LOCK
+    DEBUG_EXTENSION_COMPONENT_LOCK=$EXTENSION_COMPONENT_LOCK
 fi
 
 {
@@ -529,7 +531,7 @@ if [ -n "$DEBUG_SOURCES" ]; then
                     exit 2
                 print $6
             }
-        ' "$COMPONENT_LOCK" "$DEBUG_COMPONENT_LOCK") || {
+        ' "$COMPONENT_LOCK" "$DEBUG_MACHINE_COMPONENT_LOCK" "$DEBUG_EXTENSION_COMPONENT_LOCK") || {
             echo "duplicate component repository in $COMPONENT_LOCK: $source_repo" >&2
             exit 2
         }
@@ -666,7 +668,7 @@ if [ -n "$DEBUG_SOURCES" ]; then
                     ;;
                 *)
                     echo "unsupported ONEKVM_DEBUG_WORKTREES entry: $source_repo" >&2
-                    echo "supported entries: repositories in kas/components.lock, onekvm-core, onekvm-ui, onekvm-virtual-target, onekvm-recovery, onekvm-video-v4l2, onekvm-system-lifecycle, onekvm-nanokvm-machine, onekvm-nanokvm-pro-machine, onekvm-nanokvm-go-machine, onekvm-picokvm-machine, onekvm-video-ax630c, onekvm-video-rk-mpp, onekvm-screen-display, onekvm-extension-screen-display, osdrv-sg200x, linux-6.18-sg200x, linux-6.18-ax620e, linux-6.18-rv1106, ax620e_sdk, onekvm-u-boot, linux-sg2002-cryptodma, onekvm-lazy-cma, onekvm-npu, osdrv-ax620e, onekvm-extension-cloud, onekvm-extension-hid-macro, onekvm-extension-terminal, onekvm-extension-hdmi-loopout, onekvm-extension-carplay, onekvm-extension-example, onekvm-extension-recall, onekvm-extension-screen-elements, onekvm-extension-screen-diff, onekvm-extension-mqtt, screenFetch" >&2
+                    echo "supported entries: repositories in kas/components*.lock, onekvm-core, onekvm-ui, onekvm-virtual-target, onekvm-recovery, onekvm-video-v4l2, onekvm-system-lifecycle, onekvm-nanokvm-machine, onekvm-nanokvm-pro-machine, onekvm-nanokvm-go-machine, onekvm-picokvm-machine, onekvm-video-ax630c, onekvm-video-rk-mpp, onekvm-screen-display, onekvm-extension-screen-display, osdrv-sg200x, linux-6.18-sg200x, linux-6.18-ax620e, linux-6.18-rv1106, ax620e_sdk, onekvm-u-boot, linux-sg2002-cryptodma, onekvm-lazy-cma, onekvm-npu, osdrv-ax620e, onekvm-extension-cloud, onekvm-extension-hid-macro, onekvm-extension-terminal, onekvm-extension-hdmi-loopout, onekvm-extension-carplay, onekvm-extension-example, onekvm-extension-recall, onekvm-extension-screen-elements, onekvm-extension-screen-diff, onekvm-extension-mqtt, screenFetch" >&2
                     exit 2
                     ;;
             esac

@@ -146,8 +146,8 @@ for event in ('start', 'end'):
         self.assertEqual(len(calls), 1)
         calls = self.successful_calls('build', 'package', 'virtual/kernel')
         self.assertEqual(calls[0]['args'][-1], 'bitbake -c package_write_ipk virtual/kernel virtual/kernel:do_rm_work')
-        calls = self.successful_calls('build', 'extension', 'samba', 'host', 'wireguard', jobs=True)
-        self.assertEqual(calls[0]['args'][-1], 'bitbake -c package_write_ipk onekvm-extension-samba onekvm-samba-runtime onekvm-extension-host onekvm-extension-wireguard onekvm-extension-samba:do_rm_work onekvm-samba-runtime:do_rm_work onekvm-extension-host:do_rm_work onekvm-extension-wireguard:do_rm_work')
+        calls = self.successful_calls('build', 'extension', 'samba', 'host', 'wireguard', 'nanokvm-oled', jobs=True)
+        self.assertEqual(calls[0]['args'][-1], 'bitbake -c package_write_ipk onekvm-extension-samba onekvm-samba-runtime onekvm-extension-host onekvm-extension-wireguard onekvm-extension-nanokvm-oled onekvm-extension-samba:do_rm_work onekvm-samba-runtime:do_rm_work onekvm-extension-host:do_rm_work onekvm-extension-wireguard:do_rm_work onekvm-extension-nanokvm-oled:do_rm_work')
         self.assertEqual(len(calls), 1)
 
     def test_private_extension_ids_resolve_to_component_targets(self):

@@ -47,10 +47,12 @@ PACKAGE_ALIASES := mmf rk-mpp
 
 comma := ,
 COMPONENT_LOCK := $(REPO_DIR)/kas/components.lock
+MACHINE_COMPONENT_LOCK := $(REPO_DIR)/kas/components-machines.lock
 EXTENSION_COMPONENT_LOCK := $(REPO_DIR)/kas/components-extensions.lock
 PRIVATE_COMPONENT_LOCK := $(WORKSPACE)/meta-onekvm-private/conf/components.lock
 component-extensions = $(shell if [ -r '$(1)' ]; then awk -F '|' '/^[[:space:]]*(#|$$)/{next} NF>=6 {printf "%s@%s ", $$1, $$6}' '$(1)'; fi)
 COMPONENT_EXTENSIONS := $(call component-extensions,$(COMPONENT_LOCK)) \
+	$(call component-extensions,$(MACHINE_COMPONENT_LOCK)) \
 	$(call component-extensions,$(EXTENSION_COMPONENT_LOCK)) \
 	$(call component-extensions,$(PRIVATE_COMPONENT_LOCK))
 $(foreach rec,$(COMPONENT_EXTENSIONS),$(eval EXTENSION_RECIPES_$(firstword $(subst @, ,$(rec))) := $(subst $(comma), ,$(lastword $(subst @, ,$(rec))))))

@@ -97,7 +97,11 @@ class KasStateTests(unittest.TestCase):
         self.assertIn('BBLAYERS:append = " /sources/example/oe-recipes"', config)
 
     def test_component_local_mirror_overrides_the_mmf_modules_source(self):
-        lock = REPO / "kas/components.lock"
+        mmf = next(line.split("|") for line in
+                   (REPO / "kas/components-machines.lock").read_text().splitlines()
+                   if line.startswith("video-soph-mmf|"))
+        lock = self.root / "mmf.lock"
+        lock.write_text("|".join(mmf[:7]) + "\n")
         output = self.root / "components.yml"
         generator = REPO / "scripts/generate-component-kas.sh"
         recipe = "onekvm-video-soph-mmf-modules"
@@ -148,6 +152,12 @@ class KasStateTests(unittest.TestCase):
         for line in (REPO / "kas/components.lock").read_text().splitlines():
             if line and not line.startswith("#"):
                 (workspace / line.split("|")[1] / ".git").mkdir(parents=True, exist_ok=True)
+        for line in (REPO / "kas/components-machines.lock").read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("|")
+            if machine in fields[8].split(",") and fields[1] != "onekvm-screen-display":
+                (workspace / fields[1] / ".git").mkdir(parents=True, exist_ok=True)
         env = self.env("screen", "screen")
         env.update(ONEKVM_MACHINE=machine, ONEKVM_WORKSPACE_DIR=str(workspace),
                    KAS_WORK_DIR=str(self.root / "work"), ONEKVM_DISABLE_COMPONENTS="",
@@ -184,6 +194,68 @@ class KasStateTests(unittest.TestCase):
         env.update(ONEKVM_COMPONENT_LOCAL_MIRROR="", ONEKVM_DEBUG_WORKTREES="")
         self.run_recording_docker(env, "kas/nanokvm-pro-firmware.yml")
         self.assertNotIn("  onekvm-screen-display:\n", config.read_text())
+
+    def test_machine_components_are_filtered_by_machine(self):
+        machine_repos = {
+            line.split("|")[1]
+            for line in (REPO / "kas/components-machines.lock").read_text().splitlines()
+            if line and not line.startswith("#")
+        }
+        expected_by_machine = (
+            ("onekvm-nanokvm", "kas/nanokvm-sd.yml", {
+                "onekvm-extension-nanokvm-oled",
+                "onekvm-extension-gpio-atx",
+                "onekvm-extension-edid-editor",
+                "onekvm-extension-plugin-marketplace",
+                "onekvm-video-soph-mmf",
+                "onekvm-capture-firmware",
+            }),
+            ("onekvm-nanokvm-pro", "kas/nanokvm-pro-system.yml", {
+                "onekvm-extension-gpio-atx",
+                "onekvm-extension-edid-editor",
+                "onekvm-extension-plugin-marketplace",
+                "onekvm-capture-firmware",
+                "onekvm-extension-hdmi-loopout",
+                "onekvm-video-ax630c",
+                "onekvm-screen-display",
+            }),
+            ("onekvm-nanokvm-go", "kas/nanokvm-go-system.yml", {
+                "onekvm-extension-edid-editor",
+                "onekvm-extension-plugin-marketplace",
+                "onekvm-video-ax630c",
+                "onekvm-screen-display",
+            }),
+            ("onekvm-picokvm", "kas/picokvm-system.yml", {
+                "onekvm-extension-edid-editor",
+                "onekvm-screen-display",
+            }),
+            ("onekvm-qemux86-64", "kas/x86_64.yml", {
+                "onekvm-extension-plugin-marketplace",
+            }),
+            ("onekvm-nanokvm", "kas/nanokvm-firmware.yml", set()),
+        )
+        for machine, kas_config, expected in expected_by_machine:
+            with self.subTest(machine=machine, kas_config=kas_config):
+                env = self.env("machines", "machines")
+                env.update(ONEKVM_MACHINE=machine, ONEKVM_DISABLE_COMPONENTS="",
+                           ONEKVM_DISABLE_PRIVATE_LAYER="1", ONEKVM_COMPONENT_LOCAL_MIRROR="",
+                           ONEKVM_DEBUG_WORKTREES="", ONEKVM_COMPONENT_TARGETS="")
+                self.run_recording_docker(env, kas_config)
+                generated = (self.root / "machines/onekvm-components.yml").read_text()
+                self.assertIn("  onekvm-extension-host:\n", generated)
+                self.assertIn("  onekvm-extension-firewall:\n", generated)
+                present = {repo for repo in machine_repos if f"  {repo}:\n" in generated}
+                self.assertEqual(present, expected)
+
+        env = self.env("machines", "machines")
+        env.update(ONEKVM_MACHINE="onekvm-nanokvm", ONEKVM_DISABLE_COMPONENTS="",
+                   ONEKVM_DISABLE_PRIVATE_LAYER="1", ONEKVM_COMPONENT_LOCAL_MIRROR="",
+                   ONEKVM_DEBUG_WORKTREES="",
+                   ONEKVM_COMPONENT_TARGETS="onekvm-video-soph-mmf-modules")
+        self.run_recording_docker(env, "kas/nanokvm-firmware.yml")
+        generated = (self.root / "machines/onekvm-components.yml").read_text()
+        self.assertEqual({repo for repo in machine_repos if f"  {repo}:\n" in generated},
+                         {"onekvm-video-soph-mmf"})
 
     def test_state_path_stays_inside_ignored_directory(self):
         for value in ["kas/custom", ".oe/../kas/custom", ".oe/./custom", ".oe/a b"]:
