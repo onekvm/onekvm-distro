@@ -1,0 +1,11 @@
+[Unit]
+Description=OneKVM NFS deployment channel
+After=network-online.target
+Wants=network-online.target
+
+[Mount]
+What=@NFS_SERVER@:/srv/nfs/onekvm/deploy
+Where=/mnt/onekvm-deploy
+Type=nfs
+Options=ro,vers=3,proto=tcp,nolock,noatime,_netdev
+TimeoutSec=15

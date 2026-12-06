@@ -1,0 +1,118 @@
+From: OneKVM <dev@onekvm.local>
+Date: Tue, 15 Sep 2026 21:00:00 +0800
+Subject: [PATCH] RISC-V: emit XTheadVector 0.7 names GCC 15 still prints as 1.0
+
+GNU as only accepts the 0.7 mnemonics.  GCC md still prints several
+RVV 1.0 spellings; th_asm_output_opcode already rewrites
+vcpop/vfredusum/vle-width/vfncvt, so do the same here:
+
+  vmandn/vmorn     -> th.vmandnot / th.vmornot
+  vfcvt.rtz.*      -> th.vfcvt.x[u].f.v   (0.7 uses frm)
+  vfwcvt.rtz.*     -> th.vfwcvt.x[u].f.v
+  vfncvt.rtz/rod.* -> skip the whole mnemonic after the existing
+                      th.vfncvt rewrite (old p+12/13 left ".f.w")
+
+T-Head GCC 10's riscv_vector.h used unprefixed 0.7 intrinsics
+(vsetvl_e16m8).  GCC 15 registers __riscv_vsetvl_e16m8.  Register the
+unprefixed spelling as an extra decl when TARGET_XTHEADVECTOR so vendor
+cvi_mpi keeps compiling.
+
+Upstream-Status: Inappropriate [OE-specific: SG2002 C906]
+---
+--- a/gcc/config/riscv/thead.cc
++++ b/gcc/config/riscv/thead.cc
+@@ -1152,21 +1152,27 @@
+ 	      get_attr_type (current_output_insn) == TYPE_VFNCVTFTOI
+ 			   ? fputs ("th.vfncvt.xu.f.v", asm_out_file)
+ 			   : fputs ("th.vfncvt.f.xu.v", asm_out_file);
+-	      return p+13;
++	      while (*p && *p != '\t' && *p != ' ')
++		p++;
++	      return p;
+ 	}
+ 	  else
+ 	    {
+ 	      get_attr_type (current_output_insn) == TYPE_VFNCVTFTOI
+ 			   ? fputs ("th.vfncvt.x.f.v", asm_out_file)
+ 			   : fputs ("th.vfncvt.f.x.v", asm_out_file);
+-	      return p+12;
++	      while (*p && *p != '\t' && *p != ' ')
++		p++;
++	      return p;
+ 	    }
+ 	}
+ 
+       if (get_attr_type (current_output_insn) == TYPE_VFNCVTFTOF)
+ 	{
+ 	  fputs ("th.vfncvt.f.f.v", asm_out_file);
+-	  return p+12;
++	  while (*p && *p != '\t' && *p != ' ')
++	    p++;
++	  return p;
+ 	}
+ 
+       if (get_attr_type (current_output_insn) == TYPE_VFREDU
+@@ -1184,7 +1190,42 @@
+ 	}
+ 
+       if (p[0] == 'v')
+-	fputs ("th.", asm_out_file);
++	{
++	  /* GNU as only has the 0.7 mask names.  GCC md still prints
++	     RVV 1.0 vmandn/vmorn; rewrite before the th. prefix.  */
++	  if (!strncmp (p, "vmandn", 6))
++	    {
++	      fputs ("th.vmandnot", asm_out_file);
++	      return p + 6;
++	    }
++	  if (!strncmp (p, "vmorn", 5))
++	    {
++	      fputs ("th.vmornot", asm_out_file);
++	      return p + 5;
++	    }
++	  /* 0.7 encodes RTZ in frm; there is no vfcvt.rtz / vfwcvt.rtz.  */
++	  if (get_attr_type (current_output_insn) == TYPE_VFCVTFTOI)
++	    {
++	      if (strstr (p, "xu"))
++		fputs ("th.vfcvt.xu.f.v", asm_out_file);
++	      else
++		fputs ("th.vfcvt.x.f.v", asm_out_file);
++	      while (*p && *p != '\t' && *p != ' ')
++		p++;
++	      return p;
++	    }
++	  if (get_attr_type (current_output_insn) == TYPE_VFWCVTFTOI)
++	    {
++	      if (strstr (p, "xu"))
++		fputs ("th.vfwcvt.xu.f.v", asm_out_file);
++	      else
++		fputs ("th.vfwcvt.x.f.v", asm_out_file);
++	      while (*p && *p != '\t' && *p != ' ')
++		p++;
++	      return p;
++	    }
++	  fputs ("th.", asm_out_file);
++	}
+     }
+ 
+   return p;
+--- a/gcc/config/riscv/riscv-vector-builtins.cc
++++ b/gcc/config/riscv/riscv-vector-builtins.cc
+@@ -4075,6 +4075,17 @@
+ 	  *rfn_slot = &rfn;
+ 	}
+     }
++
++  /* T-Head GCC 10 0.7 used unprefixed names (vsetvl_e16m8).  GCC 15
++     unique names are __riscv_<that>.  Register the 0.7 spelling so
++     vendor sources that include <riscv_vector.h> still compile.  */
++  if (TARGET_XTHEADVECTOR && startswith (name, "__riscv_"))
++    {
++      tree alias_attrs = get_attributes (instance);
++      add_function (instance, name + 8, fntype, alias_attrs, false, NULL,
++		    argument_types.copy (), required);
++    }
++
+   obstack_free (&m_string_obstack, name);
+ }
+ 

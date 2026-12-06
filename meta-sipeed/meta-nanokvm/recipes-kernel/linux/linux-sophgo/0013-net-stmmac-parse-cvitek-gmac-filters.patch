@@ -1,0 +1,24 @@
+From: OneKVM
+Subject: [PATCH] net: stmmac: parse GMAC filter properties for CVITEK
+
+The CVITEK glue selects the GMAC core, but its compatible is absent from
+the common GMAC configuration path. The NanoKVM device tree declares zero
+multicast filter bins, so leaving the driver's default of 64 causes it to
+program a hash filter that drops incoming mDNS multicast frames.
+
+Parse the GMAC filter properties for CVITEK so a device tree with zero
+bins selects the existing all-multicast receive fallback.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_platform.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_platform.c
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_platform.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_platform.c
+@@ -532,6 +532,7 @@
+ 	 * once needed on other platforms.
+ 	 */
+ 	if (of_device_is_compatible(np, "st,spear600-gmac") ||
++		of_device_is_compatible(np, "cvitek,ethernet") ||
+ 		of_device_is_compatible(np, "snps,dwmac-3.50a") ||
+ 		of_device_is_compatible(np, "snps,dwmac-3.70a") ||
+ 		of_device_is_compatible(np, "snps,dwmac-3.72a") ||

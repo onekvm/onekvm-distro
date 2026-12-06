@@ -1,0 +1,7 @@
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-pro-kernel.yml
+
+target:
+  - onekvm-nanokvm-pro-sd-firmware

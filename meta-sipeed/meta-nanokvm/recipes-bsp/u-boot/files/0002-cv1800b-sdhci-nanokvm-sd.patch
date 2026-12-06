@@ -1,0 +1,257 @@
+Upstream-Status: Inappropriate [SG2002 NanoKVM SD bring-up]
+
+Program the CV1800 SDHCI PHY and the 375 MHz SD clock before the first
+controller reset, switch SD0 onto function 0, and refuse UHS. Also
+release the internal Ethernet PHY and publish its CV182XA ID the way
+vendor board_init does, so Linux can attach RMII.
+
+diff --git a/drivers/mmc/cv1800b_sdhci.c b/drivers/mmc/cv1800b_sdhci.c
+index 036e798..0269847 100644
+--- a/drivers/mmc/cv1800b_sdhci.c
++++ b/drivers/mmc/cv1800b_sdhci.c
+@@ -3,16 +3,203 @@
+  * Copyright (c) 2024, Kongyang Liu <seashell11234455@gmail.com>
+  */
+ 
++#include <asm/io.h>
+ #include <dm.h>
+ #include <mmc.h>
+ #include <sdhci.h>
+ #include <linux/delay.h>
+ 
+-#define SDHCI_PHY_TX_RX_DLY  0x240
+-#define MMC_MAX_CLOCK        375000000
+-#define TUNE_MAX_PHCODE      128
++#define CV18XX_SDHCI_MSHC_CTRL	0x200
++#define CV18XX_SDHCI_PHY_CONFIG	0x24c
++#define SDHCI_PHY_TX_RX_DLY	0x240
++#define MMC_MAX_CLOCK		375000000
++#define TUNE_MAX_PHCODE		128
+ 
+-#define PHY_TX_SRC_INVERT  BIT(8)
++#define PHY_TX_SRC_INVERT	BIT(8)
++#define PHY_RX_SRC_INVERT	BIT(24)
++#define CV18XX_PHY_TX_BPS	BIT(0)
++
++/*
++ * Vendor cvitek SD probe, which is what actually talks to this card:
++ * pulse RST_SD0, mux SD0 to function 0, then select the FPLL/4 divider
++ * (0x00040009 with bypass bit 6 clear) before the first SDHCI software
++ * reset. Leave the card rail alone; it is already on, and switching it
++ * off is what the vendor does only when the slot is empty.
++ */
++#define SG2002_PINMUX_BASE	0x03001000UL
++#define SG2002_RST_BASE		0x03003000UL
++#define SG2002_RST_SD0		BIT(16)
++#define SG2002_CLK_SD0		0x03002070UL
++#define SG2002_CLK_BYP		0x03002030UL
++#define SG2002_CLK_SD0_375MHZ	0x00040009UL
++#define SG2002_MSHC_DS_HS	(BIT(1) | BIT(8) | BIT(9))
++
++static void cv1800b_sdhci_phy_setup(struct sdhci_host *host)
++{
++	u32 val;
++
++	val = sdhci_readl(host, CV18XX_SDHCI_MSHC_CTRL);
++	val |= SG2002_MSHC_DS_HS;
++	sdhci_writel(host, val, CV18XX_SDHCI_MSHC_CTRL);
++
++	val = sdhci_readl(host, CV18XX_SDHCI_PHY_CONFIG);
++	val |= CV18XX_PHY_TX_BPS;
++	sdhci_writel(host, val, CV18XX_SDHCI_PHY_CONFIG);
++
++	sdhci_writel(host, PHY_TX_SRC_INVERT | PHY_RX_SRC_INVERT,
++		     SDHCI_PHY_TX_RX_DLY);
++}
++
++static void cv1800b_pad_bias(ulong addr, u32 value)
++{
++	u32 reg = readl((void __iomem *)addr);
++
++	reg &= ~0xcU;
++	reg |= value;
++	writel(reg, (void __iomem *)addr);
++}
++
++static void cv1800b_sg2002_sd_prepare(void)
++{
++	static const u32 mux_off[] = {
++		0x1c, 0x20, 0x24, 0x28, 0x2c, 0x30, 0x34,
++	};
++	u32 rst, byp;
++	int i;
++
++	rst = readl((void __iomem *)SG2002_RST_BASE);
++	writel(rst & ~SG2002_RST_SD0, (void __iomem *)SG2002_RST_BASE);
++	udelay(100);
++	writel(rst | SG2002_RST_SD0, (void __iomem *)SG2002_RST_BASE);
++	udelay(100);
++
++	for (i = 0; i < ARRAY_SIZE(mux_off); i++)
++		writel(0, (void __iomem *)(SG2002_PINMUX_BASE + mux_off[i]));
++
++	/* CLK pull-down. CMD and DAT0-3 pull-up. Values match cvitek. */
++	cv1800b_pad_bias(SG2002_PINMUX_BASE + 0xa00, BIT(3));
++	for (i = 0; i < 5; i++)
++		cv1800b_pad_bias(SG2002_PINMUX_BASE + 0xa04 + (i * 4), BIT(2));
++
++	writel(SG2002_CLK_SD0_375MHZ, (void __iomem *)SG2002_CLK_SD0);
++	byp = readl((void __iomem *)SG2002_CLK_BYP);
++	writel(byp & ~BIT(6), (void __iomem *)SG2002_CLK_BYP);
++}
++
++
++static void cv181x_ephy_id_init(void)
++{
++	/*
++	 * Vendor mars board_init. Without the PHY ID and the reset
++	 * release, Linux binds an empty generic PHY and RMII validation
++	 * fails, so eth0 never comes up.
++	 */
++	writel(0x0001, (void __iomem *)0x03009804);
++	writel(0x0900, (void __iomem *)0x03009800);
++	writel(0x0904, (void __iomem *)0x03009800);
++	writel(0x0500, (void __iomem *)0x0300907c);
++	writel(0x0c00, (void __iomem *)0x03009040);
++	writel(0x0c7e, (void __iomem *)0x03009040);
++	writel(0x0906, (void __iomem *)0x03009800);
++	udelay(1000);
++	writel(0x0500, (void __iomem *)0x0300907c);
++	writel(0x0043, (void __iomem *)0x03009008);
++	writel(0x5649, (void __iomem *)0x0300900c);
++	writel(0x0000, (void __iomem *)0x03009804);
++}
++
++static void gpio_rmw(ulong addr, u32 set, u32 clear)
++{
++	u32 val = readl((void __iomem *)addr);
++
++	writel((val | set) & ~clear, (void __iomem *)addr);
++}
++
++/*
++ * licheerv nano SD board_init after the PHY ID sequence.
++ * PINMUX_SDIO1, NAND, eMMC and DSI are not selected in that
++ * defconfig. cvi_board_init then owns the pads, including putting
++ * SD1 back to function 0 after the ethernet LED mux.
++ */
++static void nanokvm_vendor_board_init(void)
++{
++	/* Isolate the unused A53, same as cpu_pwr_ctrl() on RISC-V. */
++	writel(0x00030001, (void __iomem *)0x01901008);
++
++	/* cv181x_ephy_led_pinmux(): LED mux, then SD1 pad select. */
++	writel(0x00000005, (void __iomem *)0x030010e0);
++	writel(0x00000005, (void __iomem *)0x030010e4);
++	writel(0x11111111, (void __iomem *)0x050270b0);
++	writel(0x11111111, (void __iomem *)0x050270b4);
++
++	/* User LED, GPIOA14. */
++	writel(0x3, (void __iomem *)0x03001038);
++	gpio_rmw(0x03020004, 1U << 14, 0);
++	writel(readl((void __iomem *)0x03020000) ^ (1U << 14),
++	       (void __iomem *)0x03020000);
++
++	/* Wi-Fi power: drive GPIOA26 low, wait, then high. */
++	writel(0x3, (void __iomem *)0x0300104c);
++	gpio_rmw(0x03020004, 1U << 26, 0);
++	gpio_rmw(0x03020000, 0, 1U << 26);
++	udelay(50000);
++	writel(readl((void __iomem *)0x03020000) ^ (1U << 14),
++	       (void __iomem *)0x03020000);
++	gpio_rmw(0x03020000, 1U << 26, 0);
++
++	/* Wi-Fi SDIO on SD1. This replaces the LED function above. */
++	writel(0x0, (void __iomem *)0x030010d0);
++	writel(0x0, (void __iomem *)0x030010d4);
++	writel(0x0, (void __iomem *)0x030010d8);
++	writel(0x0, (void __iomem *)0x030010dc);
++	writel(0x0, (void __iomem *)0x030010e0);
++	writel(0x0, (void __iomem *)0x030010e4);
++
++	/* UART1 on GPIOA28/29, CTS/RTS on GPIOA18/19. */
++	writel(0x1, (void __iomem *)0x03001070);
++	writel(0x1, (void __iomem *)0x03001074);
++	writel(0x4, (void __iomem *)0x03001068);
++	writel(0x4, (void __iomem *)0x03001064);
++
++	/* LCD reset on PWR_GPIO0, backlight on GPIOB0. */
++	writel(0x0, (void __iomem *)0x030010a4);
++	writel(readl((void __iomem *)0x03020000) ^ (1U << 14),
++	       (void __iomem *)0x03020000);
++	gpio_rmw(0x03021000, 1U << 0, 0);
++	gpio_rmw(0x03021004, 1U << 0, 0);
++	writel(0x3, (void __iomem *)0x030010ec);
++	writel(0x0, (void __iomem *)0x030010ac);
++
++	/* Camera MCLK1 on MIPI RX0N. */
++	writel(0x5, (void __iomem *)0x0300118c);
++
++	/* I2C4 on PWR_WAKEUP0/PWR_BUTTON1. LT6911 uses this pair. */
++	writel(0x5, (void __iomem *)0x03001090);
++	writel(0x5, (void __iomem *)0x03001098);
++
++	/* Touch reset/interrupt pins and their RTC unlock. */
++	writel(0x3, (void __iomem *)0x03001084);
++	writel(0x3, (void __iomem *)0x03001088);
++	writel(0x11, (void __iomem *)0x05027078);
++	writel(0x11, (void __iomem *)0x0502707c);
++
++	/* OLED bit-bang I2C, GPIOA15/27, and the SPI bit-bang pins. */
++	writel(0x3, (void __iomem *)0x0300103c);
++	writel(0x3, (void __iomem *)0x03001058);
++	writel(0x3, (void __iomem *)0x03001060);
++	writel(0x3, (void __iomem *)0x0300105c);
++	writel(0x3, (void __iomem *)0x03001054);
++	writel(0x3, (void __iomem *)0x03001050);
++
++	udelay(50000);
++	gpio_rmw(0x03020000, 0, 1U << 14);
++}
++
++static int cv1800b_deferred_probe(struct sdhci_host *host)
++{
++	cv1800b_sdhci_phy_setup(host);
++	return 0;
++}
+ 
+ struct cv1800b_sdhci_plat {
+ 	struct mmc_config cfg;
+@@ -68,6 +255,7 @@ const struct sdhci_ops cv1800b_sdhci_sd_ops = {
+ #if CONFIG_IS_ENABLED(MMC_SUPPORTS_TUNING)
+ 	.platform_execute_tuning = cv1800b_execute_tuning,
+ #endif
++	.deferred_probe = cv1800b_deferred_probe,
+ };
+ 
+ static int cv1800b_sdhci_bind(struct udevice *dev)
+@@ -93,9 +281,16 @@ static int cv1800b_sdhci_probe(struct udevice *dev)
+ 	host->mmc->dev = dev;
+ 	host->ops = &cv1800b_sdhci_sd_ops;
+ 	host->max_clk = MMC_MAX_CLOCK;
+-
+-	if (dev_read_bool(dev, "no-1-8-v"))
+-		host->quirks |= SDHCI_QUIRK_NO_1_8_V;
++	/*
++	 * no-1-8-v is parsed before setup_cfg, and setup_cfg ORs the
++	 * controller's UHS bits back in. CMD11 then parks CMD and DAT low.
++	 */
++	host->quirks |= SDHCI_QUIRK_NO_1_8_V;
++
++	cv1800b_sg2002_sd_prepare();
++	cv181x_ephy_id_init();
++	nanokvm_vendor_board_init();
++	cv1800b_sdhci_phy_setup(host);
+ 
+ 	ret = mmc_of_parse(dev, &plat->cfg);
+ 	if (ret)
+@@ -105,6 +300,9 @@ static int cv1800b_sdhci_probe(struct udevice *dev)
+ 	if (ret)
+ 		return ret;
+ 
++	plat->cfg.host_caps &= ~(UHS_CAPS | MMC_MODE_HS200 |
++				 MMC_MODE_HS400 | MMC_MODE_HS400_ES);
++
+ 	return sdhci_probe(dev);
+ }
+ 

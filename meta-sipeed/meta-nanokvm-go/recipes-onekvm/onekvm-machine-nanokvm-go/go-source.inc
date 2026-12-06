@@ -1,0 +1,6 @@
+LICENSE = "MIT"
+LIC_FILES_CHKSUM = "file://LICENSE;md5=a05c554f5399552ed9b33534f247d514"
+SRC_URI = "git://github.com/onekvm/onekvm-nanokvm-go-machine.git;protocol=https;branch=main"
+SRCREV = "63f387f50ba270b920778ee44d49ee48357f8d58"
+COMPATIBLE_MACHINE = "^onekvm-nanokvm-go$"
+PACKAGE_ARCH = "${MACHINE_ARCH}"

@@ -1,0 +1,8 @@
+[Unit]
+Description=OneKVM startup prerequisites
+DefaultDependencies=no
+Requires=onekvm-persistence.service
+After=onekvm-persistence.service
+Before=onekvm.service onekvm.target shutdown.target
+Conflicts=shutdown.target
+

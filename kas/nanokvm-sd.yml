@@ -1,0 +1,19 @@
+header:
+  version: 21
+  includes:
+    - kas/base.yml
+
+repos:
+  onekvm-distro:
+    layers:
+      meta-sipeed:
+      meta-sipeed/meta-nanokvm:
+
+machine: onekvm-nanokvm
+distro: onekvm
+target:
+  - onekvm-nanokvm-image
+  - onekvm-initramfs
+  - onekvm-nanokvm-bundle
+  - onekvm-nanokvm-image-builder
+  - sophgo-fsbl

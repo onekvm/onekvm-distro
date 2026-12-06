@@ -1,0 +1,5 @@
+define KFEATURE_DESCRIPTION "OneKVM grouped VPN, nspawn, Netfilter and USB MSD options"
+define KFEATURE_COMPATIBILITY board
+
+kconf non-hardware onekvm-kernel-modules.cfg
+kconf non-hardware onekvm-usb-msd.cfg

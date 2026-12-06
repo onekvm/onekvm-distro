@@ -1,0 +1,7 @@
+[Unit]
+Description=utmps login accounting
+Before=slices.target
+
+[Slice]
+MemoryAccounting=yes
+TasksAccounting=yes

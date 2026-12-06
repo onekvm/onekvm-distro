@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+# Extension payloads are versioned. Ask systemd for the executable of the
+# currently running MCP service so this command remains stable across updates.
+if /usr/bin/systemctl is-active --quiet onekvm-extension-mcp.service 2>/dev/null; then
+    service_command=$(/usr/bin/systemctl show -p ExecStart --value \
+        onekvm-extension-mcp.service 2>/dev/null || true)
+    executable=$(printf '%s\n' "$service_command" |
+        /usr/bin/sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+    case "$executable" in
+        /data/onekvm/apps/mcp/*/bin/onekvm-mcp)
+            exec "$executable" --stdio "$@"
+            ;;
+    esac
+fi
+
+echo "onekvm-mcp-stdio: the MCP extension is not running" >&2
+exit 1

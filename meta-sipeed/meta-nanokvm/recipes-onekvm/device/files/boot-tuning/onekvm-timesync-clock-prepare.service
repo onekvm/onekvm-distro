@@ -1,0 +1,9 @@
+[Unit]
+Description=Seed the volatile NanoKVM clock stamp
+DefaultDependencies=no
+After=local-fs.target systemd-sysusers.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/onekvm/onekvm-timesync-clock prepare
+RemainAfterExit=yes

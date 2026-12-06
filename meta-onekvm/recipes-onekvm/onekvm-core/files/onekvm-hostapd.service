@@ -1,0 +1,27 @@
+[Unit]
+Description=OneKVM hotspot access point
+# onekvm.service writes the configuration, then starts or stops this unit.
+# Running hostapd here keeps it out of Core's sandbox, so Core needs no
+# CAP_NET_RAW, and the hotspot survives a Core restart.
+ConditionPathExists=/run/onekvm/hostapd.conf
+# Core starts early in boot; waiting for basic.target would delay the hotspot.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/hostapd /run/onekvm/hostapd.conf
+# ctrl_interface=/run/hostapd in the generated configuration.
+RuntimeDirectory=hostapd
+RuntimeDirectoryMode=0750
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+NoNewPrivileges=yes
+ProtectSystem=strict
+# No PrivateTmp: hostapd_cli binds its reply socket in /tmp.
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes

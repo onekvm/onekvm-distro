@@ -1,0 +1,61 @@
+#!/bin/sh
+# Only the optional PCIe SDIO controller. SD/eMMC and enumerated cards are left alone.
+set -eu
+umask 077
+sys=${ONEKVM_SDIO_SYSFS:-/sys}
+state=${ONEKVM_SDIO_STATE:-/run/onekvm-sdio-idle}
+device_name=4320000.wifi-sd
+device=$sys/bus/platform/devices/$device_name
+driver=$sys/bus/platform/drivers/cvi
+mode=${1:-auto}
+case "$mode" in auto|retry|resume) ;; *) echo 'usage: onekvm-sdio-idle [auto|retry|resume]' >&2; exit 2;; esac
+
+# A disabled DT node, another board or an NFS Wi-Fi root is never activated here.
+[ -d "$device" ] || exit 0
+[ ! -e /run/onekvm/nfs-wifi ] || exit 0
+[ -f "$device/of_node/no-mmc" ] && [ -f "$device/of_node/no-sd" ] || exit 0
+tr '\000' '\n' < "$device/of_node/compatible" | grep -qx 'cvitek,cv181x-sdio' || exit 0
+[ ! -L "$state" ] || exit 1
+mkdir -p "$state"
+exec 9> "$state/lock"
+flock -x 9
+
+has_card() {
+    for card in "$device"/mmc_host/mmc*/*:*; do
+        [ ! -d "$card" ] || return 0
+    done
+    return 1
+}
+bound() {
+    [ "$(readlink -f "$device/driver" 2>/dev/null || :)" = "$driver" ]
+}
+resume() {
+    # Do not bind a device parked by another owner.
+    [ -f "$state/paused" ] || return 0
+    if ! bound; then
+        printf '%s' "$device_name" > "$driver/bind"
+    fi
+    rm -f "$state/paused"
+}
+
+if [ "$mode" = resume ]; then resume; exit 0; fi
+if [ "$mode" = retry ]; then
+    resume
+    # A detected SDIO card is enough; firmware/network-interface setup may take longer.
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        if has_card; then exit 0; fi
+        sleep 1
+    done
+else
+    # The boot timer waits 60 seconds. A premature manual invocation cannot
+    # shorten the module's initial enumeration window.
+    read -r uptime rest < /proc/uptime
+    [ "${uptime%%.*}" -ge 60 ] || exit 0
+fi
+if has_card; then rm -f "$state/paused"; exit 0; fi
+bound || exit 0
+printf '%s\n' "$device_name" > "$state/paused"
+if ! printf '%s' "$device_name" > "$driver/unbind"; then
+    rm -f "$state/paused"
+    exit 1
+fi

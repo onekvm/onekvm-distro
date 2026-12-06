@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare USB network sharing kernel modules
+DefaultDependencies=no
+Wants=onekvm-persistence.service
+After=onekvm-persistence.service
+Before=systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/modprobe nf_tables
+RemainAfterExit=yes
+
+[Install]
+WantedBy=systemd-networkd.service

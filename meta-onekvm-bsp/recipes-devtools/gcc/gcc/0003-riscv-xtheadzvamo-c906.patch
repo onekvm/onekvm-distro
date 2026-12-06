@@ -1,0 +1,72 @@
+From: OneKVM <dev@onekvm.local>
+Date: Tue, 15 Sep 2026 23:50:00 +0800
+Subject: [PATCH] RISC-V: accept XTheadZvamo on thead-c906-nanokvm only
+
+Sipeed GCC 10 spelled this zvamo0p7 and bundled it into v0p7xthead.
+RVV 1.0 dropped Zvamo; the vendor name is xtheadzvamo.  Binutils already
+assembles th.vamo*.v when that extension is in -march.  GCC 15 has no
+token.
+
+Register the name and imply xtheadvector + zaamo (same as binutils).
+Do not change generic thead-c906.  Add -mcpu=thead-c906-nanokvm with
+_xtheadzvamo; tune stays thead-c906 so the C906 ELEN=32 cap still
+applies.  Only onekvm-nanokvm TUNE passes that CPU name.
+
+No md/autovec: C atomics stay scalar amo/lrsc.  This only makes the
+0.7 vector-AMO encoding legal in as.
+
+Upstream-Status: Inappropriate [OE-specific: onekvm-nanokvm / SG2002]
+---
+--- a/gcc/config/riscv/riscv.opt	2026-09-15 23:56:02.583016578 +0800
++++ b/gcc/config/riscv/riscv.opt	2026-09-15 23:56:02.651013993 +0800
+@@ -517,6 +517,8 @@
+ 
+ Mask(XTHEADVECTOR)  Var(riscv_xthead_subext)
+ 
++Mask(XTHEADZVAMO)   Var(riscv_xthead_subext)
++
+ TargetVariable
+ int riscv_xventana_subext
+ 
+--- a/gcc/common/config/riscv/riscv-common.cc	2026-09-15 23:56:02.591016273 +0800
++++ b/gcc/common/config/riscv/riscv-common.cc	2026-09-15 23:56:02.651013993 +0800
+@@ -229,6 +229,9 @@
+ 
+   {"xsfvcp", "zve32x"},
+ 
++  {"xtheadzvamo", "xtheadvector"},
++  {"xtheadzvamo", "zaamo"},
++
+   {NULL, NULL}
+ };
+ 
+@@ -433,6 +436,7 @@
+   {"xtheadmempair", ISA_SPEC_CLASS_NONE, 1, 0},
+   {"xtheadsync", ISA_SPEC_CLASS_NONE, 1, 0},
+   {"xtheadvector", ISA_SPEC_CLASS_NONE, 1, 0},
++  {"xtheadzvamo", ISA_SPEC_CLASS_NONE, 1, 0},
+ 
+   {"xventanacondops", ISA_SPEC_CLASS_NONE, 1, 0},
+ 
+@@ -1757,6 +1761,7 @@
+   RISCV_EXT_FLAG_ENTRY ("xtheadmempair", x_riscv_xthead_subext, MASK_XTHEADMEMPAIR),
+   RISCV_EXT_FLAG_ENTRY ("xtheadsync",    x_riscv_xthead_subext, MASK_XTHEADSYNC),
+   RISCV_EXT_FLAG_ENTRY ("xtheadvector",  x_riscv_xthead_subext, MASK_XTHEADVECTOR),
++  RISCV_EXT_FLAG_ENTRY ("xtheadzvamo",   x_riscv_xthead_subext, MASK_XTHEADZVAMO),
+   RISCV_EXT_FLAG_ENTRY ("xtheadvector",  x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_32),
+   RISCV_EXT_FLAG_ENTRY ("xtheadvector",  x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_64),
+   RISCV_EXT_FLAG_ENTRY ("xtheadvector",  x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_FP_32),
+--- a/gcc/config/riscv/riscv-cores.def	2026-09-15 23:56:02.607015665 +0800
++++ b/gcc/config/riscv/riscv-cores.def	2026-09-15 23:56:02.651013993 +0800
+@@ -93,6 +93,11 @@
+ 			      "xtheadmemidx_xtheadmempair_xtheadsync_xtheadvector",
+ 			      "thead-c906")
+ 
++RISCV_CORE("thead-c906-nanokvm", "rv64imafdc_xtheadba_xtheadbb_xtheadbs_xtheadcmo_"
++			      "xtheadcondmov_xtheadfmemidx_xtheadmac_"
++			      "xtheadmemidx_xtheadmempair_xtheadsync_xtheadvector_xtheadzvamo",
++			      "thead-c906")
++
+ RISCV_CORE("tt-ascalon-d8",   "rv64imafdcv_zic64b_zicbom_zicbop_zicboz_"
+ 			      "ziccamoa_ziccif_zicclsm_ziccrse_zicond_zicsr_"
+ 			      "zifencei_zihintntl_zihintpause_zimop_za64rs_"

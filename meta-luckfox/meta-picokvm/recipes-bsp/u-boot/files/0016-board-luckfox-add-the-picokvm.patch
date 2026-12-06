@@ -1,0 +1,1906 @@
+From 6077cece406f25a8b3cf82c8b4063f219f7994e5 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 17:00:49 +0800
+Subject: board: luckfox: add the PicoKVM
+
+The Luckfox PicoKVM is an RV1106G3 KVM-over-IP device with 256 MiB of
+DDR3 that boots from a microSD card. The SPL loads u-boot.img from
+sector 0x4000 and checks its CRC; maskrom images run SPL and U-Boot
+from RAM without touching the card.
+
+onekvm_picokvm_boot boots the A/B slot named by boot-slot on the first
+(FAT) partition, as on the NanoKVM Go: every FIT hash is checked, an
+invalid slot falls back to the other one and a slot on trial gets the
+attempts left in boot-trial/tries. The ST7789V panel shows the OneKVM
+logo and a boot bar, and Linux keeps the logo.
+
+sdmmc0_det is muxed although card detect is not wired: without it the
+card stops answering after the switch to 4-bit mode. U-Boot stays below
+the kernel's CMA pools at 0x0b800000.
+
+Upstream-Status: Pending
+---
+
+diff --git a/arch/arm/dts/rv1106-picokvm-u-boot.dtsi b/arch/arm/dts/rv1106-picokvm-u-boot.dtsi
+new file mode 100644
+index 00000000000..d366235cf11
+--- /dev/null
++++ b/arch/arm/dts/rv1106-picokvm-u-boot.dtsi
+@@ -0,0 +1,59 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include "rockchip-u-boot.dtsi"
++
++/ {
++	chosen {
++		u-boot,spl-boot-order = "same-as-spl", &sdmmc;
++	};
++};
++
++/* The SPL loads U-Boot from the card. */
++&cru {
++	bootph-all;
++};
++
++&grf {
++	bootph-all;
++};
++
++&ioc {
++	bootph-all;
++};
++
++&pmuioc {
++	bootph-all;
++};
++
++&pinctrl {
++	bootph-all;
++};
++
++&pcfg_pull_up {
++	bootph-all;
++};
++
++&pcfg_pull_up_drv_level_2 {
++	bootph-all;
++};
++
++&sdmmc {
++	bootph-pre-ram;
++	bootph-some-ram;
++};
++
++&sdmmc0_bus4 {
++	bootph-all;
++};
++
++&sdmmc0_clk {
++	bootph-all;
++};
++
++&sdmmc0_cmd {
++	bootph-all;
++};
++
++&sdmmc0_det {
++	bootph-all;
++};
+diff --git a/arch/arm/dts/rv1106-picokvm.dts b/arch/arm/dts/rv1106-picokvm.dts
+new file mode 100644
+index 00000000000..a50932f794d
+--- /dev/null
++++ b/arch/arm/dts/rv1106-picokvm.dts
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Luckfox PicoKVM: RV1106G3 with 256 MiB of in-package DDR3, booting from
++ * a microSD card. The console is UART2 on the debug header.
++ */
++
++/dts-v1/;
++
++#include "rv1106.dtsi"
++
++/ {
++	model = "Luckfox PicoKVM";
++	compatible = "luckfox,pico-kvm", "luckfox,pico", "rockchip,rv1106";
++
++	aliases {
++		mmc0 = &sdmmc;
++	};
++
++	chosen {
++		stdout-path = "serial2:115200n8";
++	};
++};
++
++/*
++ * The card detect line is not wired, as in the stock DT, but sdmmc0_det
++ * must still be muxed: without it the card answers in 1-bit mode only and
++ * stops responding after the switch to 4 bits.
++ */
++&sdmmc {
++	bus-width = <4>;
++	cap-sd-highspeed;
++	disable-wp;
++	broken-cd;
++	max-frequency = <50000000>;
++	pinctrl-0 = <&sdmmc0_clk &sdmmc0_cmd &sdmmc0_det &sdmmc0_bus4>;
++	status = "okay";
++};
++
++&uart2 {
++	bootph-all;
++	status = "okay";
++};
+diff --git a/arch/arm/mach-rockchip/rv1106/Kconfig b/arch/arm/mach-rockchip/rv1106/Kconfig
+index 05eafd96833..99a4a996b4b 100644
+--- a/arch/arm/mach-rockchip/rv1106/Kconfig
++++ b/arch/arm/mach-rockchip/rv1106/Kconfig
+@@ -11,6 +11,14 @@ config TARGET_LUCKFOX_PICO_RV1103
+ 	  U-Boot can also run entirely from RAM over USB, with nothing
+ 	  written to the flash.
+
++config TARGET_PICOKVM_RV1106
++	bool "Luckfox PicoKVM"
++	help
++	  Support the Luckfox PicoKVM, a KVM-over-IP device built on the
++	  RV1106G3 with 256 MiB of in-package DDR3. It boots from a microSD
++	  card; U-Boot can also run entirely from RAM over USB in maskrom
++	  mode.
++
+ config ROCKCHIP_BOOT_MODE_REG
+ 	default 0xff020200
+
+@@ -24,5 +32,6 @@ config SYS_MALLOC_F_LEN
+ 	default 0x400
+
+ source "board/luckfox/pico/Kconfig"
++source "board/luckfox/picokvm/Kconfig"
+
+ endif
+diff --git a/board/luckfox/picokvm/Kconfig b/board/luckfox/picokvm/Kconfig
+new file mode 100644
+index 00000000000..cd5c6cc03bf
+--- /dev/null
++++ b/board/luckfox/picokvm/Kconfig
+@@ -0,0 +1,12 @@
++if TARGET_PICOKVM_RV1106
++
++config SYS_BOARD
++	default "picokvm"
++
++config SYS_VENDOR
++	default "luckfox"
++
++config SYS_CONFIG_NAME
++	default "picokvm"
++
++endif
+diff --git a/board/luckfox/picokvm/MAINTAINERS b/board/luckfox/picokvm/MAINTAINERS
+new file mode 100644
+index 00000000000..03ce29de24f
+--- /dev/null
++++ b/board/luckfox/picokvm/MAINTAINERS
+@@ -0,0 +1,8 @@
++LUCKFOX PICOKVM
++M:	OneKVM
++S:	Maintained
++F:	arch/arm/dts/rv1106-picokvm*
++F:	board/luckfox/picokvm/
++F:	include/configs/picokvm.h
++F:	configs/picokvm_defconfig
++F:	doc/board/luckfox/picokvm.rst
+diff --git a/board/luckfox/picokvm/Makefile b/board/luckfox/picokvm/Makefile
+new file mode 100644
+index 00000000000..982d6480599
+--- /dev/null
++++ b/board/luckfox/picokvm/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0+
++
++obj-y	+= picokvm.o boot.o panel.o
+diff --git a/board/luckfox/picokvm/boot.c b/board/luckfox/picokvm/boot.c
+new file mode 100644
+index 00000000000..91f6a071264
+--- /dev/null
++++ b/board/luckfox/picokvm/boot.c
+@@ -0,0 +1,307 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * PicoKVM: boot the A/B slot named by the FAT file boot-slot.
++ *
++ * Each slot is one FIT image on the SD card's FAT partition, boot-a.itb or
++ * boot-b.itb, holding the kernel (with its initramfs) and the PicoKVM DT.
++ * A card without boot-slot boots boot.itb. Every hash in the FIT is checked
++ * before Linux starts; an invalid slot falls back to the other one. A slot
++ * on trial (boot-trial/tries) gets that many attempts before the other
++ * slot boots instead. Ported from the NanoKVM Go.
++ */
++
++#include <command.h>
++#include <env.h>
++#include <errno.h>
++#include <fs.h>
++#include <image.h>
++#include <malloc.h>
++#include <memalign.h>
++#include <string.h>
++#include <vsprintf.h>
++#include <linux/kernel.h>
++#include <linux/libfdt.h>
++#include "boot_slot.h"
++#include "picokvm.h"
++
++/*
++ * FIT window above the kernel's load area (0x8000, up to 32 MiB with its
++ * initramfs). It ends where bootm loads the DT from the FIT.
++ */
++#define PK_FIT_ADDR	0x02000000UL
++#define PK_FIT_END	0x08300000UL
++
++/*
++ * The card's first partition. onekvm_boot_iface and onekvm_boot_part
++ * select another FAT, e.g. a blkmap of a test image.
++ */
++#define PK_FAT_IFACE	"mmc"
++#define PK_FAT_PART	"0:1"
++
++static int pk_select_fat(void)
++{
++	return fs_set_blk_dev(env_get("onekvm_boot_iface") ?: PK_FAT_IFACE,
++			      env_get("onekvm_boot_part") ?: PK_FAT_PART,
++			      FS_TYPE_FAT);
++}
++
++/* 0 with *size set when @name fits the FIT window and was read whole. */
++static int pk_read_file(const char *name, ulong addr, ulong end, loff_t *size)
++{
++	loff_t actual;
++
++	/* fs_size() and fs_read() close the filesystem; select it each time. */
++	if (pk_select_fat() || fs_size(name, size))
++		return -ENOENT;
++	if (*size < 1 || *size > end - addr ||
++	    pk_select_fat() ||
++	    fs_read(name, addr, 0, *size, &actual) || actual != *size)
++		return -EIO;
++
++	return 0;
++}
++
++/* The default configuration must carry a PicoKVM DT. */
++static int pk_check_fdt(const void *fit)
++{
++	const void *fdt;
++	void *copy = NULL;
++	size_t size;
++	int conf, image, ret;
++
++	conf = fit_conf_get_node(fit, NULL);
++	if (conf < 0)
++		return -EINVAL;
++	image = fit_conf_get_prop_node(fit, conf, FIT_FDT_PROP, IH_PHASE_NONE);
++	if (image < 0 || fit_image_get_data(fit, image, &fdt, &size) ||
++	    size < sizeof(struct fdt_header))
++		return -EINVAL;
++	/*
++	 * FIT data is only 4-byte aligned and libfdt rejects a DT that is not
++	 * 8-byte aligned; check a copy, as bootm loads one (fit_image_load()).
++	 */
++	if (!IS_ALIGNED((ulong)fdt, 8)) {
++		copy = memalign(8, size);
++		if (!copy)
++			return -ENOMEM;
++		memcpy(copy, fdt, size);
++		fdt = copy;
++	}
++	ret = fdt_check_header(fdt) || fdt_totalsize(fdt) > size ||
++	      fdt_node_check_compatible(fdt, 0, "luckfox,pico-kvm") ? -EINVAL : 0;
++	free(copy);
++
++	return ret;
++}
++
++/* Every image needs a hash: fit_all_image_verify() accepts none at all. */
++static int pk_check_hashes(const void *fit)
++{
++	int images, image, node;
++
++	images = fdt_path_offset(fit, FIT_IMAGES_PATH);
++	if (images < 0)
++		return -EINVAL;
++	fdt_for_each_subnode(image, fit, images) {
++		fdt_for_each_subnode(node, fit, image) {
++			if (!strncmp(fit_get_name(fit, node, NULL),
++				     FIT_HASH_NODENAME,
++				     strlen(FIT_HASH_NODENAME)))
++				break;
++		}
++		if (node < 0)
++			return -EINVAL;
++	}
++
++	return 0;
++}
++
++/* Read and check one FIT; nothing is booted yet. */
++static int pk_load_fit(const char *name)
++{
++	void *fit = (void *)PK_FIT_ADDR;
++	loff_t size;
++	int ret;
++
++	ret = pk_read_file(name, PK_FIT_ADDR, PK_FIT_END, &size);
++	if (ret)
++		return ret;
++	/* The kernel with its initramfs is the longest read. */
++	picokvm_progress(PK_PROGRESS_KERNEL);
++	if (fit_check_format(fit, size) || pk_check_fdt(fit) ||
++	    pk_check_hashes(fit) || fit_all_image_verify(fit) != 1)
++		return -EINVAL;
++
++	return 0;
++}
++
++/* 0 with *slot set, -ENOENT without the file, -EINVAL for other content. */
++static int pk_read_boot_slot(char *slot)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(char, data, ARCH_DMA_MINALIGN);
++	loff_t size;
++	int ret;
++
++	ret = pk_read_file(PK_BOOT_SLOT_FILE, (ulong)data,
++			   (ulong)data + PK_BOOT_SLOT_MAX, &size);
++	if (ret == -ENOENT)
++		return ret;
++	if (ret || pk_parse_boot_slot(data, size, slot))
++		return -EINVAL;
++
++	return 0;
++}
++
++/* -ENOENT without the file, else 0 with *tries set; bad content counts 0. */
++static int pk_read_boot_tries(int *tries)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(char, data, ARCH_DMA_MINALIGN);
++	loff_t size;
++	int ret;
++
++	ret = pk_read_file(PK_BOOT_TRIES_FILE, (ulong)data,
++			   (ulong)data + PK_BOOT_TRIES_MAX, &size);
++	if (ret == -ENOENT)
++		return ret;
++	if (ret || pk_parse_boot_tries(data, size, tries))
++		*tries = 0;
++
++	return 0;
++}
++
++/*
++ * Linux writes the file as one digit and a newline, so this rewrite keeps
++ * its size: FAT only overwrites the file's cluster and its directory entry.
++ */
++static int pk_write_boot_tries(int tries)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(char, data, ARCH_DMA_MINALIGN);
++	loff_t actual;
++
++	data[0] = '0' + tries;
++	data[1] = '\n';
++	if (pk_select_fat() ||
++	    fs_write(PK_BOOT_TRIES_FILE, (ulong)data, 0, 2, &actual) ||
++	    actual != 2)
++		return -EIO;
++
++	return 0;
++}
++
++/* The slot to boot: @primary, unless its trial ran out of attempts. */
++static char pk_trial_slot(char primary)
++{
++	int tries, store;
++	char slot;
++
++	if (pk_read_boot_tries(&tries))
++		return primary;
++	slot = pk_choose_slot(primary, tries, &store);
++	if (store < 0) {
++		printf("OneKVM PicoKVM: slot %c failed its trial; trying slot %c\n",
++		       primary, slot);
++		return slot;
++	}
++	/* An attempt that is not recorded could repeat forever. */
++	if (pk_write_boot_tries(store)) {
++		slot = pk_other_slot(primary);
++		printf("OneKVM PicoKVM: cannot record the slot %c trial; trying slot %c\n",
++		       primary, slot);
++		return slot;
++	}
++	printf("OneKVM PicoKVM: slot %c on trial, %d more attempts\n", primary, store);
++
++	return primary;
++}
++
++/* Load *slot's FIT, else the other slot's; *slot names the result. */
++static int pk_load_slot(char *slot)
++{
++	char name[16];
++	int attempt;
++
++	for (attempt = 0; attempt < 2; attempt++) {
++		snprintf(name, sizeof(name), "boot-%c.itb", *slot - 'A' + 'a');
++		if (!pk_load_fit(name))
++			return 0;
++		printf("OneKVM PicoKVM: slot %c boot image invalid or unavailable\n",
++		       *slot);
++		*slot = pk_other_slot(*slot);
++	}
++
++	return -ENOENT;
++}
++
++/* The loaded FIT's build ID, or "" when it names none or a malformed one. */
++static const char *pk_fit_build_id(void)
++{
++	const void *fit = (const void *)PK_FIT_ADDR;
++	const char *id;
++	int conf, length;
++
++	conf = fit_conf_get_node(fit, NULL);
++	if (conf < 0)
++		return "";
++	id = fdt_getprop(fit, conf, PK_BUILD_ID_PROP, &length);
++
++	return id && pk_valid_build_id(id, length) ? id : "";
++}
++
++/*
++ * The initramfs mounts this slot's root; RAUC reads the same value. Slot
++ * health compares the build ID with the root's; without one it fails.
++ */
++static int pk_set_slot_bootargs(char slot)
++{
++	const char *bootargs = env_get("bootargs");
++	const char *id = pk_fit_build_id();
++	char *args;
++	int ret;
++
++	args = malloc(strlen(bootargs ?: "") + sizeof(" rauc.slot=A") +
++		      sizeof(" onekvm.build-id=") + strlen(id));
++	if (!args)
++		return -ENOMEM;
++	sprintf(args, "%s rauc.slot=%c%s%s", bootargs ?: "", slot,
++		*id ? " onekvm.build-id=" : "", id);
++	ret = env_set("bootargs", args);
++	free(args);
++
++	return ret;
++}
++
++static int do_onekvm_picokvm_boot(struct cmd_tbl *cmdtp, int flag, int argc,
++				  char *const argv[])
++{
++	char slot = 'A';
++	int ret;
++
++	ret = pk_read_boot_slot(&slot);
++	if (ret == -ENOENT) {
++		/* Without boot-slot keep the single-root layout. */
++		if (!pk_load_fit("boot.itb"))
++			goto boot;
++		/* An interrupted slot switch can leave an A/B card without it. */
++		puts("OneKVM PicoKVM: no boot-slot or boot.itb; trying slot A first\n");
++	} else if (ret) {
++		puts("OneKVM PicoKVM: invalid boot-slot; trying slot A first\n");
++		slot = 'A';
++	} else {
++		slot = pk_trial_slot(slot);
++	}
++	if (pk_load_slot(&slot) || pk_set_slot_bootargs(slot))
++		goto failed;
++	printf("OneKVM PicoKVM: booting slot %c\n", slot);
++
++boot:
++	picokvm_progress(PK_PROGRESS_LINUX);
++	/* pk_load_fit() checked every hash; bootm skips them (verify=no). */
++	return run_commandf("bootm %lx", PK_FIT_ADDR);
++
++failed:
++	puts("OneKVM PicoKVM: no valid boot image on the SD card\n");
++	return CMD_RET_FAILURE;
++}
++
++U_BOOT_CMD(onekvm_picokvm_boot, 1, 0, do_onekvm_picokvm_boot,
++	   "boot the PicoKVM A/B slot from the SD card", "");
+diff --git a/board/luckfox/picokvm/boot_slot.h b/board/luckfox/picokvm/boot_slot.h
+new file mode 100644
+index 00000000000..4155fc96364
+--- /dev/null
++++ b/board/luckfox/picokvm/boot_slot.h
+@@ -0,0 +1,88 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef __PICOKVM_BOOT_SLOT_H
++#define __PICOKVM_BOOT_SLOT_H
++
++/* FAT data file naming the A/B slot; Linux replaces it by rename. */
++#define PK_BOOT_SLOT_FILE	"boot-slot"
++#define PK_BOOT_SLOT_MAX	2
++
++/* Accept exactly "A" or "B", optionally followed by one newline. */
++static inline int pk_parse_boot_slot(const char *data, unsigned long length,
++				     char *slot)
++{
++	if (length < 1 || length > PK_BOOT_SLOT_MAX ||
++	    (data[0] != 'A' && data[0] != 'B') ||
++	    (length == 2 && data[1] != '\n'))
++		return -1;
++	*slot = data[0];
++
++	return 0;
++}
++
++/* Boot the selected slot first, then the other one. */
++static inline char pk_other_slot(char slot)
++{
++	return slot == 'A' ? 'B' : 'A';
++}
++
++/*
++ * A newly installed slot boots on trial. This FAT file, in its own
++ * directory, holds the attempts it has left; Linux deletes it once the
++ * slot is healthy. U-Boot only rewrites it in place.
++ */
++#define PK_BOOT_TRIES_FILE	"boot-trial/tries"
++#define PK_BOOT_TRIES_MAX	2
++
++/* Accept exactly one digit, optionally followed by one newline. */
++static inline int pk_parse_boot_tries(const char *data, unsigned long length,
++				      int *tries)
++{
++	if (length < 1 || length > PK_BOOT_TRIES_MAX ||
++	    data[0] < '0' || data[0] > '9' ||
++	    (length == 2 && data[1] != '\n'))
++		return -1;
++	*tries = data[0] - '0';
++
++	return 0;
++}
++
++/*
++ * Pick the slot for this boot. @tries is the attempts @primary has left,
++ * or -1 when it is not on trial. Sets *store to the count to record before
++ * booting, or -1 to record nothing.
++ */
++static inline char pk_choose_slot(char primary, int tries, int *store)
++{
++	*store = -1;
++	if (tries < 0)
++		return primary;
++	if (!tries)
++		return pk_other_slot(primary);
++	*store = tries - 1;
++
++	return primary;
++}
++
++/* The FIT configuration names the build of the slot's root. */
++#define PK_BUILD_ID_PROP	"onekvm,build-id"
++#define PK_BUILD_ID_MAX		96
++
++/* @length counts the terminating NUL, as fdt_getprop() reports it. */
++static inline int pk_valid_build_id(const char *id, int length)
++{
++	int i;
++
++	if (length < 2 || length > PK_BUILD_ID_MAX + 1 || id[length - 1])
++		return 0;
++	for (i = 0; i < length - 1; i++) {
++		char c = id[i];
++
++		if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'Z') &&
++		    !(c >= 'a' && c <= 'z') && c != '.' && c != '_' && c != '-')
++			return 0;
++	}
++
++	return 1;
++}
++
++#endif
+diff --git a/board/luckfox/picokvm/boot_slot_test.c b/board/luckfox/picokvm/boot_slot_test.c
+new file mode 100644
+index 00000000000..08d6e81b32c
+--- /dev/null
++++ b/board/luckfox/picokvm/boot_slot_test.c
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Host test for the boot-slot helpers; not part of U-Boot. The OneKVM build
++ * compiles and runs it with the build machine's compiler.
++ */
++
++#include <assert.h>
++#include "boot_slot.h"
++
++int main(void)
++{
++	char slot = 0;
++
++	assert(!pk_parse_boot_slot("A", 1, &slot) && slot == 'A');
++	assert(!pk_parse_boot_slot("B\n", 2, &slot) && slot == 'B');
++	slot = 0;
++	assert(pk_parse_boot_slot("", 0, &slot) && !slot);
++	assert(pk_parse_boot_slot("a", 1, &slot) && !slot);
++	assert(pk_parse_boot_slot("C", 1, &slot) && !slot);
++	assert(pk_parse_boot_slot("A ", 2, &slot) && !slot);
++	assert(pk_parse_boot_slot("AB", 2, &slot) && !slot);
++	assert(pk_parse_boot_slot("A\n\n", 3, &slot) && !slot);
++	assert(pk_other_slot('A') == 'B' && pk_other_slot('B') == 'A');
++
++	int tries = -2, store = -2;
++
++	assert(!pk_parse_boot_tries("3\n", 2, &tries) && tries == 3);
++	assert(!pk_parse_boot_tries("0", 1, &tries) && tries == 0);
++	tries = -2;
++	assert(pk_parse_boot_tries("", 0, &tries) && tries == -2);
++	assert(pk_parse_boot_tries("x", 1, &tries) && tries == -2);
++	assert(pk_parse_boot_tries("10", 2, &tries) && tries == -2);
++	assert(pk_parse_boot_tries("1\n\n", 3, &tries) && tries == -2);
++
++	/* Not on trial: boot the primary and record nothing. */
++	assert(pk_choose_slot('A', -1, &store) == 'A' && store == -1);
++	/* On trial: record one attempt fewer before booting the primary. */
++	assert(pk_choose_slot('B', 3, &store) == 'B' && store == 2);
++	assert(pk_choose_slot('B', 1, &store) == 'B' && store == 0);
++	/* Out of attempts: the other slot boots and nothing is recorded. */
++	assert(pk_choose_slot('B', 0, &store) == 'A' && store == -1);
++
++	assert(pk_valid_build_id("0.2.0-onekvm-picokvm-r30", 25));
++	assert(pk_valid_build_id("a", 2));
++	assert(!pk_valid_build_id("", 1));
++	assert(!pk_valid_build_id("a b", 4));
++	assert(!pk_valid_build_id("a=b", 4));
++	assert(!pk_valid_build_id("ab", 2));
++
++	return 0;
++}
+diff --git a/board/luckfox/picokvm/logo.h b/board/luckfox/picokvm/logo.h
+new file mode 100644
+index 00000000000..190c0814e41
+--- /dev/null
++++ b/board/luckfox/picokvm/logo.h
+@@ -0,0 +1,630 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/* Generated by onekvm-picokvm-machine/boot-splash/generate-assets.py. */
++
++#define PICOKVM_LOGO_SIZE	240
++#define PICOKVM_LOGO_RUNS	3668
++
++/* Boot bar on the 240x240 screen, as onekvm-boot-splash draws it. */
++#define ONEKVM_BAR_X		40
++#define ONEKVM_BAR_Y		184
++#define ONEKVM_BAR_WIDTH	160
++#define ONEKVM_BAR_HEIGHT	4
++#define ONEKVM_BAR_BACKGROUND	0x0842
++#define ONEKVM_BAR_TRACK	0x1947
++#define ONEKVM_BAR_FILL		0x13bf
++
++/* {count, RGB565} runs, row-major. */
++static const u16 picokvm_logo_rle[] = {
++	19709, 0x0842, 8, 0x0882, 1, 0x0862, 14, 0x0842, 14, 0x0862, 200, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x4a49, 1, 0xe71c, 1, 0xffdf, 1, 0xf7be,
++	2, 0xffdf, 2, 0xf7be, 1, 0xffdf, 1, 0x5aec, 1, 0x0842, 1, 0x0882,
++	12, 0x0842, 1, 0x096c, 1, 0x13ff, 1, 0x139e, 7, 0x139f, 1, 0x139e,
++	1, 0x13be, 1, 0x12f9, 1, 0x0842, 1, 0x0862, 198, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x4a49, 1, 0xe73c, 8, 0xffff, 1, 0x630c, 1, 0x0842,
++	1, 0x0882, 9, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0929, 1, 0x13df,
++	1, 0x13bf, 9, 0x13df, 1, 0x139f, 1, 0x0863, 1, 0x0862, 198, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x4a49, 1, 0xe73c, 7, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 8, 0x0842, 2, 0x0862,
++	1, 0x08a5, 1, 0x0a95, 1, 0x13ff, 8, 0x13bf, 1, 0x13df, 1, 0x139e,
++	1, 0x09ad, 199, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x4a49, 1, 0xe73c,
++	8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882,
++	10, 0x0842, 1, 0x098c, 1, 0x1c1f, 1, 0x139e, 8, 0x13bf, 1, 0x13df,
++	1, 0x131a, 2, 0x0862, 197, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x4a49,
++	1, 0xe73c, 9, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842,
++	1, 0x0882, 7, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0929, 1, 0x13be,
++	9, 0x13bf, 1, 0x13df, 1, 0x139e, 1, 0x0883, 198, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x4a49, 1, 0xe73c, 10, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x5b0c, 1, 0x0842, 1, 0x0882, 6, 0x0842, 2, 0x0862, 1, 0x08a5,
++	1, 0x1295, 1, 0x1bff, 1, 0x139f, 7, 0x13bf, 1, 0x13df, 1, 0x139e,
++	1, 0x09ae, 1, 0x0842, 1, 0x0862, 196, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x4a49, 1, 0xe73c, 11, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c,
++	1, 0x0842, 1, 0x0882, 6, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x098c,
++	1, 0x1c1f, 1, 0x139e, 8, 0x13bf, 1, 0x13df, 1, 0x133b, 2, 0x0862,
++	196, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x4a49, 1, 0xe73c, 12, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 5, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x092a, 1, 0x13bd, 1, 0x13df, 8, 0x13bf,
++	1, 0x13ff, 1, 0x139e, 1, 0x08a4, 197, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x4a49, 1, 0xe73c, 13, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c,
++	1, 0x0842, 1, 0x0882, 4, 0x0842, 2, 0x0862, 1, 0x08a4, 1, 0x0a74,
++	1, 0x1c1f, 1, 0x139f, 7, 0x13bf, 1, 0x13df, 1, 0x139e, 1, 0x09ce,
++	1, 0x0842, 1, 0x0862, 195, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x4a49,
++	1, 0xe71c, 14, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842,
++	1, 0x0882, 4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x098c, 1, 0x13fe,
++	1, 0x13be, 8, 0x13bf, 1, 0x13df, 1, 0x133b, 2, 0x0862, 195, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x4249, 1, 0xe71c, 15, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 3, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x094a, 1, 0x139d, 1, 0x13df, 8, 0x13bf, 1, 0x13ff,
++	1, 0x137d, 1, 0x08c5, 1, 0x0842, 1, 0x0862, 196, 0x0842, 1, 0x4249,
++	1, 0xe71c, 16, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842,
++	1, 0x0882, 2, 0x0842, 2, 0x0862, 1, 0x0884, 1, 0x0a75, 1, 0x1c1f,
++	1, 0x139f, 7, 0x13bf, 1, 0x13df, 1, 0x139e, 1, 0x09cf, 1, 0x0842,
++	1, 0x0862, 196, 0x0842, 1, 0x18e4, 1, 0xdefb, 17, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 2, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x098d, 1, 0x13fe, 1, 0x13be, 8, 0x13bf, 1, 0x13df,
++	1, 0x133a, 1, 0x0863, 1, 0x0862, 30, 0x0842, 6, 0x0862, 161, 0x0842,
++	1, 0x2145, 1, 0xffff, 8, 0xffdf, 9, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x5b0c, 1, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x094a, 1, 0x139c, 1, 0x13df, 8, 0x13bf, 1, 0x13ff, 1, 0x137d,
++	1, 0x08e7, 1, 0x0842, 1, 0x0862, 27, 0x0842, 1, 0x0862, 1, 0x0882,
++	1, 0x0862, 6, 0x0842, 2, 0x0882, 1, 0x0862, 53, 0x0842, 6, 0x0862,
++	7, 0x0842, 7, 0x0862, 1, 0x0842, 6, 0x0862, 11, 0x0842, 7, 0x0862,
++	3, 0x0842, 8, 0x0862, 9, 0x0842, 8, 0x0862, 32, 0x0842, 1, 0x2145,
++	18, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882,
++	2, 0x0862, 1, 0x0884, 1, 0x1295, 1, 0x1c1f, 1, 0x139f, 7, 0x13bf,
++	1, 0x13df, 1, 0x139e, 1, 0x09f0, 1, 0x0842, 1, 0x0862, 26, 0x0842,
++	1, 0x0862, 1, 0x0882, 3, 0x0842, 1, 0x0041, 1, 0x18c4, 1, 0x2145,
++	1, 0x2125, 1, 0x10a3, 1, 0x0042, 3, 0x0842, 1, 0x0882, 64, 0x0842,
++	1, 0x0862, 7, 0x0842, 1, 0x0862, 84, 0x0842, 1, 0x1904, 1, 0xb5b6,
++	6, 0xbdd7, 1, 0xb5d7, 1, 0xce59, 1, 0xf7be, 8, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 2, 0x0862, 1, 0x0842, 1, 0x098d,
++	1, 0x13de, 9, 0x13bf, 1, 0x13ff, 1, 0x131a, 1, 0x0883, 2, 0x0862,
++	25, 0x0842, 1, 0x0862, 2, 0x0842, 1, 0x3a08, 1, 0xa535, 1, 0xb5d7,
++	1, 0xbdf8, 1, 0xce59, 2, 0xce79, 1, 0xc638, 1, 0xbdd7, 1, 0xb5b6,
++	1, 0x8451, 1, 0x0882, 1, 0x0842, 2, 0x0862, 47, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x0884, 1, 0x09f0, 1, 0x12d6, 2, 0x12b6, 1, 0x12d6,
++	1, 0x09ce, 1, 0x0842, 1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08c6, 1, 0x12d6, 1, 0x12b6, 1, 0x12b7, 1, 0x12b6, 1, 0x12d7,
++	1, 0x0a32, 1, 0x0842, 1, 0x08c6, 1, 0x1296, 2, 0x12b7, 1, 0x12b6,
++	1, 0x12d7, 1, 0x0884, 10, 0x0842, 1, 0x0883, 1, 0x0a32, 1, 0x12f6,
++	2, 0x12b6, 1, 0x1318, 1, 0x096b, 2, 0x0842, 1, 0x08a4, 1, 0x0a11,
++	1, 0x12d6, 1, 0x12b6, 1, 0x12b7, 1, 0x12b6, 1, 0x12d7, 1, 0x1275,
++	1, 0x0929, 2, 0x0862, 6, 0x0842, 1, 0x0862, 1, 0x0929, 1, 0x12d7,
++	1, 0x12b6, 3, 0x12b7, 1, 0x12b6, 1, 0x09f0, 32, 0x0842, 1, 0x0862,
++	7, 0x2145, 1, 0x2966, 1, 0x2986, 1, 0xdefc, 8, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0883, 1, 0x0842, 1, 0x0929,
++	1, 0x135c, 1, 0x13ff, 8, 0x13bf, 1, 0x13ff, 1, 0x137c, 1, 0x0908,
++	1, 0x0842, 1, 0x0862, 25, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x2945,
++	1, 0x9cd3, 1, 0xdedb, 9, 0xffff, 1, 0xffdf, 1, 0xbe18, 1, 0x7bcf,
++	2, 0x0842, 1, 0x0862, 46, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08a5,
++	1, 0x12d8, 1, 0x1c5f, 1, 0x1bff, 1, 0x1c1f, 1, 0x1c3f, 1, 0x1295,
++	1, 0x0842, 1, 0x0863, 2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08c6,
++	1, 0x133a, 3, 0x1c1f, 1, 0x1c3f, 1, 0x137d, 1, 0x094a, 1, 0x0842,
++	1, 0x0884, 3, 0x1c1f, 1, 0x1bff, 1, 0x1c5f, 1, 0x08c6, 8, 0x0842,
++	2, 0x0862, 1, 0x09f0, 1, 0x13ff, 1, 0x1c1f, 1, 0x13ff, 1, 0x1c3f,
++	1, 0x135b, 1, 0x0908, 2, 0x0842, 1, 0x08c6, 1, 0x12f9, 1, 0x1c5f,
++	1, 0x1bff, 3, 0x1c1f, 1, 0x1c3f, 1, 0x1274, 1, 0x0842, 1, 0x0862,
++	4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08a4, 1, 0x135b, 6, 0x1c1f,
++	1, 0x12d7, 42, 0x0842, 1, 0xd6ba, 8, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x5b0c, 1, 0x0842, 1, 0x0883, 1, 0x0884, 1, 0x0a75, 1, 0x1c1f,
++	1, 0x139f, 8, 0x13bf, 1, 0x139d, 1, 0x09f0, 1, 0x0842, 1, 0x0862,
++	25, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x52cb, 1, 0xce59, 3, 0xffff,
++	1, 0xf7be, 5, 0xffff, 1, 0xffdf, 1, 0xf7be, 2, 0xffff, 1, 0xffdf,
++	1, 0x9492, 1, 0x1904, 1, 0x0842, 1, 0x0862, 45, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08a5, 1, 0x1296, 1, 0x13df, 1, 0x139e, 2, 0x13bf,
++	1, 0x1274, 1, 0x0842, 1, 0x0863, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08e7, 1, 0x133a, 1, 0x1bff, 1, 0x13bf, 1, 0x13be, 1, 0x13df,
++	1, 0x12f9, 1, 0x08e7, 3, 0x0842, 1, 0x12d7, 3, 0x13bf, 1, 0x13df,
++	1, 0x0a11, 1, 0x0863, 7, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x12d7,
++	1, 0x1c1f, 2, 0x139e, 1, 0x1c1f, 1, 0x09cf, 1, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13df, 1, 0x139e, 2, 0x13bf,
++	1, 0x139e, 1, 0x13ff, 1, 0x12f9, 1, 0x0863, 1, 0x0862, 6, 0x0842,
++	1, 0x08e7, 1, 0x1c3f, 1, 0x139e, 5, 0x13bf, 1, 0x1295, 33, 0x0842,
++	7, 0x0862, 1, 0x0883, 1, 0x0862, 1, 0xdedb, 8, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 2, 0x0842, 1, 0x098d, 1, 0x13dd, 8, 0x13bf,
++	1, 0x139f, 1, 0x1bff, 1, 0x131a, 1, 0x0884, 2, 0x0862, 24, 0x0842,
++	2, 0x0862, 1, 0x3a08, 1, 0xdedb, 2, 0xffff, 2, 0xffdf, 1, 0xffff,
++	1, 0xe71c, 1, 0x8c71, 2, 0x73cf, 1, 0xad75, 2, 0xffff, 2, 0xffdf,
++	2, 0xffff, 1, 0x8c72, 1, 0x0842, 1, 0x0862, 4, 0x0842, 6, 0x0862,
++	3, 0x0842, 1, 0x0862, 1, 0x1083, 2, 0x0883, 1, 0x0882, 1, 0x0862,
++	11, 0x0842, 2, 0x0862, 5, 0x0883, 2, 0x0862, 6, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df,
++	1, 0x1274, 1, 0x0842, 1, 0x0863, 1, 0x0862, 1, 0x0842, 1, 0x08e7,
++	1, 0x133a, 1, 0x1bff, 1, 0x139f, 1, 0x13bf, 1, 0x13df, 1, 0x12f9,
++	1, 0x08e7, 1, 0x0842, 1, 0x0862, 2, 0x0842, 1, 0x0908, 1, 0x139e,
++	1, 0x13df, 2, 0x13bf, 1, 0x13bd, 1, 0x08a5, 6, 0x0842, 2, 0x0862,
++	1, 0x08c5, 1, 0x12fa, 1, 0x1bff, 2, 0x13bf, 1, 0x1bff, 1, 0x098d,
++	1, 0x0842, 1, 0x0863, 1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff,
++	5, 0x13bf, 1, 0x13be, 1, 0x0a11, 1, 0x0842, 1, 0x0863, 2, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x0884, 1, 0x1296, 1, 0x13df, 6, 0x13bf,
++	1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x630d, 1, 0x0842, 1, 0x114a, 1, 0x135c,
++	1, 0x13ff, 8, 0x13bf, 1, 0x1bff, 1, 0x137c, 1, 0x0929, 1, 0x0842,
++	1, 0x0862, 25, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xad76, 1, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x9d14, 1, 0x4229,
++	1, 0x0882, 2, 0x0842, 1, 0x2125, 1, 0x5aec, 1, 0xce59, 1, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0xffdf, 1, 0xf79e, 1, 0x738e, 1, 0x0842,
++	1, 0x0882, 10, 0x0842, 2, 0x0862, 6, 0x0842, 1, 0x0862, 9, 0x0842,
++	1, 0x0882, 9, 0x0842, 1, 0x0882, 1, 0x0862, 4, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df,
++	1, 0x1274, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0908, 1, 0x1339,
++	1, 0x1bff, 1, 0x139f, 1, 0x13bf, 1, 0x13ff, 1, 0x12f9, 1, 0x08e7,
++	1, 0x0842, 1, 0x0862, 4, 0x0842, 2, 0x13df, 2, 0x13bf, 1, 0x1c1f,
++	1, 0x08e7, 6, 0x0842, 1, 0x0863, 1, 0x0842, 1, 0x1232, 1, 0x13be,
++	2, 0x13bf, 1, 0x13ff, 1, 0x1296, 1, 0x08a5, 1, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 4, 0x13bf, 1, 0x139f,
++	1, 0x1c1f, 1, 0x12f9, 1, 0x0842, 1, 0x0862, 4, 0x0842, 1, 0x08c6,
++	1, 0x1bff, 7, 0x13bf, 1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x630c, 1, 0x0842,
++	1, 0x12b6, 1, 0x1c1f, 1, 0x139f, 7, 0x13bf, 1, 0x13df, 1, 0x13be,
++	1, 0x09f0, 1, 0x0842, 1, 0x0862, 25, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x6b4d, 1, 0xf79e, 2, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0xad55,
++	1, 0x10c3, 6, 0x0842, 1, 0x31a7, 1, 0xc618, 3, 0xffdf, 1, 0xffff,
++	1, 0xd69a, 1, 0x10c3, 2, 0x0862, 2, 0x0842, 1, 0x1083, 1, 0x31a7,
++	2, 0x2966, 1, 0x3186, 1, 0x2966, 1, 0x0862, 2, 0x0842, 1, 0x4229,
++	3, 0x94b3, 1, 0x6b6e, 2, 0x0842, 1, 0x0862, 6, 0x0842, 2, 0x0862,
++	2, 0x0842, 1, 0x31a7, 1, 0x8430, 3, 0x94b3, 1, 0x8c71, 1, 0x4229,
++	3, 0x0842, 1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08a5,
++	1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x1274, 1, 0x0862,
++	1, 0x0842, 1, 0x0909, 1, 0x133a, 1, 0x1bff, 1, 0x139f, 1, 0x13bf,
++	1, 0x13df, 1, 0x12d8, 1, 0x08e7, 1, 0x0842, 1, 0x0862, 5, 0x0842,
++	1, 0x0a74, 3, 0x13bf, 1, 0x13df, 1, 0x0a74, 1, 0x0883, 5, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x12f8, 1, 0x1c1f, 1, 0x13bf, 1, 0x139e,
++	1, 0x1c5f, 1, 0x09ce, 1, 0x0842, 2, 0x0862, 1, 0x0842, 1, 0x08c5,
++	1, 0x12b7, 1, 0x13ff, 2, 0x13bf, 2, 0x13df, 1, 0x13bf, 1, 0x13df,
++	1, 0x137c, 1, 0x096c, 2, 0x0862, 2, 0x0842, 1, 0x0863, 1, 0x09f0,
++	1, 0x13ff, 2, 0x13bf, 1, 0x13df, 4, 0x13bf, 1, 0x1295, 40, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x4a89, 1, 0x00ea, 1, 0x1bdd, 1, 0x13df, 8, 0x13bf, 1, 0x1c1f,
++	1, 0x1319, 1, 0x0884, 2, 0x0862, 25, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0xce79, 2, 0xffff, 2, 0xffdf, 1, 0xce59, 1, 0x2145, 1, 0x0842,
++	1, 0x0883, 2, 0x0862, 1, 0x0842, 1, 0x0862, 1, 0x0883, 1, 0x0842,
++	1, 0x6b6e, 1, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0xffdf, 1, 0xef7d,
++	1, 0x8430, 1, 0x0842, 1, 0x0882, 1, 0x0862, 1, 0x0842, 1, 0x2986,
++	1, 0xce59, 1, 0xbdf8, 1, 0xc638, 1, 0xc639, 1, 0xad76, 1, 0x0842,
++	1, 0x2966, 1, 0x94d3, 1, 0xd69a, 3, 0xffff, 1, 0xffdf, 1, 0xa555,
++	1, 0x4a49, 6, 0x0842, 1, 0x0862, 2, 0x0842, 1, 0x6b6e, 1, 0x9cf4,
++	1, 0xce59, 5, 0xffff, 1, 0xd69a, 1, 0x9cf3, 1, 0x5acb, 2, 0x0842,
++	1, 0x0862, 2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08a5, 1, 0x12b6,
++	1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x1274, 1, 0x0842, 1, 0x092a,
++	1, 0x133a, 1, 0x1bff, 1, 0x139e, 1, 0x13bf, 1, 0x13ff, 1, 0x12d7,
++	1, 0x08e6, 1, 0x0842, 1, 0x0862, 5, 0x0842, 1, 0x0862, 1, 0x08a5,
++	1, 0x139e, 1, 0x13df, 2, 0x13bf, 1, 0x13df, 1, 0x08a5, 4, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x08e7, 1, 0x133b, 1, 0x13ff, 2, 0x13bf,
++	1, 0x139c, 1, 0x094a, 1, 0x0842, 2, 0x0862, 1, 0x0842, 1, 0x08c5,
++	1, 0x12b7, 1, 0x13ff, 1, 0x13be, 1, 0x13ff, 1, 0x131a, 1, 0x12b6,
++	1, 0x13df, 1, 0x13bf, 1, 0x141f, 1, 0x12d7, 1, 0x0842, 2, 0x0862,
++	1, 0x0842, 1, 0x08c5, 1, 0x13bd, 1, 0x13bf, 1, 0x13df, 1, 0x13bf,
++	1, 0x0a53, 1, 0x13df, 3, 0x13bf, 1, 0x1295, 40, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x63b2,
++	1, 0x0298, 1, 0x1c3f, 8, 0x13bf, 1, 0x13df, 1, 0x135c, 1, 0x094a,
++	1, 0x0842, 1, 0x0862, 25, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x10a3,
++	1, 0xd69a, 2, 0xffff, 1, 0xf7be, 1, 0xffff, 1, 0x6b6d, 1, 0x0842,
++	1, 0x0862, 5, 0x0842, 2, 0x0862, 1, 0x2966, 1, 0xc618, 1, 0xffff,
++	2, 0xffdf, 1, 0xffff, 1, 0xc618, 1, 0x0842, 1, 0x0882, 1, 0x0862,
++	1, 0x0842, 1, 0x3a08, 4, 0xffff, 1, 0xf79e, 1, 0x39e8, 1, 0xbdf7,
++	2, 0xffff, 2, 0xf7be, 1, 0xffdf, 2, 0xffff, 1, 0xdefb, 1, 0x10c3,
++	4, 0x0842, 3, 0x0862, 1, 0x7bef, 10, 0xffff, 1, 0xef5d, 1, 0x7bcf,
++	1, 0x18e4, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x0a54,
++	1, 0x08e7, 1, 0x135a, 1, 0x1bff, 1, 0x139e, 1, 0x13bf, 1, 0x13ff,
++	1, 0x12d7, 1, 0x08c6, 1, 0x0842, 1, 0x0862, 6, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x139d, 1, 0x13df, 2, 0x13bf, 1, 0x13ff, 1, 0x0908,
++	4, 0x0842, 1, 0x0863, 1, 0x0842, 1, 0x1274, 1, 0x13df, 2, 0x13bf,
++	1, 0x141f, 1, 0x0a32, 1, 0x0883, 2, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e, 1, 0x1c1f, 1, 0x12b7,
++	1, 0x08e7, 1, 0x1296, 1, 0x13df, 1, 0x13ff, 1, 0x133b, 1, 0x08e7,
++	2, 0x0862, 1, 0x0842, 1, 0x094a, 1, 0x1c1f, 1, 0x13bf, 1, 0x13be,
++	1, 0x0a32, 1, 0x08e7, 1, 0x13ff, 3, 0x13bf, 1, 0x1295, 40, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x63b1, 1, 0x0278, 1, 0x1c3f, 8, 0x13bf, 1, 0x13df, 1, 0x137c,
++	1, 0x096c, 1, 0x0842, 1, 0x0862, 25, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x52ab, 1, 0xe73c, 2, 0xffff, 1, 0xf7be, 1, 0xffff, 1, 0x5acb,
++	1, 0x0842, 1, 0x0862, 6, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x7bcf,
++	1, 0xffff, 1, 0xf7be, 2, 0xffff, 1, 0xbdd7, 3, 0x0862, 1, 0x0842,
++	1, 0x39e8, 1, 0xffdf, 1, 0xf7be, 2, 0xffdf, 1, 0xf79e, 1, 0xce79,
++	2, 0xffff, 1, 0xe71c, 4, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x9cf3,
++	1, 0x0882, 3, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x8431, 2, 0xffff,
++	1, 0xf7be, 1, 0xffff, 1, 0xef7d, 1, 0xa534, 1, 0x8c71, 1, 0x8c92,
++	1, 0xef5d, 1, 0xffff, 1, 0xf7be, 2, 0xffff, 1, 0x6b6e, 1, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08a5, 1, 0x12b6,
++	1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x133b, 1, 0x12f9, 1, 0x1c1f,
++	1, 0x139e, 1, 0x13df, 1, 0x13ff, 1, 0x12d7, 1, 0x08c6, 1, 0x0842,
++	1, 0x0862, 9, 0x0842, 1, 0x09f0, 1, 0x13be, 1, 0x13df, 2, 0x13bf,
++	1, 0x12b7, 1, 0x0884, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x12f9, 1, 0x1c1f, 1, 0x13bf, 1, 0x139f, 1, 0x1c5f,
++	1, 0x09ad, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e, 1, 0x13ff, 1, 0x12f9,
++	1, 0x0862, 1, 0x098c, 1, 0x1c5f, 1, 0x139f, 1, 0x13df, 1, 0x1274,
++	2, 0x0842, 1, 0x08a5, 1, 0x1319, 1, 0x13bf, 1, 0x13df, 1, 0x137d,
++	1, 0x0863, 1, 0x0908, 1, 0x13ff, 3, 0x13bf, 1, 0x1295, 40, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x4a68, 1, 0x00ea, 1, 0x1bdd, 9, 0x13bf, 1, 0x1c1f, 1, 0x133b,
++	1, 0x08c6, 2, 0x0862, 24, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x94b2,
++	3, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x52ab, 1, 0x0842, 1, 0x0862,
++	6, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x73af, 1, 0xffff, 1, 0xffdf,
++	2, 0xffff, 1, 0xc659, 1, 0x10a3, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x39e8, 1, 0xffff, 1, 0xffdf, 4, 0xffff, 1, 0xa535, 1, 0x7bf0,
++	1, 0x528a, 1, 0x73cf, 1, 0xb596, 3, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x18c4, 2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x52ab, 2, 0xffff,
++	2, 0xffdf, 1, 0xc659, 1, 0x630c, 1, 0x0882, 2, 0x0842, 1, 0x5acb,
++	1, 0xdefb, 1, 0xffff, 1, 0xf7be, 1, 0xffdf, 1, 0xdedb, 1, 0x4249,
++	1, 0x0842, 1, 0x0882, 1, 0x0862, 1, 0x0842, 1, 0x08a5, 1, 0x12b6,
++	1, 0x13ff, 3, 0x13bf, 1, 0x13df, 1, 0x13ff, 1, 0x139f, 1, 0x13df,
++	1, 0x13bf, 1, 0x12d7, 1, 0x08c6, 1, 0x0842, 1, 0x0862, 9, 0x0842,
++	1, 0x0862, 1, 0x0863, 1, 0x139f, 1, 0x13df, 2, 0x13bf, 1, 0x1c1f,
++	1, 0x08c6, 2, 0x0842, 2, 0x0862, 1, 0x0929, 1, 0x135c, 1, 0x13df,
++	2, 0x13bf, 1, 0x135a, 1, 0x0908, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e,
++	1, 0x13ff, 1, 0x12f9, 1, 0x0863, 1, 0x08e7, 1, 0x135a, 1, 0x13be,
++	1, 0x1bff, 1, 0x133a, 2, 0x0862, 1, 0x0908, 1, 0x1c3f, 1, 0x139f,
++	1, 0x13df, 1, 0x12d8, 1, 0x0842, 1, 0x0908, 1, 0x13ff, 3, 0x13bf,
++	1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x630c, 1, 0x0842, 1, 0x12b7, 1, 0x1c3f,
++	1, 0x139f, 8, 0x13bf, 1, 0x13df, 1, 0x0a53, 1, 0x0842, 1, 0x0863,
++	24, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0xbdd7, 4, 0xffff, 1, 0xef5d,
++	1, 0x3a08, 1, 0x0842, 1, 0x0862, 6, 0x0842, 1, 0x0882, 1, 0x0842,
++	1, 0x738e, 1, 0xffff, 1, 0xf7be, 1, 0xffdf, 1, 0xffff, 1, 0xce9a,
++	1, 0x2966, 1, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x39e8, 1, 0xffff,
++	1, 0xffdf, 3, 0xffff, 1, 0xc638, 1, 0x1083, 3, 0x0842, 1, 0x18e4,
++	5, 0xffff, 1, 0x2105, 2, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0xdedb,
++	2, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x52cb, 2, 0x0842, 1, 0x0882,
++	1, 0x0883, 1, 0x0842, 1, 0x632d, 1, 0xe73d, 1, 0xffff, 1, 0xf7be,
++	1, 0xffff, 1, 0x9492, 1, 0x0842, 2, 0x0862, 1, 0x0842, 1, 0x08a5,
++	1, 0x12b6, 1, 0x13ff, 6, 0x13bf, 1, 0x13ff, 1, 0x135c, 1, 0x0884,
++	1, 0x0842, 1, 0x0862, 10, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x133b,
++	1, 0x13df, 1, 0x13bf, 1, 0x139f, 1, 0x1bff, 1, 0x094b, 1, 0x0862,
++	1, 0x0842, 1, 0x0863, 1, 0x0842, 1, 0x12b6, 1, 0x13ff, 1, 0x13bf,
++	1, 0x139e, 1, 0x1c1f, 1, 0x09cf, 1, 0x0842, 1, 0x0862, 2, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e,
++	1, 0x13ff, 1, 0x12f8, 1, 0x08a5, 1, 0x0842, 1, 0x09ae, 1, 0x1c3f,
++	1, 0x13bf, 1, 0x139d, 1, 0x09ae, 1, 0x0842, 1, 0x1275, 2, 0x13df,
++	1, 0x137d, 1, 0x0908, 1, 0x0862, 1, 0x0908, 1, 0x13ff, 3, 0x13bf,
++	1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x630d, 1, 0x0842, 1, 0x094a, 1, 0x137b,
++	1, 0x13ff, 8, 0x13bf, 1, 0x13df, 1, 0x137c, 1, 0x094a, 1, 0x0842,
++	1, 0x0862, 23, 0x0842, 1, 0x0883, 1, 0x0842, 1, 0xce79, 4, 0xffff,
++	1, 0xdefb, 1, 0x39c7, 1, 0x0842, 1, 0x0862, 6, 0x0842, 1, 0x0882,
++	1, 0x0842, 1, 0x6b8e, 1, 0xffff, 1, 0xf7be, 1, 0xffdf, 1, 0xffff,
++	1, 0xd6ba, 1, 0x31a7, 1, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x39e8,
++	1, 0xffff, 1, 0xffdf, 2, 0xffff, 1, 0xf79e, 1, 0x3a08, 1, 0x0842,
++	1, 0x1083, 2, 0x0882, 1, 0x0842, 1, 0xef5d, 4, 0xffff, 1, 0x2966,
++	2, 0x0842, 1, 0x0862, 1, 0x10a3, 1, 0xe71c, 3, 0xffff, 1, 0xd6db,
++	1, 0x10c3, 5, 0x0842, 1, 0x0041, 1, 0xb5b6, 1, 0xffff, 1, 0xf7be,
++	1, 0xffdf, 1, 0xad75, 1, 0x18e4, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 6, 0x13bf, 1, 0x13df, 1, 0x137c,
++	1, 0x096c, 1, 0x0842, 1, 0x0862, 10, 0x0842, 2, 0x0862, 1, 0x096c,
++	1, 0x139e, 1, 0x13df, 2, 0x13bf, 1, 0x12f8, 1, 0x08a4, 1, 0x0842,
++	1, 0x0862, 1, 0x0042, 1, 0x1319, 1, 0x1bff, 1, 0x13bf, 1, 0x139f,
++	1, 0x1c1f, 1, 0x098c, 1, 0x0842, 1, 0x0862, 2, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e, 1, 0x13ff,
++	1, 0x12f8, 1, 0x08a5, 1, 0x0842, 1, 0x0929, 1, 0x13bd, 1, 0x139e,
++	1, 0x13ff, 1, 0x133a, 1, 0x096b, 1, 0x1bff, 1, 0x13bf, 1, 0x13ff,
++	1, 0x135b, 1, 0x0842, 1, 0x0862, 1, 0x0908, 1, 0x13ff, 3, 0x13bf,
++	1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 2, 0x0842, 1, 0x09cf, 1, 0x13ff,
++	8, 0x13bf, 1, 0x139f, 1, 0x1c1f, 1, 0x133b, 1, 0x08a5, 2, 0x0862,
++	22, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0xad76, 4, 0xffff, 1, 0xf79e,
++	1, 0x4249, 1, 0x0842, 1, 0x0862, 6, 0x0842, 2, 0x0862, 1, 0x738e,
++	1, 0xffff, 1, 0xf7be, 1, 0xffdf, 1, 0xffff, 1, 0xce79, 1, 0x2125,
++	1, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x39e8, 1, 0xffff, 1, 0xffdf,
++	2, 0xffff, 1, 0xe73c, 1, 0x0842, 1, 0x0882, 3, 0x0842, 1, 0x0882,
++	1, 0xc618, 4, 0xffff, 1, 0x31a7, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x39e8, 1, 0xef5d, 1, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0xce59,
++	1, 0x7bef, 1, 0x6b6d, 3, 0x6b8e, 1, 0x6b6e, 1, 0x7bef, 1, 0xdedb,
++	1, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0xe71c, 1, 0x4a6a, 1, 0x0842,
++	1, 0x0882, 1, 0x0842, 1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 3, 0x13bf,
++	1, 0x13df, 1, 0x13ff, 2, 0x13bf, 2, 0x13ff, 1, 0x096c, 12, 0x0842,
++	1, 0x0862, 1, 0x0042, 1, 0x139e, 1, 0x13df, 1, 0x13bf, 1, 0x139f,
++	1, 0x1c3f, 1, 0x08e7, 2, 0x0842, 1, 0x096c, 1, 0x137d, 1, 0x13df,
++	1, 0x13bf, 1, 0x13df, 1, 0x12f9, 1, 0x08c6, 1, 0x0842, 1, 0x0862,
++	2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff,
++	1, 0x139e, 1, 0x13ff, 1, 0x12f8, 1, 0x08a5, 1, 0x0842, 1, 0x0884,
++	1, 0x0a32, 1, 0x1bff, 1, 0x13bf, 1, 0x139e, 1, 0x135c, 2, 0x13df,
++	1, 0x139e, 1, 0x09cf, 2, 0x0862, 1, 0x0908, 1, 0x13ff, 3, 0x13bf,
++	1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 1, 0x08c6,
++	1, 0x12d9, 1, 0x1c1f, 1, 0x139f, 8, 0x13bf, 1, 0x13be, 1, 0x0a31,
++	1, 0x0842, 1, 0x0862, 22, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x8410,
++	1, 0xf7be, 2, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x52ab, 2, 0x0862,
++	6, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x73af, 1, 0xffff, 1, 0xffdf,
++	2, 0xffff, 1, 0xc618, 1, 0x1082, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x39e8, 1, 0xffff, 1, 0xffdf, 2, 0xffff, 1, 0xe73c, 2, 0x0862,
++	3, 0x0842, 1, 0x0862, 1, 0xb596, 4, 0xffff, 1, 0x31a7, 1, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x632c, 1, 0xf79e, 12, 0xffff, 3, 0xffdf,
++	1, 0xf7be, 1, 0x6b6e, 1, 0x0842, 1, 0x0883, 1, 0x0842, 1, 0x08a5,
++	1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x135c, 1, 0x131a,
++	1, 0x1c1f, 1, 0x139f, 1, 0x13bf, 1, 0x13df, 1, 0x13ff, 1, 0x096c,
++	11, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x12d8, 2, 0x13bf, 1, 0x139f,
++	1, 0x13ff, 1, 0x098d, 1, 0x0863, 1, 0x0842, 1, 0x12f8, 1, 0x13ff,
++	1, 0x13bf, 1, 0x139f, 1, 0x1c3f, 1, 0x09ad, 1, 0x0842, 1, 0x0862,
++	3, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff,
++	1, 0x139e, 1, 0x13ff, 1, 0x12f8, 1, 0x08a5, 2, 0x0842, 1, 0x094a,
++	1, 0x1c1f, 1, 0x139f, 1, 0x13bf, 1, 0x13df, 1, 0x13bf, 1, 0x13ff,
++	1, 0x137d, 1, 0x0042, 1, 0x0862, 1, 0x0842, 1, 0x0908, 1, 0x13ff,
++	3, 0x13bf, 1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb,
++	8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0883,
++	1, 0x0842, 1, 0x096b, 1, 0x13bc, 1, 0x13be, 8, 0x13bf, 1, 0x13ff,
++	1, 0x137c, 1, 0x0909, 1, 0x0842, 1, 0x0862, 21, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x3a08, 1, 0xe71c, 2, 0xffff, 1, 0xf7bf, 1, 0xffff,
++	1, 0x52cb, 1, 0x0842, 1, 0x0862, 5, 0x0842, 3, 0x0862, 1, 0x8c71,
++	1, 0xffff, 1, 0xf7be, 1, 0xffdf, 1, 0xffff, 1, 0xbdd7, 1, 0x0842,
++	2, 0x0862, 1, 0x0842, 1, 0x39e8, 1, 0xffff, 1, 0xffdf, 2, 0xffff,
++	1, 0xe71c, 1, 0x0842, 1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x9cf4,
++	4, 0xffff, 1, 0x31a7, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x6b6d,
++	1, 0xf79e, 16, 0xffff, 1, 0x8c72, 1, 0x0842, 1, 0x1083, 1, 0x0842,
++	1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x0a53,
++	1, 0x08e7, 1, 0x137b, 1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x13ff,
++	1, 0x096c, 10, 0x0842, 2, 0x0862, 1, 0x08e7, 1, 0x139e, 1, 0x13df,
++	2, 0x13bf, 1, 0x135b, 1, 0x08c6, 1, 0x0042, 1, 0x131a, 1, 0x13ff,
++	2, 0x13bf, 1, 0x13fe, 1, 0x094a, 1, 0x0842, 1, 0x0862, 3, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e,
++	1, 0x13ff, 1, 0x12f8, 1, 0x08a5, 1, 0x0842, 1, 0x0862, 1, 0x08c6,
++	1, 0x12d8, 1, 0x13df, 2, 0x13bf, 1, 0x13df, 1, 0x13be, 1, 0x1274,
++	1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0908, 1, 0x13ff, 3, 0x13bf,
++	1, 0x1295, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 1, 0x0862,
++	1, 0x0842, 1, 0x0a32, 1, 0x1c1f, 9, 0x13bf, 1, 0x1bff, 1, 0x133b,
++	1, 0x0883, 1, 0x0862, 22, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xd6ba,
++	1, 0xffff, 2, 0xffdf, 1, 0xffff, 1, 0x8c71, 1, 0x10a3, 1, 0x0842,
++	1, 0x0862, 4, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x39c7, 1, 0xd69a,
++	4, 0xffff, 1, 0xb5b7, 1, 0x0842, 1, 0x0883, 1, 0x0862, 1, 0x0842,
++	1, 0x39e8, 1, 0xffff, 1, 0xffdf, 2, 0xffff, 1, 0xe71c, 1, 0x0842,
++	1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x9cd3, 4, 0xffff, 1, 0x31a7,
++	1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x4a6a, 1, 0xef5d, 1, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0xce9a, 1, 0xad96, 9, 0xad76, 1, 0xad75,
++	1, 0xad76, 1, 0x5aec, 1, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x08a5,
++	1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x1274, 1, 0x0842,
++	1, 0x0929, 1, 0x137b, 1, 0x13ff, 3, 0x13bf, 1, 0x13ff, 1, 0x098c,
++	10, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x137d, 1, 0x13df, 1, 0x13bf,
++	1, 0x139e, 1, 0x1c5f, 1, 0x08c6, 1, 0x098c, 1, 0x139d, 1, 0x13df,
++	1, 0x13bf, 1, 0x13ff, 1, 0x1275, 1, 0x08a5, 5, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e, 1, 0x13ff,
++	1, 0x12f8, 1, 0x08a5, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x096b,
++	1, 0x1c3f, 1, 0x139e, 1, 0x139f, 1, 0x13df, 1, 0x137d, 1, 0x08a4,
++	1, 0x0862, 2, 0x0842, 1, 0x0908, 1, 0x13ff, 3, 0x13bf, 1, 0x1295,
++	40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 1, 0x0862, 1, 0x0842,
++	1, 0x0929, 1, 0x133c, 1, 0x13ff, 9, 0x13bf, 1, 0x139d, 1, 0x09cf,
++	1, 0x0842, 1, 0x0862, 21, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0xb596,
++	2, 0xffdf, 2, 0xffff, 1, 0xef7d, 1, 0x4a6a, 1, 0x0842, 5, 0x0862,
++	1, 0x0842, 1, 0x0862, 1, 0x9492, 1, 0xffff, 1, 0xffdf, 2, 0xffff,
++	1, 0xef7d, 1, 0x634d, 1, 0x0842, 1, 0x0882, 1, 0x0862, 1, 0x0842,
++	1, 0x39e8, 1, 0xffff, 1, 0xffdf, 2, 0xffff, 1, 0xe71c, 1, 0x0842,
++	1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x9cd3, 4, 0xffff, 1, 0x31a7,
++	1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x2125, 1, 0xe73c, 1, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0xa514, 16, 0x0842, 1, 0x08a5, 1, 0x12b6,
++	1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x1274, 1, 0x0862, 1, 0x0842,
++	1, 0x0908, 1, 0x137b, 1, 0x13ff, 3, 0x13bf, 1, 0x13ff, 1, 0x098c,
++	9, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0a74, 1, 0x13bf, 1, 0x13df,
++	1, 0x13bf, 1, 0x13ff, 1, 0x0a31, 1, 0x135c, 1, 0x13ff, 1, 0x13bf,
++	1, 0x139e, 1, 0x1c5f, 1, 0x096c, 1, 0x0842, 1, 0x0862, 4, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e,
++	1, 0x13ff, 1, 0x12f8, 1, 0x08a5, 1, 0x0842, 2, 0x0862, 1, 0x0907,
++	1, 0x139c, 2, 0x13ff, 1, 0x1c1f, 1, 0x12f8, 1, 0x0842, 1, 0x0862,
++	2, 0x0842, 1, 0x0908, 1, 0x13ff, 3, 0x13bf, 1, 0x1295, 40, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff,
++	1, 0x5b0c, 1, 0x0842, 1, 0x0882, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x098d, 1, 0x13de, 1, 0x13be, 8, 0x13bf, 1, 0x13ff, 1, 0x137d,
++	1, 0x08e7, 1, 0x0842, 1, 0x0862, 20, 0x0842, 2, 0x0862, 1, 0x4208,
++	1, 0xef7d, 2, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0xad76, 1, 0x2966,
++	5, 0x0842, 1, 0x0862, 1, 0x6b6d, 1, 0xe73c, 1, 0xffdf, 1, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0xb596, 1, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x39e8, 1, 0xffff, 1, 0xffdf, 2, 0xffff,
++	1, 0xe71c, 1, 0x0842, 1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x9cd3,
++	4, 0xffff, 1, 0x31a7, 2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xe71c,
++	2, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x4a8a, 1, 0x0842, 1, 0x0882,
++	3, 0x10a3, 1, 0x0882, 1, 0x0862, 2, 0x0842, 2, 0x2966, 3, 0x0862,
++	1, 0x0842, 1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df,
++	1, 0x1274, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0908, 1, 0x137b,
++	1, 0x13ff, 3, 0x13bf, 1, 0x13ff, 1, 0x096b, 8, 0x0842, 2, 0x0862,
++	1, 0x0084, 1, 0x137d, 1, 0x13df, 2, 0x13bf, 1, 0x1c1f, 1, 0x13df,
++	3, 0x13bf, 1, 0x13bd, 1, 0x0929, 2, 0x0862, 4, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e, 1, 0x13ff,
++	1, 0x12f8, 1, 0x08a5, 1, 0x0842, 1, 0x0862, 2, 0x0842, 1, 0x096c,
++	1, 0x1339, 1, 0x1319, 1, 0x12d8, 1, 0x094a, 2, 0x0862, 2, 0x0842,
++	1, 0x0908, 1, 0x13ff, 3, 0x13bf, 1, 0x1295, 40, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c,
++	1, 0x0842, 1, 0x0882, 1, 0x0842, 2, 0x0862, 1, 0x08a5, 1, 0x1296,
++	1, 0x1c3f, 1, 0x139f, 8, 0x13bf, 1, 0x13df, 1, 0x1319, 1, 0x0062,
++	1, 0x0862, 21, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x94b2, 3, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0xce59, 1, 0x52cb, 1, 0x4229, 1, 0x31c7,
++	1, 0x39e8, 1, 0x4a49, 1, 0x8430, 1, 0xf7be, 1, 0xffff, 2, 0xffdf,
++	1, 0xffff, 1, 0xf79e, 1, 0x630c, 1, 0x0862, 1, 0x0882, 1, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x39e8, 1, 0xffff, 1, 0xffdf, 2, 0xffff,
++	1, 0xe71c, 1, 0x0842, 1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x9cd3,
++	4, 0xffff, 1, 0x31a7, 2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x8c92,
++	2, 0xffff, 2, 0xffdf, 1, 0xa514, 1, 0x31c7, 5, 0x0842, 1, 0x0862,
++	1, 0x31c7, 1, 0x4a49, 1, 0xb5b6, 1, 0x8410, 1, 0x0842, 1, 0x0882,
++	1, 0x0862, 1, 0x0842, 1, 0x08a5, 1, 0x12b6, 1, 0x13ff, 2, 0x13bf,
++	1, 0x13df, 1, 0x1274, 1, 0x0842, 2, 0x0862, 1, 0x0842, 1, 0x08e8,
++	1, 0x137b, 1, 0x13ff, 3, 0x13bf, 1, 0x13ff, 1, 0x096b, 8, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x133b, 1, 0x13df, 2, 0x13bf, 1, 0x139f,
++	2, 0x13bf, 1, 0x13be, 1, 0x1c1f, 1, 0x09f0, 1, 0x0863, 1, 0x0842,
++	1, 0x0862, 4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b7,
++	1, 0x13ff, 1, 0x139e, 1, 0x13ff, 1, 0x12f8, 1, 0x08a5, 1, 0x0842,
++	1, 0x0862, 2, 0x0842, 1, 0x0862, 2, 0x0884, 1, 0x0863, 5, 0x0842,
++	1, 0x0908, 1, 0x13ff, 3, 0x13bf, 1, 0x1295, 40, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c,
++	1, 0x0842, 1, 0x0882, 2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x094a,
++	1, 0x13bd, 1, 0x13df, 8, 0x13bf, 1, 0x13df, 1, 0x139d, 1, 0x09ad,
++	1, 0x0842, 1, 0x0862, 21, 0x0842, 1, 0x0882, 1, 0x0042, 1, 0x9cf4,
++	3, 0xffff, 1, 0xffdf, 3, 0xffff, 1, 0xe71c, 1, 0xef7d, 2, 0xffff,
++	2, 0xffdf, 2, 0xffff, 1, 0xf79e, 1, 0x73cf, 1, 0x0842, 1, 0x0882,
++	2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x39e8, 1, 0xffff, 1, 0xf7bf,
++	2, 0xffff, 1, 0xe71c, 1, 0x0842, 1, 0x0862, 3, 0x0842, 1, 0x0862,
++	1, 0x9cd3, 4, 0xffff, 1, 0x31a7, 3, 0x0842, 1, 0x0862, 1, 0x0042,
++	1, 0xbdd7, 2, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0xe71c, 1, 0x738e,
++	1, 0x4249, 2, 0x4a49, 1, 0x52ab, 1, 0x7bcf, 1, 0xe73c, 2, 0xffff,
++	1, 0x8410, 1, 0x0842, 1, 0x0882, 1, 0x0862, 1, 0x0842, 1, 0x08a5,
++	1, 0x12b6, 1, 0x13ff, 2, 0x13bf, 1, 0x13df, 1, 0x1274, 1, 0x0842,
++	1, 0x0863, 1, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08e7, 1, 0x137b,
++	1, 0x13ff, 3, 0x13bf, 1, 0x13ff, 1, 0x096c, 7, 0x0842, 2, 0x0862,
++	1, 0x09cf, 1, 0x139e, 1, 0x13df, 4, 0x13bf, 1, 0x139e, 1, 0x1c3f,
++	1, 0x094a, 1, 0x0842, 1, 0x0862, 5, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08c5, 1, 0x12b7, 1, 0x13ff, 1, 0x139e, 1, 0x13ff, 1, 0x12f8,
++	1, 0x08a5, 1, 0x0842, 1, 0x0862, 2, 0x0842, 1, 0x0862, 3, 0x0842,
++	1, 0x0862, 4, 0x0842, 1, 0x0908, 1, 0x13ff, 3, 0x13bf, 1, 0x1295,
++	40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 3, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x09cf, 1, 0x1c1f, 1, 0x139f, 8, 0x13bf, 1, 0x13ff,
++	1, 0x137d, 1, 0x08c5, 1, 0x0842, 1, 0x0862, 20, 0x0842, 2, 0x0862,
++	1, 0x0041, 1, 0x9cf4, 1, 0xef7d, 3, 0xffff, 2, 0xf7be, 2, 0xffdf,
++	1, 0xf7be, 1, 0xffdf, 3, 0xffff, 1, 0xdefb, 1, 0x6b8e, 1, 0x0842,
++	1, 0x0882, 3, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x39e8, 1, 0xffff,
++	1, 0xffdf, 2, 0xffff, 1, 0xe73d, 1, 0x0842, 1, 0x0862, 3, 0x0842,
++	1, 0x0862, 1, 0x9cf3, 4, 0xffff, 1, 0x31c7, 3, 0x0842, 2, 0x0862,
++	1, 0x2966, 1, 0xbdd7, 11, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x8451,
++	1, 0x0842, 1, 0x0882, 1, 0x0862, 1, 0x0842, 1, 0x08a5, 1, 0x12b6,
++	1, 0x13ff, 1, 0x13bf, 1, 0x13df, 1, 0x13ff, 1, 0x1274, 1, 0x0842,
++	1, 0x0863, 2, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08c7, 1, 0x137b,
++	1, 0x13ff, 2, 0x13df, 1, 0x13bf, 1, 0x141f, 1, 0x098c, 7, 0x0842,
++	1, 0x0862, 1, 0x0062, 1, 0x137d, 1, 0x1bff, 5, 0x13df, 1, 0x135c,
++	1, 0x08e7, 1, 0x0842, 1, 0x0862, 5, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08c6, 1, 0x12d8, 1, 0x141f, 1, 0x13bf, 1, 0x141f, 1, 0x12f9,
++	1, 0x08a5, 1, 0x0842, 1, 0x0862, 3, 0x0842, 3, 0x0862, 5, 0x0842,
++	1, 0x0908, 1, 0x13ff, 3, 0x13df, 1, 0x1296, 40, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c,
++	1, 0x0842, 1, 0x0882, 3, 0x0842, 2, 0x0862, 1, 0x0908, 1, 0x131a,
++	1, 0x13ff, 9, 0x13bf, 1, 0x13df, 1, 0x12f8, 1, 0x0842, 1, 0x0862,
++	22, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x632d, 1, 0xce79, 1, 0xdefb,
++	1, 0xffdf, 6, 0xffff, 1, 0xef7d, 1, 0xd6ba, 1, 0xad76, 1, 0x2966,
++	1, 0x0842, 1, 0x1083, 4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x39c8,
++	1, 0xffdf, 1, 0xf79e, 1, 0xf7be, 1, 0xffdf, 1, 0xdefb, 1, 0x0842,
++	1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x94b2, 3, 0xf7be, 1, 0xffdf,
++	1, 0x31a7, 4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0041, 1, 0xad55,
++	1, 0xd6ba, 1, 0xef7d, 7, 0xffff, 1, 0xe73d, 1, 0xd69a, 1, 0xce9a,
++	1, 0x632d, 1, 0x0842, 2, 0x0862, 1, 0x0842, 1, 0x08a5, 1, 0x1295,
++	1, 0x13df, 2, 0x139e, 1, 0x13bf, 1, 0x1253, 1, 0x0842, 1, 0x0863,
++	3, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08c6, 1, 0x137b, 4, 0x139e,
++	1, 0x13df, 1, 0x094b, 1, 0x0862, 5, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x12f9, 1, 0x13be, 4, 0x139e, 1, 0x1bff, 1, 0x098c, 8, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x08c5, 1, 0x12b6, 1, 0x13df, 1, 0x139d,
++	1, 0x13df, 1, 0x12d8, 1, 0x08a5, 1, 0x0842, 1, 0x0862, 11, 0x0842,
++	1, 0x0907, 1, 0x13df, 3, 0x139e, 1, 0x1275, 40, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c,
++	1, 0x0842, 1, 0x0882, 4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x096b,
++	1, 0x13fe, 9, 0x13bf, 1, 0x13df, 1, 0x139d, 1, 0x096b, 1, 0x0842,
++	1, 0x0862, 22, 0x0842, 1, 0x0882, 2, 0x0842, 1, 0x2125, 1, 0x94b2,
++	3, 0xd6ba, 1, 0xd69a, 1, 0xd6ba, 1, 0xc618, 1, 0x634d, 1, 0x0862,
++	2, 0x0842, 1, 0x0862, 5, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x2105,
++	1, 0x9492, 1, 0x8410, 1, 0x8430, 1, 0x8c51, 1, 0x73cf, 1, 0x0842,
++	1, 0x0862, 3, 0x0842, 1, 0x0862, 1, 0x528a, 2, 0x8431, 1, 0x8430,
++	1, 0x8c51, 1, 0x1904, 5, 0x0842, 2, 0x0862, 1, 0x0842, 1, 0x0882,
++	1, 0x6b8e, 1, 0xce59, 3, 0xd6ba, 1, 0xd69a, 1, 0xd6ba, 1, 0xb596,
++	1, 0x528a, 1, 0x0862, 4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0883,
++	1, 0x096c, 1, 0x0a31, 1, 0x09f0, 2, 0x0a11, 1, 0x094b, 1, 0x0842,
++	1, 0x0862, 4, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08a5, 1, 0x0a31,
++	1, 0x0a10, 1, 0x0a11, 1, 0x0a10, 1, 0x09f0, 1, 0x0a53, 1, 0x0884,
++	5, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x08e7, 1, 0x09f0, 3, 0x0a11,
++	1, 0x09f0, 1, 0x0a32, 1, 0x08c6, 1, 0x0842, 1, 0x0862, 6, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x0884, 1, 0x098c, 1, 0x0a31, 1, 0x09f0,
++	1, 0x0a32, 1, 0x09ad, 1, 0x0883, 1, 0x0842, 1, 0x0862, 11, 0x0842,
++	1, 0x08a5, 1, 0x0a11, 1, 0x0a10, 1, 0x0a11, 1, 0x0a10, 1, 0x096b,
++	40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 4, 0x0842, 2, 0x0862,
++	1, 0x0863, 1, 0x0a33, 1, 0x1c1f, 9, 0x13bf, 1, 0x13ff, 1, 0x139e,
++	1, 0x08a4, 24, 0x0842, 2, 0x0862, 10, 0x0842, 1, 0x0882, 1, 0x0862,
++	33, 0x0842, 1, 0x0882, 11, 0x0842, 1, 0x0882, 1, 0x0862, 18, 0x0842,
++	1, 0x0862, 99, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 5, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x094a, 1, 0x13bd, 11, 0x13bf, 1, 0x12b7,
++	1, 0x0842, 1, 0x0862, 24, 0x0842, 1, 0x0862, 7, 0x0882, 2, 0x0862,
++	10, 0x0842, 1, 0x0862, 1, 0x0882, 4, 0x0862, 6, 0x0842, 6, 0x0862,
++	8, 0x0842, 2, 0x0862, 7, 0x0882, 2, 0x0862, 7, 0x0842, 6, 0x0862,
++	8, 0x0842, 7, 0x0862, 8, 0x0842, 8, 0x0862, 11, 0x0842, 5, 0x0862,
++	15, 0x0842, 5, 0x0862, 40, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb,
++	8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882,
++	6, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x098d, 1, 0x1c1f, 1, 0x139e,
++	8, 0x13bf, 1, 0x13df, 1, 0x139d, 1, 0x0908, 202, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c,
++	1, 0x0842, 1, 0x0882, 6, 0x0842, 2, 0x0862, 1, 0x08c6, 1, 0x12d8,
++	1, 0x1bff, 9, 0x13bf, 1, 0x13df, 1, 0x139e, 1, 0x0883, 1, 0x0862,
++	200, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf,
++	1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 7, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0x094a, 1, 0x1c1e, 11, 0x13bf, 1, 0x0a95, 1, 0x0842,
++	1, 0x0862, 199, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0xdedb, 8, 0xffff,
++	1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842, 1, 0x0882, 7, 0x0842,
++	1, 0x0862, 1, 0x0842, 1, 0x0862, 1, 0x09f0, 1, 0x1c1f, 9, 0x13bf,
++	1, 0x13df, 1, 0x139e, 1, 0x08e6, 200, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x5b0c, 1, 0x0842,
++	1, 0x0882, 8, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x0908, 1, 0x137d,
++	10, 0x13bf, 1, 0x13df, 1, 0x139e, 2, 0x0862, 198, 0x0842, 1, 0x0862,
++	1, 0x0842, 1, 0xdedb, 8, 0xffff, 1, 0xffdf, 1, 0xffff, 1, 0x630c,
++	1, 0x0842, 1, 0x0882, 11, 0x0842, 1, 0x094b, 1, 0x1c1f, 1, 0x13bf,
++	9, 0x13df, 1, 0x13bf, 1, 0x0a32, 199, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0xd6ba, 1, 0xffdf, 1, 0xf7be, 5, 0xffdf, 2, 0xf7be, 1, 0xffdf,
++	1, 0x5aec, 1, 0x0842, 1, 0x0882, 9, 0x0842, 1, 0x0862, 1, 0x0842,
++	1, 0x08a4, 1, 0x0a74, 1, 0x13df, 1, 0x139e, 9, 0x13bf, 1, 0x139e,
++	1, 0x08a4, 198, 0x0842, 1, 0x0862, 1, 0x0842, 1, 0x18e4, 1, 0x2104,
++	8, 0x1904, 1, 0x2105, 1, 0x0883, 1, 0x0842, 1, 0x0862, 12, 0x0842,
++	1, 0x0862, 1, 0x08a5, 11, 0x08a4, 1, 0x0884, 6981, 0x0842, 1, 0x2126,
++	1, 0x6370, 1, 0x7c53, 1, 0x73f2, 1, 0x4a8b, 1, 0x0883, 2, 0x0842,
++	1, 0x7412, 1, 0x2125, 15, 0x0842, 1, 0x7412, 1, 0x2125, 2, 0x0842,
++	1, 0x7412, 1, 0x2125, 208, 0x0842, 1, 0x0862, 1, 0x7c33, 1, 0x426b,
++	1, 0x0883, 1, 0x10c4, 1, 0x424a, 1, 0x31e8, 2, 0x0842, 1, 0x7412,
++	1, 0x2125, 15, 0x0842, 1, 0x7412, 1, 0x2125, 212, 0x0842, 1, 0x1905,
++	1, 0x8494, 1, 0x0862, 5, 0x0842, 1, 0x5b2e, 3, 0x8494, 1, 0x3a09,
++	1, 0x6bb0, 1, 0x8494, 1, 0x8474, 1, 0x6bb0, 1, 0x2125, 3, 0x0842,
++	1, 0x7c32, 1, 0x424a, 1, 0x6bd1, 1, 0x7c33, 1, 0x5b2e, 3, 0x8494,
++	1, 0x3a09, 1, 0x7412, 1, 0x2125, 2, 0x0842, 1, 0x7c32, 1, 0x424a,
++	1, 0x73d1, 1, 0x7c53, 1, 0x5b0e, 1, 0x0862, 1, 0x0842, 1, 0x1905,
++	1, 0x6bb0, 1, 0x7c53, 1, 0x634f, 1, 0x52ed, 1, 0x4a8b, 6, 0x0842,
++	1, 0x8474, 1, 0x10c3, 2, 0x0842, 1, 0x4aac, 1, 0x4a8b, 1, 0x0842,
++	1, 0x7c32, 1, 0x424a, 1, 0x73d1, 1, 0x7c33, 1, 0x52cd, 1, 0x0862,
++	174, 0x0842, 1, 0x0882, 1, 0x7c32, 1, 0x4aac, 1, 0x18e4, 1, 0x0862,
++	4, 0x0842, 1, 0x7412, 1, 0x2125, 4, 0x0842, 1, 0x0882, 1, 0x3a09,
++	1, 0x73f1, 1, 0x0862, 2, 0x0842, 1, 0x7c32, 1, 0x6b90, 1, 0x10c4,
++	2, 0x0842, 1, 0x7412, 1, 0x2125, 2, 0x0842, 1, 0x7412, 1, 0x2125,
++	2, 0x0842, 1, 0x7c32, 1, 0x636f, 2, 0x10c4, 1, 0x73d1, 1, 0x39e9,
++	1, 0x0862, 1, 0x73f1, 1, 0x426b, 1, 0x0883, 1, 0x29a7, 1, 0x8474,
++	1, 0x4a8b, 6, 0x0842, 1, 0x8474, 1, 0x10c3, 2, 0x0842, 1, 0x4aac,
++	1, 0x4a8b, 1, 0x0842, 1, 0x7c32, 1, 0x6bb1, 2, 0x18e4, 1, 0x6bb1,
++	1, 0x426b, 175, 0x0842, 1, 0x1905, 1, 0x5b0e, 2, 0x7c33, 1, 0x52cd,
++	1, 0x10a3, 2, 0x0842, 1, 0x7412, 1, 0x2125, 6, 0x0842, 1, 0x73f2,
++	1, 0x18e4, 2, 0x0842, 1, 0x7c32, 1, 0x2987, 3, 0x0842, 1, 0x7412,
++	1, 0x2125, 2, 0x0842, 1, 0x7412, 1, 0x2125, 2, 0x0842, 1, 0x7c32,
++	1, 0x2166, 2, 0x0842, 1, 0x4a8b, 1, 0x4aac, 1, 0x2126, 1, 0x7c33,
++	1, 0x0862, 2, 0x0842, 1, 0x5b4f, 1, 0x4a8b, 6, 0x0842, 1, 0x8474,
++	1, 0x10c3, 2, 0x0842, 1, 0x4aac, 1, 0x4a8b, 1, 0x0842, 1, 0x7c32,
++	1, 0x31a8, 2, 0x0842, 1, 0x29a7, 1, 0x73d1, 178, 0x0842, 1, 0x18e4,
++	1, 0x636f, 1, 0x5b2e, 2, 0x0842, 1, 0x7412, 1, 0x2125, 2, 0x0842,
++	1, 0x3a09, 1, 0x73f1, 1, 0x8474, 2, 0x8494, 1, 0x2166, 2, 0x0842,
++	1, 0x7c32, 1, 0x1905, 3, 0x0842, 1, 0x7412, 1, 0x2125, 2, 0x0842,
++	1, 0x7412, 1, 0x2125, 2, 0x0842, 1, 0x7c32, 1, 0x1905, 2, 0x0842,
++	1, 0x426b, 1, 0x52cd, 1, 0x29a7, 1, 0x6bb1, 3, 0x0842, 1, 0x4acc,
++	1, 0x4a8b, 6, 0x0842, 1, 0x8474, 1, 0x10c3, 2, 0x0842, 1, 0x4aac,
++	1, 0x4a8b, 1, 0x0842, 1, 0x7c32, 1, 0x2125, 2, 0x0842, 1, 0x1925,
++	1, 0x7c53, 179, 0x0842, 1, 0x31a8, 1, 0x7c32, 2, 0x0842, 1, 0x7412,
++	1, 0x2125, 1, 0x0842, 1, 0x18e4, 1, 0x7c53, 1, 0x2126, 1, 0x0862,
++	1, 0x0842, 1, 0x73f2, 1, 0x2967, 2, 0x0842, 1, 0x7c32, 1, 0x1905,
++	3, 0x0842, 1, 0x7412, 1, 0x2125, 2, 0x0842, 1, 0x7412, 1, 0x2125,
++	2, 0x0842, 1, 0x7c32, 1, 0x1905, 2, 0x0842, 1, 0x426b, 1, 0x52cd,
++	1, 0x2146, 1, 0x7c33, 1, 0x0862, 2, 0x0842, 1, 0x5b4f, 1, 0x4a8b,
++	6, 0x0842, 1, 0x7c53, 1, 0x18e4, 2, 0x0842, 1, 0x5b0e, 1, 0x4a8b,
++	1, 0x0842, 1, 0x7c32, 1, 0x31a8, 2, 0x0842, 1, 0x29a7, 1, 0x73d1,
++	174, 0x0842, 1, 0x1905, 1, 0x530d, 1, 0x2126, 1, 0x0882, 1, 0x18e4,
++	1, 0x636f, 1, 0x634f, 2, 0x0842, 1, 0x6bb0, 1, 0x31e9, 1, 0x0862,
++	1, 0x2125, 1, 0x7c33, 1, 0x18e4, 1, 0x0883, 1, 0x424a, 1, 0x8494,
++	1, 0x2967, 2, 0x0842, 1, 0x7c32, 1, 0x1905, 3, 0x0842, 1, 0x6bb0,
++	1, 0x31e9, 1, 0x0862, 1, 0x0842, 1, 0x7412, 1, 0x2125, 2, 0x0842,
++	1, 0x7c32, 1, 0x1905, 2, 0x0842, 1, 0x426b, 1, 0x52cd, 1, 0x0862,
++	1, 0x73f2, 1, 0x426b, 1, 0x0883, 1, 0x29a7, 1, 0x8474, 1, 0x4a8b,
++	6, 0x0842, 1, 0x6b90, 1, 0x426b, 1, 0x0882, 1, 0x2987, 1, 0x8453,
++	1, 0x4a8b, 1, 0x0842, 1, 0x7c32, 1, 0x6bb0, 1, 0x18e4, 1, 0x10c4,
++	1, 0x6bb0, 1, 0x426b, 174, 0x0842, 1, 0x0862, 1, 0x31c8, 1, 0x6b90,
++	1, 0x7c53, 1, 0x7c12, 1, 0x5b0e, 1, 0x10c3, 2, 0x0842, 1, 0x31a8,
++	1, 0x7412, 1, 0x8474, 1, 0x3a09, 1, 0x4aac, 1, 0x7c53, 1, 0x7c12,
++	1, 0x52cd, 1, 0x6bd1, 1, 0x2967, 2, 0x0842, 1, 0x7c32, 1, 0x1905,
++	3, 0x0842, 1, 0x31a8, 1, 0x7412, 1, 0x8474, 1, 0x3a09, 1, 0x7412,
++	1, 0x2125, 2, 0x0842, 1, 0x7c32, 1, 0x1905, 2, 0x0842, 1, 0x426b,
++	1, 0x52cd, 1, 0x0842, 1, 0x1925, 1, 0x6bb0, 1, 0x7c53, 1, 0x634f,
++	1, 0x5b0e, 1, 0x426b, 6, 0x0842, 1, 0x2126, 1, 0x6bd1, 1, 0x7c53,
++	1, 0x5b2e, 1, 0x530d, 1, 0x4a8b, 1, 0x0842, 1, 0x7c32, 1, 0x424a,
++	1, 0x73f1, 1, 0x7c53, 1, 0x52ed, 1, 0x0862, 219, 0x0842, 1, 0x636f,
++	1, 0x3a09, 13, 0x0842, 1, 0x7c32, 1, 0x1905, 219, 0x0842, 1, 0x3a09,
++	1, 0x2146, 1, 0x0883, 1, 0x31e9, 1, 0x8453, 1, 0x10c4, 13, 0x0842,
++	1, 0x7c32, 1, 0x1905, 219, 0x0842, 1, 0x18e4, 1, 0x636f, 1, 0x7c53,
++	1, 0x6bd1, 1, 0x2967, 14, 0x0842, 1, 0x7c32, 1, 0x1905, 3254, 0x0842,
++	156, 0x1947, 82, 0x0842, 160, 0x1947, 80, 0x0842, 160, 0x1947, 82, 0x0842,
++	156, 0x1947, 12522, 0x0842,
++};
+diff --git a/board/luckfox/picokvm/panel.c b/board/luckfox/picokvm/panel.c
+new file mode 100644
+index 00000000000..a49692fb6e3
+--- /dev/null
++++ b/board/luckfox/picokvm/panel.c
+@@ -0,0 +1,320 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Boot screen and boot bar on the PicoKVM 1.54" ST7789V panel.
++ *
++ * The panel sits on SPI0 M0 (CS0 GPIO1_C0, CLK GPIO1_C1, MOSI GPIO1_C2) with
++ * reset on GPIO1_C3 (active low), D/C on GPIO1_C4 and the backlight on
++ * GPIO1_C5 (PWM9 M1 in Linux, driven high here). The register setup matches
++ * Linux fb_st7789v so the panel looks the same when fbtft takes over.
++ *
++ * board_early_init_r() pulses reset; rk_board_late_init() sends the init
++ * sequence once the panel's 120 ms reset time has passed, streams the RLE
++ * boot screen with an empty bar and turns the backlight on. The bar reaches
++ * 2% when the slot's boot image is read and 4% when it starts Linux; the
++ * panel node of the kernel DT gets onekvm,boot-logo, and fb_st7789v keeps
++ * the screen for the initramfs to continue.
++ */
++
++#include <errno.h>
++#include <fdt_support.h>
++#include <init.h>
++#include <time.h>
++#include <asm/io.h>
++#include <asm/arch-rockchip/clock.h>
++#include <asm/arch-rockchip/cru_rv1106.h>
++#include <asm/arch-rockchip/hardware.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/kernel.h>
++#include <linux/libfdt.h>
++#include "logo.h"
++#include "picokvm.h"
++
++#define GPIO1_BASE		0xff530000
++#define GPIO_SWPORT_DR_H	0x04
++#define GPIO_SWPORT_DDR_H	0x0c
++#define GPIO1_IOC_BASE		0xff538000
++#define GPIO1C_IOMUX_L		0x10	/* C0..C3, 4 bits per pin */
++#define GPIO1C_IOMUX_H		0x14	/* C4..C7 */
++#define SPI0_BASE		0xff500000
++
++/* GPIO1_C<n> is bit n of the high half-word registers. */
++#define LCD_CS			BIT(0)
++#define LCD_RST			BIT(3)
++#define LCD_DC			BIT(4)
++#define LCD_BL			BIT(5)
++
++#define SPI_CTRLR0		0x000
++#define SPI_ENR			0x008
++#define SPI_SER			0x00c
++#define SPI_BAUDR		0x010
++#define SPI_SR			0x024
++#define SPI_IMR			0x02c
++#define SPI_TXDR		0x400
++#define SR_BUSY			BIT(0)
++#define SR_TF_FULL		BIT(1)
++#define SR_TF_EMPT		BIT(2)
++
++/* Motorola SPI mode 0, TX only, MSB first, CS low between frames. */
++#define CTRLR0_TX_ONLY		BIT(18)
++#define CTRLR0_APB_8BIT		BIT(13)
++/* A 16-bit frame goes out high byte first, as Linux spi-rockchip sets. */
++#define CTRLR0_EM_BIG		BIT(11)
++#define CTRLR0_DFS_8BIT		1
++#define CTRLR0_DFS_16BIT	2
++
++#define CLK_SPI0_HZ		100000000
++#define SPI0_HZ			50000000
++
++#define RESET_SETTLE_US		120000
++/* Like fb_st7789v: registers written sooner after Sleep Out do not hold. */
++#define SLEEP_OUT_US		120000
++
++#define MIPI_DCS_EXIT_SLEEP_MODE	0x11
++#define MIPI_DCS_ENTER_INVERT_MODE	0x21
++#define MIPI_DCS_SET_DISPLAY_ON		0x29
++#define MIPI_DCS_SET_COLUMN_ADDRESS	0x2a
++#define MIPI_DCS_SET_PAGE_ADDRESS	0x2b
++#define MIPI_DCS_WRITE_MEMORY_START	0x2c
++#define MIPI_DCS_SET_ADDRESS_MODE	0x36
++#define MIPI_DCS_SET_PIXEL_FORMAT	0x3a
++
++static ulong lcd_reset_us;
++static bool lcd_ready;
++static bool lcd_shown;
++
++static void gpio1_c_write(u32 mask, u32 value)
++{
++	writel((mask << 16) | value, GPIO1_BASE + GPIO_SWPORT_DR_H);
++}
++
++static void spi_wait_idle(void)
++{
++	while ((readl(SPI0_BASE + SPI_SR) & (SR_TF_EMPT | SR_BUSY)) != SR_TF_EMPT)
++		;
++}
++
++static void spi_set_frame(u32 dfs)
++{
++	u32 ctrlr0 = CTRLR0_TX_ONLY | CTRLR0_EM_BIG | dfs;
++
++	/* One byte per TXDR write; the transform applies to 8-bit frames. */
++	if (dfs == CTRLR0_DFS_8BIT)
++		ctrlr0 |= CTRLR0_APB_8BIT;
++	writel(0, SPI0_BASE + SPI_ENR);
++	writel(ctrlr0, SPI0_BASE + SPI_CTRLR0);
++	writel(1, SPI0_BASE + SPI_ENR);
++}
++
++static void spi_push(u32 frame)
++{
++	while (readl(SPI0_BASE + SPI_SR) & SR_TF_FULL)
++		;
++	writel(frame, SPI0_BASE + SPI_TXDR);
++}
++
++/*
++ * The panel starts a transfer on the falling edge of CS. Leave CS high
++ * between commands, as the Linux SPI core does between messages; with CS
++ * held low since reset the panel drops commands.
++ */
++static void lcd_select(bool on)
++{
++	spi_wait_idle();
++	writel(on ? LCD_CS : 0, SPI0_BASE + SPI_SER);
++}
++
++static void lcd_cmd(u8 cmd, const u8 *args, int len)
++{
++	lcd_select(true);
++	gpio1_c_write(LCD_DC, 0);
++	spi_push(cmd);
++	spi_wait_idle();
++	gpio1_c_write(LCD_DC, LCD_DC);
++	while (len--)
++		spi_push(*args++);
++	lcd_select(false);
++}
++
++#define LCD_CMD(cmd, ...) do {					\
++		static const u8 args[] = { __VA_ARGS__ };	\
++		lcd_cmd(cmd, args, sizeof(args));		\
++	} while (0)
++
++static void lcd_window(u16 x0, u16 y0, u16 x1, u16 y1)
++{
++	const u8 cols[] = { x0 >> 8, x0, x1 >> 8, x1 };
++	const u8 rows[] = { y0 >> 8, y0, y1 >> 8, y1 };
++
++	lcd_cmd(MIPI_DCS_SET_COLUMN_ADDRESS, cols, sizeof(cols));
++	lcd_cmd(MIPI_DCS_SET_PAGE_ADDRESS, rows, sizeof(rows));
++}
++
++/*
++ * RAMWR and its pixels form one CS-low transfer. 16-bit frames send each
++ * RGB565 pixel high byte first.
++ */
++static void lcd_ram_begin(void)
++{
++	lcd_select(true);
++	gpio1_c_write(LCD_DC, 0);
++	spi_push(MIPI_DCS_WRITE_MEMORY_START);
++	spi_wait_idle();
++	gpio1_c_write(LCD_DC, LCD_DC);
++	spi_set_frame(CTRLR0_DFS_16BIT);
++}
++
++static void lcd_ram_end(void)
++{
++	spi_wait_idle();
++	spi_set_frame(CTRLR0_DFS_8BIT);
++	lcd_select(false);
++}
++
++static int lcd_setup_hw(void)
++{
++	struct rv1106_cru *cru = rockchip_get_cru();
++
++	if (IS_ERR_OR_NULL(cru))
++		return -ENODEV;
++
++	/* PCLK_GPIO1, DBCLK_GPIO1, PCLK_SPI0 and CLK_SPI0 on. */
++	writel(BIT(15) << 16, &cru->vepu_clkgate_con[0]);
++	writel((BIT(0) | BIT(2) | BIT(3)) << 16, &cru->vepu_clkgate_con[1]);
++	rk_clrsetreg(&cru->vepu_clksel_con[0], CLK_SPI0_SEL_MASK,
++		     CLK_SPI0_SEL_100M << CLK_SPI0_SEL_SHIFT);
++
++	/* Backlight off and reset asserted before the pins become outputs. */
++	gpio1_c_write(LCD_RST | LCD_DC | LCD_BL, LCD_DC);
++	writel(((LCD_RST | LCD_DC | LCD_BL) << 16) | LCD_RST | LCD_DC | LCD_BL,
++	       GPIO1_BASE + GPIO_SWPORT_DDR_H);
++
++	/* C0 CS0 (4), C1 CLK (4), C2 MOSI (6), C3 GPIO; C4, C5 GPIO. */
++	writel(0xffff0000 | (6 << 8) | (4 << 4) | 4, GPIO1_IOC_BASE + GPIO1C_IOMUX_L);
++	writel(0x00ff0000, GPIO1_IOC_BASE + GPIO1C_IOMUX_H);
++
++	writel(0, SPI0_BASE + SPI_ENR);
++	writel(0, SPI0_BASE + SPI_IMR);
++	writel(CLK_SPI0_HZ / SPI0_HZ, SPI0_BASE + SPI_BAUDR);
++	writel(0, SPI0_BASE + SPI_SER);
++	spi_set_frame(CTRLR0_DFS_8BIT);
++
++	udelay(20);
++	gpio1_c_write(LCD_RST, LCD_RST);
++	lcd_reset_us = timer_get_us();
++
++	return 0;
++}
++
++static void lcd_show_logo(void)
++{
++	const u16 *run = picokvm_logo_rle;
++	ulong start = timer_get_us();
++	ulong waited = start - lcd_reset_us;
++	int i;
++
++	if (waited < RESET_SETTLE_US)
++		udelay(RESET_SETTLE_US - waited);
++
++	lcd_cmd(MIPI_DCS_EXIT_SLEEP_MODE, NULL, 0);
++	udelay(SLEEP_OUT_US);
++	LCD_CMD(MIPI_DCS_SET_PIXEL_FORMAT, 0x55);
++	LCD_CMD(0xb2, 0x05, 0x05, 0x00, 0x33, 0x33);	/* PORCTRL */
++	LCD_CMD(0xb7, 0x75);				/* GCTRL */
++	LCD_CMD(0xc2, 0x01, 0xff);			/* VDVVRHEN */
++	LCD_CMD(0xc3, 0x13);				/* VRHS */
++	LCD_CMD(0xc4, 0x20);				/* VDVS */
++	LCD_CMD(0xbb, 0x22);				/* VCOMS */
++	LCD_CMD(0xc5, 0x20);				/* VCMOFSET */
++	LCD_CMD(0xd0, 0xa4, 0xa1);			/* PWCTRL1 */
++	LCD_CMD(MIPI_DCS_SET_ADDRESS_MODE, 0x00);
++	LCD_CMD(0xe0, 0xd0, 0x05, 0x0a, 0x09, 0x08, 0x05, 0x2e,
++		0x44, 0x45, 0x0f, 0x17, 0x16, 0x2b, 0x33);	/* PVGAMCTRL */
++	LCD_CMD(0xe1, 0xd0, 0x05, 0x0a, 0x09, 0x08, 0x05, 0x2e,
++		0x43, 0x45, 0x0f, 0x16, 0x16, 0x2b, 0x33);	/* NVGAMCTRL */
++	lcd_cmd(MIPI_DCS_ENTER_INVERT_MODE, NULL, 0);
++	lcd_window(0, 0, PICOKVM_LOGO_SIZE - 1, PICOKVM_LOGO_SIZE - 1);
++	lcd_ram_begin();
++	for (i = 0; i < PICOKVM_LOGO_RUNS; i++, run += 2) {
++		u16 count = run[0];
++
++		while (count--)
++			spi_push(run[1]);
++	}
++	lcd_ram_end();
++
++	lcd_cmd(MIPI_DCS_SET_DISPLAY_ON, NULL, 0);
++	spi_wait_idle();
++	gpio1_c_write(LCD_BL, LCD_BL);
++	lcd_shown = true;
++
++	printf("LCD:   boot screen shown in %lu us (reset wait %lu us)\n",
++	       timer_get_us() - start,
++	       waited < RESET_SETTLE_US ? RESET_SETTLE_US - waited : 0);
++}
++
++static u16 lcd_bar_pixel(unsigned int x, unsigned int y, unsigned int fill)
++{
++	/* Two-pixel insets on the outer rows round the bar's ends. */
++	unsigned int inset = (y == 0 || y == ONEKVM_BAR_HEIGHT - 1) ? 2 : 0;
++
++	if (x >= inset && x + inset < fill)
++		return ONEKVM_BAR_FILL;
++	if (x >= inset && x + inset < ONEKVM_BAR_WIDTH)
++		return ONEKVM_BAR_TRACK;
++
++	return ONEKVM_BAR_BACKGROUND;
++}
++
++/* Redraw the boot bar, @percent filled; the rest of the screen stays. */
++int picokvm_progress(unsigned int percent)
++{
++	unsigned int fill = ONEKVM_BAR_WIDTH * min(percent, 100U) / 100;
++	unsigned int x, y;
++
++	if (!lcd_shown)
++		return -ENODEV;
++	lcd_window(ONEKVM_BAR_X, ONEKVM_BAR_Y,
++		   ONEKVM_BAR_X + ONEKVM_BAR_WIDTH - 1,
++		   ONEKVM_BAR_Y + ONEKVM_BAR_HEIGHT - 1);
++	lcd_ram_begin();
++	for (y = 0; y < ONEKVM_BAR_HEIGHT; y++)
++		for (x = 0; x < ONEKVM_BAR_WIDTH; x++)
++			spi_push(lcd_bar_pixel(x, y, fill));
++	lcd_ram_end();
++
++	return 0;
++}
++
++/* Early, so the panel's reset time passes while U-Boot starts. */
++int board_early_init_r(void)
++{
++	lcd_ready = !lcd_setup_hw();
++	if (!lcd_ready)
++		printf("LCD:   no CRU, logo skipped\n");
++
++	return 0;
++}
++
++int rk_board_late_init(void)
++{
++	if (lcd_ready)
++		lcd_show_logo();
++
++	return 0;
++}
++
++/* Let Linux keep the boot screen: mark the panel node of the kernel's DT. */
++int ft_board_setup(void *blob, struct bd_info *bd)
++{
++	int node;
++
++	if (!lcd_shown)
++		return 0;
++	node = fdt_node_offset_by_compatible(blob, -1, "sitronix,st7789v");
++	if (node < 0 || fdt_setprop_empty(blob, node, "onekvm,boot-logo"))
++		printf("LCD:   Linux will reset the panel\n");
++
++	return 0;
++}
+diff --git a/board/luckfox/picokvm/picokvm.c b/board/luckfox/picokvm/picokvm.c
+new file mode 100644
+index 00000000000..55f4a550378
+--- /dev/null
++++ b/board/luckfox/picokvm/picokvm.c
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Luckfox PicoKVM (RV1106G3, 256 MiB DDR3).
++ */
++
++#include <init.h>
++#include <asm/global_data.h>
++#include <linux/sizes.h>
++#include "picokvm.h"
++
++DECLARE_GLOBAL_DATA_PTR;
++
++/*
++ * Linux's DTs put their CMA pool at 0x0b800000 or above. U-Boot stays
++ * below it, so the pool, which bootm reserves from the kernel DT, never
++ * overlaps U-Boot.
++ */
++#define PK_UBOOT_RAM_TOP	0x0b800000
++
++int dram_init(void)
++{
++	/* The in-package DDR3 of the RV1106G3. */
++	gd->ram_size = SZ_256M;
++
++	return 0;
++}
++
++phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
++{
++	return PK_UBOOT_RAM_TOP;
++}
+diff --git a/board/luckfox/picokvm/picokvm.env b/board/luckfox/picokvm/picokvm.env
+new file mode 100644
+index 00000000000..1e96e1dee6b
+--- /dev/null
++++ b/board/luckfox/picokvm/picokvm.env
+@@ -0,0 +1,6 @@
++/* The kernel decompresses to 0x8000; bootm loads the DT from the FIT. */
++kernel_addr_r=0x00008000
++fdt_addr_r=0x08300000
++bootargs=console=ttyS0,115200 earlycon=uart8250,mmio32,0xff4c0000 rootwait
++/* onekvm_picokvm_boot checks every FIT hash before it runs bootm. */
++verify=no
+diff --git a/board/luckfox/picokvm/picokvm.h b/board/luckfox/picokvm/picokvm.h
+new file mode 100644
+index 00000000000..3816df20146
+--- /dev/null
++++ b/board/luckfox/picokvm/picokvm.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef __PICOKVM_BOARD_H
++#define __PICOKVM_BOARD_H
++
++/*
++ * Boot bar under the logo. The Linux initramfs continues it from its own
++ * checkpoints (onekvm-boot-splash), which must stay above these.
++ */
++#define PK_PROGRESS_KERNEL	2	/* boot image read from SD */
++#define PK_PROGRESS_LINUX	4	/* image checked, starting Linux */
++
++/* Redraw the boot bar; -ENODEV without a logo. */
++int picokvm_progress(unsigned int percent);
++
++#endif
+diff --git a/configs/picokvm_defconfig b/configs/picokvm_defconfig
+new file mode 100644
+index 00000000000..acc5022aa2b
+--- /dev/null
++++ b/configs/picokvm_defconfig
+@@ -0,0 +1,73 @@
++CONFIG_ARM=y
++CONFIG_SKIP_LOWLEVEL_INIT=y
++CONFIG_COUNTER_FREQUENCY=24000000
++CONFIG_SYS_ARCH_TIMER=y
++CONFIG_ARCH_ROCKCHIP=y
++CONFIG_TEXT_BASE=0x00200000
++CONFIG_SYS_MALLOC_F_LEN=0x80000
++CONFIG_SPL_LIBCOMMON_SUPPORT=y
++CONFIG_SPL_LIBGENERIC_SUPPORT=y
++CONFIG_NR_DRAM_BANKS=1
++CONFIG_HAS_CUSTOM_SYS_INIT_SP_ADDR=y
++CONFIG_CUSTOM_SYS_INIT_SP_ADDR=0x00400000
++CONFIG_DEFAULT_DEVICE_TREE="rv1106-picokvm"
++CONFIG_ROCKCHIP_RV1106=y
++CONFIG_SPL_ROCKCHIP_COMMON_BOARD=y
++CONFIG_ROCKCHIP_EXTERNAL_TPL=y
++CONFIG_ROCKCHIP_MASKROM_IMAGE=y
++CONFIG_SPL_SERIAL=y
++CONFIG_TARGET_PICOKVM_RV1106=y
++CONFIG_SPL_SYS_MALLOC_F_LEN=0x100000
++CONFIG_SYS_BOOTM_LEN=0x04000000
++CONFIG_SYS_LOAD_ADDR=0x02000000
++CONFIG_DEBUG_UART_BASE=0xff4c0000
++CONFIG_DEBUG_UART_CLOCK=24000000
++# CONFIG_DEBUG_UART_BOARD_INIT is not set
++CONFIG_DEBUG_UART=y
++CONFIG_FIT=y
++CONFIG_FIT_VERBOSE=y
++CONFIG_OF_BOARD_SETUP=y
++CONFIG_LEGACY_IMAGE_FORMAT=y
++CONFIG_BOOTDELAY=0
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="onekvm_picokvm_boot"
++# CONFIG_DISPLAY_CPUINFO is not set
++CONFIG_SPL_NO_BSS_LIMIT=y
++CONFIG_BOARD_EARLY_INIT_R=y
++CONFIG_BOARD_LATE_INIT=y
++CONFIG_SPL_MMC=y
++# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set
++CONFIG_SPL_LEGACY_IMAGE_CRC_CHECK=y
++CONFIG_CMD_GPIO=y
++CONFIG_CMD_MMC=y
++CONFIG_CMD_PART=y
++# CONFIG_CMD_SETEXPR is not set
++CONFIG_CMD_CACHE=y
++CONFIG_CMD_TIME=y
++CONFIG_CMD_EXT4=y
++CONFIG_CMD_FAT=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_BLKMAP=y
++CONFIG_FAT_WRITE=y
++CONFIG_SPL_OF_CONTROL=y
++CONFIG_ENV_IS_NOWHERE=y
++CONFIG_NO_NET=y
++CONFIG_SPL_DM_SEQ_ALIAS=y
++CONFIG_SYSCON=y
++CONFIG_SPL_SYSCON=y
++CONFIG_CLK=y
++CONFIG_SPL_CLK=y
++CONFIG_ROCKCHIP_GPIO=y
++CONFIG_MMC_DW=y
++CONFIG_MMC_DW_ROCKCHIP=y
++CONFIG_PINCTRL=y
++CONFIG_SPL_PINCTRL=y
++CONFIG_DEBUG_UART_SHIFT=2
++CONFIG_SYS_NS16550_MEM32=y
++CONFIG_SYSRESET=y
++# CONFIG_RSA is not set
++# CONFIG_SPL_SHA1 is not set
++# CONFIG_SPL_SHA256 is not set
++CONFIG_ERRNO_STR=y
++# CONFIG_EFI_LOADER is not set
++# CONFIG_TOOLS_MKEFICAPSULE is not set
+diff --git a/doc/board/luckfox/index.rst b/doc/board/luckfox/index.rst
+index 66feee84257..07b75a2aef8 100644
+--- a/doc/board/luckfox/index.rst
++++ b/doc/board/luckfox/index.rst
+@@ -7,3 +7,4 @@ Luckfox
+    :maxdepth: 2
+
+    luckfox-pico
++   picokvm
+diff --git a/doc/board/luckfox/picokvm.rst b/doc/board/luckfox/picokvm.rst
+new file mode 100644
+index 00000000000..86987085942
+--- /dev/null
++++ b/doc/board/luckfox/picokvm.rst
+@@ -0,0 +1,99 @@
++.. SPDX-License-Identifier: GPL-2.0+
++
++Luckfox PicoKVM
++===============
++
++The Luckfox PicoKVM is a KVM-over-IP device built on the RV1106G3
++(Cortex-A7, 256 MiB of in-package DDR3). It boots from a microSD card:
++
++1. The boot ROM loads ``idbloader.img`` from sector 64: the Rockchip DDR
++   blob as TPL, then the SPL.
++2. The SPL loads ``u-boot.img`` (a legacy image whose data CRC it checks)
++   from sector 0x4000.
++3. ``onekvm_picokvm_boot`` reads ``boot-slot`` (``A`` or ``B``) from the
++   first partition (FAT), loads ``boot-a.itb`` or ``boot-b.itb``, checks
++   every hash in it and boots Linux with ``rauc.slot=<slot>``, plus
++   ``onekvm.build-id=<id>`` when the FIT's default configuration has an
++   ``onekvm,build-id`` string. A slot that is missing or invalid falls
++   back to the other one; a card without ``boot-slot`` boots ``boot.itb``,
++   or slot A when that is missing too.
++
++A slot newly installed by Linux boots on trial. ``boot-trial/tries`` then
++holds the attempts it has left as one digit and a newline. Before each
++boot U-Boot stores one less; at ``0`` it boots the other slot instead.
++Linux deletes the file once the slot proves healthy. U-Boot rewrites this
++file in place at its size, so it changes only that file's cluster and the
++``boot-trial`` directory entry, never the FAT or the root directory.
++
++The OneKVM card layout, in 512-byte sectors:
++
++========  =========================================================
++Sector    Content
++========  =========================================================
++0         MBR
++64        ``idbloader.img``
++16384     ``u-boot.img``
++32768     p1, FAT32, 128 MiB: boot images per slot and ``boot-slot``
++294912    p2, root A
++819200    p3, root B
++1343488   p4, userdata up to the end of the card
++========  =========================================================
++
++``onekvm_boot_iface`` and ``onekvm_boot_part`` (default ``mmc`` and
++``0:1``) select another FAT, for example a ``blkmap`` of a test image.
++
++``bootdelay`` is 0: U-Boot looks for a key on the serial console (UART2,
++115200 8N1) once and boots straight away without one, so keep sending a
++key from power-on to reach the prompt. U-Boot stops there when no slot
++can boot.
++
++The ST7789V panel shows the OneKVM logo and a boot bar. Linux keeps the
++logo: U-Boot adds ``onekvm,boot-logo`` to the kernel's panel node.
++
++Building
++--------
++
++.. code-block:: bash
++
++   export CROSS_COMPILE=arm-linux-gnueabihf-
++   export ROCKCHIP_TPL=<path-to-rkbin>/bin/rv11/rv1106_ddr_924MHz_v1.15.bin
++   make picokvm_defconfig
++   make
++
++This produces ``idbloader.img`` and ``u-boot.img`` for the card, plus
++``u-boot-rockchip-usb471.bin`` and ``u-boot-rockchip-usb472.bin`` for
++maskrom mode.
++
++Maskrom mode
++------------
++
++From the U-Boot prompt, or from a card without a valid ``idbloader.img``
++(for example with the card removed), the boot ROM enters maskrom mode on
++the USB port as USB ID 2207:110c:
++
++.. code-block:: none
++
++   => mw.l 0xff020200 0xef08a53c; reset
++
++Send the two USB images with a maskrom download tool; SPL and U-Boot then
++run from RAM and nothing is written to the card:
++
++.. code-block:: bash
++
++   rockusb download-boot u-boot-rockchip-usb471.bin u-boot-rockchip-usb472.bin
++
++U-Boot clears the boot mode register as it starts, so a later reset boots
++from the card again.
++
++Boot images
++-----------
++
++Each FIT holds one kernel (with its initramfs) and the PicoKVM DT in its
++default configuration. The DT must be compatible with ``luckfox,pico-kvm``.
++
++U-Boot reads a FIT to ``0x02000000`` and bootm loads the DT to
++``0x08300000``, so a FIT holds at most 103809024 bytes. The kernel unpacks
++to ``0x8000`` and must end below ``0x02000000``. U-Boot keeps its own
++memory below ``0x0b800000``, where the kernel DT's CMA pools start.
++
++The hashes only catch damaged images: U-Boot checks no FIT signatures.
+diff --git a/include/configs/picokvm.h b/include/configs/picokvm.h
+new file mode 100644
+index 00000000000..1dac42c07e9
+--- /dev/null
++++ b/include/configs/picokvm.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __CONFIG_PICOKVM_H
++#define __CONFIG_PICOKVM_H
++
++#include <configs/rv1106_common.h>
++
++#endif

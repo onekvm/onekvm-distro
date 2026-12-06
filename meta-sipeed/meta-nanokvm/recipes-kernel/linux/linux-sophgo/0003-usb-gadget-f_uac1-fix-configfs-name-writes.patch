@@ -1,0 +1,35 @@
+Subject: [PATCH] usb: gadget: f_uac1: fix configfs string writes
+
+Preserve the final character, strip a trailing newline, and return the
+original write length so userspace does not retry a partial string write.
+Reuses the string attribute fix from the existing UAC configfs patch;
+Linux 6.18.57 already contains its rate-list fixes.
+
+Upstream-Status: Pending
+
+diff --git a/drivers/usb/gadget/function/f_uac1.c b/drivers/usb/gadget/function/f_uac1.c
+--- a/drivers/usb/gadget/function/f_uac1.c
++++ b/drivers/usb/gadget/function/f_uac1.c
+@@ -1649,7 +1649,7 @@
+ 					  const char *page, size_t len)	\
+ {									\
+ 	struct f_uac1_opts *opts = to_f_uac1_opts(item);		\
+-	int ret = 0;							\
++	int ret = len;							\
+ 									\
+ 	mutex_lock(&opts->lock);					\
+ 	if (opts->refcnt) {						\
+@@ -1657,8 +1657,11 @@
+ 		goto end;						\
+ 	}								\
+ 									\
+-	ret = scnprintf(opts->name, min(sizeof(opts->name), len),	\
+-			"%s", page);					\
++	if (len && page[len - 1] == '\n')				\
++		len--;							\
++									\
++	scnprintf(opts->name, min(sizeof(opts->name), len + 1),	\
++		  "%s", page);						\
+ 									\
+ end:									\
+ 	mutex_unlock(&opts->lock);					\

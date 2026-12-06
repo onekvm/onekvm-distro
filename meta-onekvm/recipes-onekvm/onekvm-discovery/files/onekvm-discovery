@@ -1,0 +1,169 @@
+#!/bin/bash
+# One-shot LAN discovery announcement, scheduled by onekvm-discovery.timer.
+set -u -o pipefail
+export LC_ALL=C
+umask 077
+
+state_path=
+once=0
+transfer_pid=
+status_file=
+
+cleanup() {
+    if [[ -n $transfer_pid ]]; then
+        kill "$transfer_pid" 2>/dev/null || :
+        wait "$transfer_pid" 2>/dev/null || :
+    fi
+    if [[ -n $status_file ]]; then unlink "$status_file" 2>/dev/null || :; fi
+}
+trap cleanup EXIT
+trap 'exit 1' TERM INT
+
+while (($#)); do
+    case $1 in
+        --once) once=1; shift;;
+        --state)
+            if (($# < 2)); then exit 2; fi
+            state_path=$2
+            shift 2;;
+        *) printf 'Usage: %s [--once] [--state PATH]\n' "$0" >&2; exit 2;;
+    esac
+done
+
+read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
+now() {
+    local uptime remainder
+    read -r uptime remainder < /proc/uptime || return 1
+    current_time=${uptime%%.*}
+    [[ $current_time =~ ^[0-9]+$ ]]
+}
+now || exit 1
+fingerprint=$(printf '%064d' 0) due=0 retry=30 known=0 config_error=0
+
+if [[ -n $state_path ]]; then
+    if [[ -L $state_path || (-e $state_path && (! -f $state_path || ! -O $state_path)) ]]; then
+        printf 'discovery: cannot open runtime state\n' >&2
+        exit 1
+    fi
+    exec 9<> "$state_path" || exit 1
+    flock -n 9
+    lock_status=$?
+    if ((lock_status)); then
+        if ((lock_status == 1)); then exit 0; else exit 1; fi
+    fi
+    chmod 600 "$state_path" || exit 1
+    line= trailing=
+    IFS= read -r -n 256 line <&9 || :
+    IFS= read -r -n 1 trailing <&9 || :
+    read -r version saved_boot saved_fingerprint saved_due saved_retry flags extra <<< "$line"
+    if [[ ${#line} -lt 256 && -z $trailing && -z $extra && $version == 2 &&
+          $saved_boot == "$boot_id" && $saved_fingerprint =~ ^[0-9a-f]{64}$ &&
+          $saved_due =~ ^[0-9]{1,12}$ && $saved_retry =~ ^(30|60|120|240|480|600)$ &&
+          $flags =~ ^[0-3]$ ]] && ((10#$saved_due <= current_time + 600)); then
+        fingerprint=$saved_fingerprint due=$((10#$saved_due)) retry=$saved_retry
+        known=$((flags & 1)) config_error=$(((flags >> 1) & 1))
+    fi
+fi
+
+save_state() {
+    if [[ -z $state_path ]]; then return 0; fi
+    printf '2 %s %s %s %s %s\n' "$boot_id" "$fingerprint" "$due" "$retry" \
+        "$((known | (config_error << 1)))" > "$state_path"
+}
+paused() {
+    if ((!config_error)); then
+        printf 'discovery: Core network data unavailable; reporting paused\n' >&2
+    fi
+    config_error=1 known=0 due=$((current_time + 30))
+    save_state || exit 1
+    if [[ -n $state_path ]] && ((!once)); then exit 0; else exit 1; fi
+}
+
+network=$(onekvm-cli 'show configuration network | display set' 2>/dev/null) || paused
+addresses=$(onekvm-cli show system network 2>/dev/null) || paused
+enabled= use_custom= page=https://find.onekvm.org
+while read -r command section setting value; do
+    [[ $command == set && $section == network ]] || continue
+    case $setting in
+        discovery-enabled) enabled=$value;;
+        use-custom-discovery-url) use_custom=$value;;
+        discovery-url) page=${value#\"}; page=${page%\"};;
+    esac
+done <<< "$network"
+[[ $enabled == true || $enabled == false ]] || paused
+[[ $use_custom == false ]] && page=https://find.onekvm.org
+# Core enumerates running interfaces. Keep only private LAN IPv4 addresses.
+hosts=()
+while read -r label field values; do
+    [[ $label == Ipv4 && $field == Addresses ]] || continue
+    read -r -a candidates <<< "${values//,/ }"
+    for host in "${candidates[@]}"; do
+        case $host in
+            10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) hosts+=("$host");;
+        esac
+        ((${#hosts[@]} == 16)) && break
+    done
+done <<< "$addresses"
+config_error=0
+key=$(printf '%s\0' "$enabled" "$page" "${hosts[@]}" \
+    "${http_proxy-}" "${https_proxy-}" "${no_proxy-}" | sha256sum) || exit 1
+key=${key%% *}
+[[ $key =~ ^[0-9a-f]{64}$ ]] || exit 1
+if ((!known)) || [[ $key != "$fingerprint" ]]; then due=0 retry=30; fi
+fingerprint=$key known=1
+((once)) && due=0
+if [[ $enabled != true ]] || ((${#hosts[@]} == 0)); then
+    due=$((current_time + 600))
+    save_state || exit 1
+    exit 0
+fi
+if ((current_time < due)); then
+    save_state || exit 1
+    exit 0
+fi
+
+# Only retain the URL origin, rejecting credentials and ambiguous control characters.
+url_pattern='^([Hh][Tt][Tt][Pp][Ss]?)://([^/?#]+)'
+origin=
+if [[ $page != *[$'\001'-$'\040'$'\177']* && $page != *'\'* && $page =~ $url_pattern ]]; then
+    scheme=${BASH_REMATCH[1],,} authority=${BASH_REMATCH[2]}
+    if [[ $authority != *'@'* ]]; then origin=$scheme://$authority; fi
+fi
+failed=0 count=0
+if [[ -z $origin ]]; then
+    failed=1
+    printf 'discovery: invalid finder URL\n' >&2
+else
+    status_file=$(mktemp "${TMPDIR:-/tmp}/onekvm-discovery.XXXXXXXX") || exit 1
+    for host in "${hosts[@]}"; do
+        subnet=${host%.*}.0
+        curl --disable --silent --no-location --proto '=http,https' --proto-redir '=http,https' \
+            --connect-timeout 5 --max-time 10 --max-filesize 65536 --output /dev/null \
+            --header 'Content-Type: application/json' --header "Origin: $origin" \
+            --user-agent 'OneKVM-Discovery/0.1.0' --data-binary "{\"hosts\":[\"$host\"]}" \
+            --write-out '%{http_code}' "$origin/api/discovery-cache?cidr=$subnet%2F24" \
+            > "$status_file" 2>/dev/null 9>&- &
+        transfer_pid=$!
+        wait "$transfer_pid"
+        result=$?
+        transfer_pid=
+        status=0
+        IFS= read -r status < "$status_file" || :
+        [[ $status =~ ^[0-9]{3}$ ]] || status=0
+        if ((result)) || [[ $status != 204 ]]; then
+            printf 'discovery: report failed (curl=%s, HTTP=%s)\n' "$result" "$status" >&2
+            failed=1
+        fi
+        ((count+=1))
+    done
+fi
+now || exit 1
+if ((!failed)); then
+    printf 'discovery: reported %s local IPv4 address(es)\n' "$count" >&2
+    due=$((current_time + 600)) retry=30
+else
+    due=$((current_time + retry))
+    if ((retry < 300)); then retry=$((retry * 2)); else retry=600; fi
+fi
+save_state || exit 1
+if [[ -n $state_path ]] && ((!once)); then exit 0; else exit "$failed"; fi

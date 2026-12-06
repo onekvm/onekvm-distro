@@ -1,0 +1,34 @@
+[Unit]
+Description=OneKVM MTP file transfer responder
+# onekvm.service writes the configuration and links ffs.mtp into the USB
+# gadget before it starts this unit, and unlinks it before it stops the unit.
+# Outside Core's cgroup, umtprd and the bound gadget survive a Core restart,
+# and Core needs no CAP_SYS_ADMIN for FunctionFS.
+ConditionPathExists=/run/onekvm/umtprd.conf
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=exec
+# umtprd opens a 20-message queue; sysctl.d/50-umtprd.conf sets 32 at boot.
+ExecStartPre=/bin/sh -c '[ "$$(cat /proc/sys/fs/mqueue/msg_max)" -ge 20 ] || echo 20 >/proc/sys/fs/mqueue/msg_max'
+# FunctionFS lives in this unit's mount namespace and goes away with umtprd.
+# Core waits for functions/ffs.mtp/ready in configfs before binding the UDC.
+ExecStart=/bin/sh -c 'mkdir -p /dev/ffs-mtp && mount -t functionfs mtp /dev/ffs-mtp && exec /usr/sbin/umtprd -conf /run/onekvm/umtprd.conf'
+PrivateMounts=yes
+TimeoutStartSec=5s
+TimeoutStopSec=5s
+CapabilityBoundingSet=CAP_SYS_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The MTP storages; Core creates them before it writes the configuration.
+ReadWritePaths=-/mnt/storage/onekvm/virtual-media
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes

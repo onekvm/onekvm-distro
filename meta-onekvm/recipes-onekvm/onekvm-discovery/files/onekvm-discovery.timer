@@ -1,0 +1,10 @@
+[Unit]
+Description=Check OneKVM LAN discovery announcements
+
+[Timer]
+OnBootSec=5s
+AccuracySec=1s
+Unit=onekvm-discovery.service
+
+[Install]
+WantedBy=timers.target

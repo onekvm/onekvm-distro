@@ -1,0 +1,7 @@
+# Default PicoKVM configuration: the kernel layer plus the screen app, with
+# RAUC A/B updates, as the PicoKVM images use it.
+header:
+  version: 21
+  includes:
+    - kas/picokvm-kernel.yml
+    - kas/screen-display-extension.yml

@@ -1,0 +1,28 @@
+From: OneKVM Project <dev@onekvm.local>
+Subject: [PATCH] Load the libudev SONAME when library discovery is unavailable
+
+On minimal musl systems ctypes.util.find_library requires an external
+ldconfig, compiler or linker to discover libudev. The runtime library is
+already installed, but those development tools need not be present.
+Let the dynamic loader resolve the stable libudev ABI name in that case.
+
+Upstream-Status: Pending
+Signed-off-by: OneKVM Project <dev@onekvm.local>
+---
+ src/pyudev/_ctypeslib/utils.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/pyudev/_ctypeslib/utils.py b/src/pyudev/_ctypeslib/utils.py
+--- a/src/pyudev/_ctypeslib/utils.py
++++ b/src/pyudev/_ctypeslib/utils.py
+@@ -48,6 +48,10 @@ def load_ctypes_library(name, signatures, error_checkers):
+     """
+     library_name = find_library(name)
++    # Minimal musl installations have no ldconfig cache or compiler tools.
++    # libudev's SONAME is stable and is resolved by the loader itself.
++    if not library_name and name == "udev":
++        library_name = "libudev.so.1"
+     if not library_name:
+         raise ImportError(f"No library named {name}")
+     lib = CDLL(library_name, use_errno=True)
+     # Add function signatures

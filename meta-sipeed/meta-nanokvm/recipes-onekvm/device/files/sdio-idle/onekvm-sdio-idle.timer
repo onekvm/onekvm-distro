@@ -1,0 +1,9 @@
+[Unit]
+Description=Check optional NanoKVM Wi-Fi after startup
+
+[Timer]
+OnBootSec=60s
+Unit=onekvm-sdio-idle.service
+
+[Install]
+WantedBy=timers.target

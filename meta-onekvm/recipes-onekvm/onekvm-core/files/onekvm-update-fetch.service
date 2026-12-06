@@ -1,0 +1,37 @@
+[Unit]
+Description=OneKVM system update download
+# onekvm.service queues the request in /run/onekvm/update-fetch/state.json
+# and starts this unit. It downloads or
+# copies the bundle, has the extension host prepare it and starts the RAUC
+# installation, replacing the request with progress in that runtime record.
+# Outside Core, the download survives a Core restart and Core needs no NFS
+# mount privileges.
+ConditionPathExists=/run/onekvm/update-fetch/state.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/onekvm-server update-fetch
+# HTTP and TFTP stop after 120 s; preparation unpacks up to 512 MiB.
+TimeoutStartSec=1h
+Slice=system-onekvm.slice
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+# mount.nfs needs CAP_SYS_ADMIN and binds a reserved source port.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_BIND_SERVICE
+# The NFS export stays mounted only inside this unit.
+PrivateMounts=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/data/rauc /run/onekvm
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes

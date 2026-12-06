@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+rauc status mark-bad booted
+sync
+# Stock eMMC bootcmd does not scan the SD. An unattended reboot would leave
+# this SD system rather than boot its fallback. Keep serial/SSH available.
+echo 'Pro SD fallback selected; use the temporary SD boot procedure to start it' >&2

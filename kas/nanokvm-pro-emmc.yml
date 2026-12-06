@@ -1,0 +1,11 @@
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-pro-system.yml
+
+target:
+  - onekvm-nanokvm-pro-emmc
+
+local_conf_header:
+  nanokvm-pro-emmc: |
+    HOSTTOOLS += "unzip"

@@ -1,0 +1,35 @@
+[Unit]
+Description=OneKVM firewall change awaiting confirmation
+# onekvm.service writes /run/onekvm/firewall-trial.json and starts this unit.
+# On confirmation Core saves the policy as /etc/onekvm/firewall.json and stops
+# the unit. Any stop reinstalls the confirmed policy, so a rollback, a Core
+# restart, a failed start or the timeout below drops the change; a reboot
+# drops it with /run.
+DefaultDependencies=no
+# The boot skips the firewall modules while the firewall is off.
+Wants=onekvm-firewall-modules.service
+After=onekvm-firewall.service onekvm-firewall-modules.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/onekvm-cli request system config apply firewall --prepare
+# Core rolls back after 60 seconds; this covers a Core that is not running then.
+ExecStart=/usr/bin/sleep 75
+ExecStopPost=/usr/bin/rm -f /run/onekvm/firewall-trial.json
+ExecStopPost=/usr/bin/onekvm-cli request system config apply firewall --prepare
+UMask=0077
+# nft changes the ruleset over netlink.
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The trial policy is under /run/onekvm.
+ReadWritePaths=/run/onekvm
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes

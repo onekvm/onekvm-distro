@@ -1,0 +1,45 @@
+header:
+  version: 21
+
+build_system: oe
+
+# yocto-check-layer requires the layer under test and its dependencies to be
+# absent from BBLAYERS initially. Keep the repositories available, but only
+# register OE-Core as the baseline layer.
+repos:
+  bitbake:
+    url: https://git.openembedded.org/bitbake
+    tag: yocto-6.0.2
+    commit: acfe02fa38b5da9e6a36c6cedcf91d4fcbefbfbd
+    layers: {}
+
+  openembedded-core:
+    url: https://git.openembedded.org/openembedded-core
+    tag: yocto-6.0.2
+    commit: 5d1aa5c806c061a2994f4decb59016610f093213
+    layers:
+      meta:
+
+  meta-openembedded:
+    url: https://github.com/openembedded/meta-openembedded.git
+    branch: wrynose
+    commit: 6bf0d8ad57b33950bab4c7f6c037e1ccb6f6e2eb
+    layers: {}
+
+  meta-rauc:
+    url: https://github.com/rauc/meta-rauc.git
+    branch: wrynose
+    commit: 38da0e5866a953e664001ba90b5edad68d68cd5d
+    layers: {}
+
+machine: qemux86-64
+distro: nodistro
+target:
+  - core-image-minimal
+
+local_conf_header:
+  check-layer: |
+    CONF_VERSION = "2"
+    BB_NUMBER_THREADS = "8"
+    BB_NUMBER_PARSE_THREADS = "1"
+    PARALLEL_MAKE = "-j 8"

@@ -1,0 +1,5 @@
+[Unit]
+Description=OneKVM service stack
+Requires=onekvm-pre.target onekvm.service onekvm-watchdog.service
+After=onekvm-pre.target onekvm.service onekvm-watchdog.service
+Before=onekvm-ready.target

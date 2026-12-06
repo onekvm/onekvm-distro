@@ -1,0 +1,7 @@
+[Unit]
+Description=Delay OneKVM reboot until the requesting API job has completed
+
+[Timer]
+OnActiveSec=2s
+AccuracySec=100ms
+Unit=reboot.target

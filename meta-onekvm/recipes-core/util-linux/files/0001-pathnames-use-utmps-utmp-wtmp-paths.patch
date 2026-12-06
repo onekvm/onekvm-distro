@@ -1,0 +1,27 @@
+From: Jakub Jirutka <jakub@jirutka.cz>
+Date: Mon, 20 Dec 2021 18:52:00 +0100
+Subject: [PATCH] pathnames: override musl stub utmp paths when using utmps
+
+last(1) includes pathnames.h and opens _PATH_WTMP, which musl sets to
+/dev/null/wtmp. utmps headers define UTMPX_FILE to the real database.
+
+Taken from Alpine aports util-linux/utmps.patch.
+
+Upstream-Status: Inappropriate [musl + utmps]
+---
+--- a/include/pathnames.h
++++ b/include/pathnames.h
+@@ -250,4 +250,12 @@
+ # define UL_VENDORDIR_PATH      NULL
+ #endif
+ 
++#ifdef UTMPS_UTMPX_H
++/* override stub paths from <paths.h> with ones for utmps */
++# undef _PATH_UTMP
++# define _PATH_UTMP		UTMPX_FILE
++# undef _PATH_WTMP
++# define _PATH_WTMP		"/var/log/wtmp"
++#endif
++
+ #endif /* PATHNAMES_H */
+\ No newline at end of file

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" = "--health" ]; then
+    printf '%s\n' healthy
+    exit 0
+fi
+
+mkdir -p "${ONEKVM_EXTENSION_DATA:?}"
+printf '%s\n' started >>"$ONEKVM_EXTENSION_DATA/events.log"
+trap 'printf "%s\n" stopped >>"$ONEKVM_EXTENSION_DATA/events.log"; exit 0' TERM INT
+while :; do
+    sleep 3600 &
+    wait $!
+done

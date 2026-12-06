@@ -1,0 +1,31 @@
+Avoid the unstable if-let guard syntax in the TUI read-state retry path.
+
+Upstream-Status: Inappropriate [OE toolchain compatibility]
+
+--- a/codex-rs/tui/src/app_server_session/read_state.rs
++++ b/codex-rs/tui/src/app_server_session/read_state.rs
+@@ -74,13 +74,18 @@
+             }
+             match result {
+                 Ok(response) => Ok(response.read_state),
+-                Err(TypedRequestError::Server { ref source, .. })
+-                    if let Some(data) = source.data.as_ref()
+-                        && data["reason"] == "readStateConflict" =>
+-                {
+-                    Ok(serde_json::from_value(data["readState"].clone())?)
++                Err(error) => {
++                    if let TypedRequestError::Server { source, .. } = &error {
++                        if let Some(data) = source.data.as_ref() {
++                            if data["reason"] == "readStateConflict" {
++                                return Ok(serde_json::from_value(
++                                    data["readState"].clone(),
++                                )?);
++                            }
++                        }
++                    }
++                    Err(error.into())
+                 }
+-                Err(error) => Err(error.into()),
+             }
+         }
+     }

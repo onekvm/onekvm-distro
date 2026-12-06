@@ -1,0 +1,15 @@
+header:
+  version: 21
+  includes:
+    - kas/base.yml
+
+repos:
+  onekvm-distro:
+    layers:
+      meta-qemu/meta-qemux86-64:
+
+machine: onekvm-qemux86-64
+distro: onekvm
+target:
+  - onekvm-image
+  - onekvm-bundle

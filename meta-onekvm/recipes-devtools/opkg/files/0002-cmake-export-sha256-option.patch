@@ -1,0 +1,27 @@
+From: OneKVM <dev@onekvm.local>
+Subject: [PATCH] cmake: export WITH_SHA256 to config.h
+
+The CMake option builds sha256.c, but the generated config.h never defines
+WITH_SHA256. Consequently pkg_verify() still rejects SHA256-only indexes
+and falls back to MD5 when it is present, even with -DWITH_SHA256=ON.
+
+Export the option like the other optional features so parsing and checking
+SHA-256 package digests are actually enabled.
+
+Upstream-Status: Pending
+Signed-off-by: OneKVM <dev@onekvm.local>
+---
+ config.h.in | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/config.h.in b/config.h.in
+--- a/config.h.in
++++ b/config.h.in
+@@ -5,6 +5,7 @@
+ #cmakedefine01 WITH_ZSTD
+ #cmakedefine01 WITH_CURL
+ #cmakedefine01 WITH_SSLCURL
++#cmakedefine01 WITH_SHA256
+ #cmakedefine01 WITH_ACL
+ #cmakedefine01 USE_XATTR
+ #cmakedefine01 USE_SOLVER_LIBSOLV

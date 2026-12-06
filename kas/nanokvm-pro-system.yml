@@ -1,0 +1,7 @@
+# Default NanoKVM Pro configuration: the kernel layers plus the screen app, as
+# every Pro image uses them.
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-pro-kernel.yml
+    - kas/screen-display-extension.yml

@@ -1,0 +1,77 @@
+From: OneKVM <dev@onekvm.org>
+Subject: [PATCH] initramfs-framework: avoid per-token command execution
+
+Use the appliance boot-parameter helper and shell parameter expansion for
+module filenames. Preserve the existing parameter and module conventions.
+
+Upstream-Status: Inappropriate [OneKVM initramfs integration]
+Signed-off-by: OneKVM <dev@onekvm.org>
+
+--- a/init
++++ b/init
+@@ -92,43 +92,10 @@
+ fi
+ 
+ # populate bootparam environment
+-for p in `cat /proc/cmdline`; do
+-	if [ -n "$quoted" ]; then
+-		p_rstripped=${p%\"}
+-		value="$value $p_rstripped"
+-		if [ "$p_rstripped" != "$p" ]; then
+-			# End of a opt="word1 word2..." parameter 
+-			eval "bootparam_${quoted}=\"${value}\""
+-			unset quoted
+-		fi
+-		continue
+-	fi
+-
+-	opt=`echo $p | cut -d'=' -f1`
+-	opt=`echo $opt | sed -e 'y/.-/__/'`
+-	if [ "`echo $p | cut -d'=' -f1`" = "$p" ]; then
+-		# opt parameter
+-		eval "bootparam_${opt}=true"
+-	else
+-		value="`echo $p | cut -d'=' -f2-`"	# Option value
+-		value_lstripped=${value#\"}
+-		value_rstripped=${value%\"}
+-
+-		if [ "$value_lstripped" != "$value" ] && [ "$value_rstripped" != "$value" ]; then
+-			# opt="value" parameter
+-			eval "bootparam_${opt}=${value_lstripped%\"}"
+-			continue
+-		fi
+-
+-		if [ "$value_lstripped" != "$value" ]; then
+-			# Start of a opt="word1 word2..." parameter 
+-			quoted=${opt}
+-			value=${value_lstripped}
+-			continue
+-		fi
+-		eval "bootparam_${opt}=\"${value}\""
+-	fi
+-done
++. /usr/lib/onekvm/initramfs-bootparams
++read -r kernel_cmdline </proc/cmdline
++onekvm_parse_bootparams "$kernel_cmdline"
++unset kernel_cmdline
+ 
+ # use /dev with devtmpfs
+ if grep -q devtmpfs /proc/filesystems; then
+@@ -144,12 +111,12 @@
+ 
+ # Load and run modules
+ for m in $MODULES_DIR/*; do
+-	# Skip backup files
+-	if [ "`echo $m | sed -e 's/\~$//'`" != "$m" ]; then
+-		continue
+-	fi
++	# Skip backup files without starting sed for every module.
++	case "$m" in *~) continue ;; esac
+ 
+-	module=`basename $m | cut -d'-' -f 2`
++	module=${m##*/}
++	module=${module#*-}
++	module=${module%%-*}
+ 	debug "Loading module $module"
+ 
+ 	# pre hooks

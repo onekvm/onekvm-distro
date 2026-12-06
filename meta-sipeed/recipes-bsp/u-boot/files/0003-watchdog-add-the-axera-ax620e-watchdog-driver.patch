@@ -1,0 +1,178 @@
+From 31fda7d6895a3b1b48bd17a4c7de3faa81d0dd69 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 02:31:29 +0800
+Subject: watchdog: add the Axera AX620E watchdog driver
+
+Probing leaves a running watchdog alone, so a timer the previous boot
+stage armed keeps counting until U-Boot starts or stops it explicitly.
+The timeout is counted in steps of 2^17 ticks of the 24 MHz clock.
+
+Upstream-Status: Pending
+---
+
+diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
+index 3c56c541505..8d5d463831f 100644
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -118,6 +118,14 @@ config WDT_ARMADA_37XX
+ 	  driver uses the second clock (ID 1), assuming that so will also
+ 	  Linux's driver.
+
++config WDT_AXERA
++	bool "Axera AX620E watchdog timer support"
++	depends on WDT
++	default y if ARCH_AXERA
++	help
++	  Enable support for the watchdog timer on Axera AX620E SoCs. The
++	  timer counts down twice before it resets the SoC.
++
+ config WDT_ASPEED
+ 	bool "Aspeed ast2400/ast2500 watchdog timer support"
+ 	depends on WDT && ARCH_ASPEED
+diff --git a/drivers/watchdog/Makefile b/drivers/watchdog/Makefile
+index 84faefdb4c2..98c019b74cc 100644
+--- a/drivers/watchdog/Makefile
++++ b/drivers/watchdog/Makefile
+@@ -21,6 +21,7 @@ obj-$(CONFIG_WDT_APPLE) += apple_wdt.o
+ obj-$(CONFIG_WDT_ARM_SMC) += arm_smc_wdt.o
+ obj-$(CONFIG_WDT_ARMADA_37XX) += armada-37xx-wdt.o
+ obj-$(CONFIG_WDT_ASPEED) += ast_wdt.o
++obj-$(CONFIG_WDT_AXERA) += axera_wdt.o
+ obj-$(CONFIG_WDT_AST2600) += ast2600_wdt.o
+ obj-$(CONFIG_WDT_ATCWDT200) += atcwdt200_wdt.o
+ obj-$(CONFIG_WDT_BCM2835) += bcm2835_wdt.o
+diff --git a/drivers/watchdog/axera_wdt.c b/drivers/watchdog/axera_wdt.c
+new file mode 100644
+index 00000000000..467aaa324a1
+--- /dev/null
++++ b/drivers/watchdog/axera_wdt.c
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Axera AX620E watchdog. The first expiry latches an interrupt and
++ * reloads; the second resets the SoC, so a timeout spans two countdowns.
++ *
++ * The SPL already runs this timer from the 24 MHz crystal. Probing leaves
++ * it untouched, so a watchdog armed before U-Boot keeps counting.
++ */
++
++#include <dm.h>
++#include <wdt.h>
++#include <asm/io.h>
++#include <linux/delay.h>
++#include <linux/math64.h>
++
++#define AX_WDT_ENABLE		0x00
++#define AX_WDT_RELOAD		0x0c
++#define AX_WDT_RELOAD_LATCH	0x18
++#define AX_WDT_KICK		0x30
++#define AX_WDT_IRQ_CLEAR	0x3c
++#define AX_WDT_IRQ_ENABLE	0x54
++#define AX_WDT_KICK_VALUE	0x61696370
++#define AX_WDT_MAX_RELOAD	0xffffU
++#define AX_WDT_RELOAD_SHIFT	16
++#define AX_WDT_STAGES		2U
++
++struct axera_wdt_priv {
++	void __iomem *regs;
++	ulong rate;
++};
++
++/* Latch and kick strobes must span a timer clock edge. */
++static void axera_wdt_strobe(struct axera_wdt_priv *priv, u32 reg, u32 value)
++{
++	writel(value, priv->regs + reg);
++	udelay(1);
++	writel(0, priv->regs + reg);
++}
++
++static int axera_wdt_reset(struct udevice *dev)
++{
++	struct axera_wdt_priv *priv = dev_get_priv(dev);
++
++	writel(1, priv->regs + AX_WDT_IRQ_CLEAR);
++	axera_wdt_strobe(priv, AX_WDT_KICK, AX_WDT_KICK_VALUE);
++
++	return 0;
++}
++
++static void axera_wdt_reload(struct axera_wdt_priv *priv, u32 reload)
++{
++	writel(reload, priv->regs + AX_WDT_RELOAD);
++	axera_wdt_strobe(priv, AX_WDT_RELOAD_LATCH, 1);
++}
++
++static int axera_wdt_start(struct udevice *dev, u64 timeout_ms, ulong flags)
++{
++	struct axera_wdt_priv *priv = dev_get_priv(dev);
++	u64 ticks = div_u64(timeout_ms * priv->rate, 1000);
++	u64 reload = DIV_ROUND_UP_ULL(ticks, AX_WDT_STAGES << AX_WDT_RELOAD_SHIFT);
++
++	if (!reload || reload > AX_WDT_MAX_RELOAD)
++		return -EINVAL;
++	axera_wdt_reload(priv, reload);
++	writel(0, priv->regs + AX_WDT_IRQ_ENABLE);
++	writel(1, priv->regs + AX_WDT_IRQ_CLEAR);
++	writel(1, priv->regs + AX_WDT_ENABLE);
++
++	return axera_wdt_reset(dev);
++}
++
++static int axera_wdt_stop(struct udevice *dev)
++{
++	struct axera_wdt_priv *priv = dev_get_priv(dev);
++
++	writel(0, priv->regs + AX_WDT_ENABLE);
++	/* Cross into the timer clock domain before returning. */
++	udelay(1);
++	readl(priv->regs + AX_WDT_ENABLE);
++
++	return 0;
++}
++
++static int axera_wdt_expire_now(struct udevice *dev, ulong flags)
++{
++	struct axera_wdt_priv *priv = dev_get_priv(dev);
++
++	writel(0, priv->regs + AX_WDT_IRQ_ENABLE);
++	axera_wdt_reload(priv, 1);
++	writel(1, priv->regs + AX_WDT_ENABLE);
++	axera_wdt_reset(dev);
++	/* Two shortest countdowns take 5.5 ms at 24 MHz. */
++	mdelay(100);
++
++	return 0;
++}
++
++static int axera_wdt_probe(struct udevice *dev)
++{
++	struct axera_wdt_priv *priv = dev_get_priv(dev);
++
++	priv->regs = dev_read_addr_ptr(dev);
++	if (!priv->regs)
++		return -EINVAL;
++	priv->rate = dev_read_u32_default(dev, "clock-frequency", 24000000);
++
++	return 0;
++}
++
++static const struct wdt_ops axera_wdt_ops = {
++	.start = axera_wdt_start,
++	.stop = axera_wdt_stop,
++	.reset = axera_wdt_reset,
++	.expire_now = axera_wdt_expire_now,
++};
++
++static const struct udevice_id axera_wdt_ids[] = {
++	{ .compatible = "axera,ax620e-wdt" },
++	{ }
++};
++
++U_BOOT_DRIVER(axera_wdt) = {
++	.name = "axera_wdt",
++	.id = UCLASS_WDT,
++	.of_match = axera_wdt_ids,
++	.ops = &axera_wdt_ops,
++	.probe = axera_wdt_probe,
++	.priv_auto = sizeof(struct axera_wdt_priv),
++};

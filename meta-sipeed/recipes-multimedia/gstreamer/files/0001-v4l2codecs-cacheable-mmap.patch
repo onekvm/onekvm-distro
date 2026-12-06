@@ -1,0 +1,58 @@
+From: OneKVM maintainers <dev@onekvm.org>
+Subject: [PATCH] v4l2codecs: opt into cacheable MMAP buffers when supported
+
+Use the standard V4L2 cache hints capability and NON_COHERENT allocation
+flag. Videobuf2 still synchronizes ownership; applications can read mapped
+NV12 without streaming through uncached CPU memory. Drivers which do not
+advertise the capability keep their existing allocation mode.
+
+Upstream-Status: Pending
+
+--- a/sys/v4l2codecs/gstv4l2decoder.c
++++ b/sys/v4l2codecs/gstv4l2decoder.c
+@@ -98,6 +98,8 @@
+   /* detected features */
+   gboolean supports_holding_capture;
+   gboolean supports_remove_buffers;
++  guint32 src_memory_flags;
++  guint32 sink_memory_flags;
+ 
+   /* special state for doc generator */
+   gboolean doc_mode;
+@@ -248,6 +250,20 @@
+   else
+     self->supports_remove_buffers = FALSE;
+ 
++  self->sink_memory_flags =
++      (createbufs.capabilities & V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS) ?
++      V4L2_MEMORY_FLAG_NON_COHERENT : 0;
++
++  /* Probe without allocating buffers, independently for the capture queue.
++   * Cached CPU mappings matter when applications read the decoded pixels.
++   * Videobuf2 performs the DMA ownership synchronization at queue boundaries.
++   */
++  createbufs.format.type = self->src_buf_type;
++  ret = ioctl (self->video_fd, VIDIOC_CREATE_BUFS, &createbufs);
++  self->src_memory_flags = (ret == 0 &&
++      (createbufs.capabilities & V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS)) ?
++      V4L2_MEMORY_FLAG_NON_COHERENT : 0;
++
+   self->opened = TRUE;
+ 
+   return TRUE;
+@@ -786,6 +802,7 @@
+     .count = num_buffers,
+     .memory = V4L2_MEMORY_MMAP,
+     .type = direction_to_buffer_type (self, direction),
++    .flags = direction == GST_PAD_SRC ? self->src_memory_flags : self->sink_memory_flags,
+   };
+ 
+   GST_DEBUG_OBJECT (self, "Requesting %u buffers", num_buffers);
+@@ -808,6 +825,7 @@
+     .count = num_buffers,
+     .memory = V4L2_MEMORY_MMAP,
+     .format.type = direction_to_buffer_type (self, direction),
++    .flags = direction == GST_PAD_SRC ? self->src_memory_flags : self->sink_memory_flags,
+   };
+ 
+   GST_DEBUG_OBJECT (self, "Creating %u buffers", num_buffers);

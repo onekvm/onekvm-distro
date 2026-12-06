@@ -1,0 +1,61 @@
+From: OneKVM maintainers <dev@onekvm.org>
+Subject: [PATCH] utmpd: trim dead tails after inserting a new login
+
+After a complete scan for a new login, discard trailing dead entries
+under the existing write lock. Preserve non-dead records at their original
+offsets and do not truncate after an early exact match. This also removes
+old query-table bloat left by command sessions before dead-slot reuse was
+installed, without invalidating readers' positions for active records.
+
+Upstream-Status: Pending
+---
+--- a/src/utmps/utmps-utmpd.c
++++ b/src/utmps/utmps-utmpd.c
+@@ -181,7 +181,8 @@
+ 
+ static void do_putline (uid_t uid, gid_t gid)
+ {
+-  off_t reusable = -1 ;
++  off_t reusable = -1, keep_to ;
++  int at_end = 0 ;
+   struct utmpx u ;
+   char buf[sizeof(struct utmpx)] ;
+   get0(buf, sizeof(struct utmpx)) ;
+@@ -194,12 +195,16 @@
+   maybe_open() ;
+   lockit(1) ;
+   onestepback() ;  /* compatibility with glibc implementation */
++  keep_to = lseek(fd, 0, SEEK_CUR) ;
++  if (keep_to < 0) { unlockit() ; answer(errno) ; return ; }
+   for (;;)
+   {
+     struct utmpx b ;
+     char tmp[sizeof(struct utmpx)] ;
+-    if (!read_utmp_entry_unlocked(tmp)) break ;
++    if (!read_utmp_entry_unlocked(tmp)) { at_end = 1 ; break ; }
+     utmps_utmpx_unpack(tmp, &b) ;
++    /* Never move live entries or change their offsets for readers. */
++    if (b.ut_type != DEAD_PROCESS) keep_to = lseek(fd, 0, SEEK_CUR) ;
+     if (u.ut_type == USER_PROCESS && b.ut_type == DEAD_PROCESS && reusable < 0)
+     {
+       off_t position = lseek(fd, 0, SEEK_CUR) ;
+@@ -235,6 +240,19 @@
+     answer(errno) ;
+     strerr_diefu1sys(111, "write to utmp") ;
+   }
++  /* A full scan also proves the tail beyond keep_to contains only dead
++   * entries. Trim it after a new login, keeping the just-written record
++   * and every earlier non-dead entry at its original offset. */
++  if (at_end && u.ut_type == USER_PROCESS)
++  {
++    off_t written_to = lseek(fd, 0, SEEK_CUR) ;
++    if (written_to < 0 || ftruncate(fd, written_to > keep_to ? written_to : keep_to) < 0)
++    {
++      unlockit() ;
++      answer(errno) ;
++      return ;
++    }
++  }
+   fsync(fd) ;
+   unlockit() ;
+   answer(0) ;

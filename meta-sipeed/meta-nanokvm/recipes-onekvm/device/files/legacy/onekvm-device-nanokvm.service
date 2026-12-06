@@ -1,0 +1,15 @@
+[Unit]
+Description=OneKVM NanoKVM device service
+Requires=dbus.service onekvm-device-nanokvm-mmf-modules.service
+After=dbus.service onekvm-machine-nanokvm-detect.service onekvm-device-nanokvm-mmf-modules.service
+Before=onekvm.service
+
+[Service]
+Type=dbus
+BusName=org.onekvm.Device.NanoKVM1
+ExecStart=/usr/libexec/onekvm/onekvm-device-nanokvm
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=multi-user.target

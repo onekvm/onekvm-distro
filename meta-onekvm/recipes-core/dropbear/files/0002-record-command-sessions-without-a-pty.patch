@@ -1,0 +1,76 @@
+From: OneKVM <dev@onekvm.local>
+Subject: [PATCH] Record command sessions without a PTY
+
+Give each non-PTY command channel a ssh/<child-pid> line and write login
+and logout through loginrec, just as for interactive sessions. Record only
+a successfully spawned child; keep PTY allocation and accounting unchanged.
+
+Upstream-Status: Inappropriate [OneKVM SSH command accounting policy]
+---
+--- a/src/svr-chansession.c
++++ b/src/svr-chansession.c
+@@ -281,8 +281,17 @@
+ static struct logininfo* 
+ chansess_login_alloc(const struct ChanSess *chansess) {
+ 	struct logininfo * li;
++	char command_line[32];
++	const char *line = chansess->tty;
++
++	if (line == NULL) {
++		/* Identify command channels without inventing a terminal device. */
++		snprintf(command_line, sizeof(command_line), "ssh/%ld",
++				(long)chansess->pid);
++		line = command_line;
++	}
+ 	li = login_alloc_entry(chansess->pid, ses.authstate.username,
+-			svr_ses.remotehost, chansess->tty);
++			svr_ses.remotehost, line);
+ 	return li;
+ }
+ 
+@@ -323,8 +332,8 @@
+ 	m_free(chansess->term);
+ 	m_free(chansess->original_command);
+ 
+-	if (chansess->tty) {
+-		/* write the utmp/wtmp login record */
++	if (chansess->tty || chansess->pid > 0) {
++		/* Pair each started command's login with a logout on channel cleanup. */
+ 		li = chansess_login_alloc(chansess);
+ 
+ 		svr_raise_gid_utmp();
+@@ -332,7 +341,9 @@
+ 		svr_restore_gid();
+ 
+ 		login_free_entry(li);
+-
++	}
++
++	if (chansess->tty) {
+ 		pty_release(chansess->tty);
+ 		m_free(chansess->tty);
+ 	}
+@@ -760,6 +771,7 @@
+  * Returns DROPBEAR_SUCCESS or DROPBEAR_FAILURE */
+ static int noptycommand(struct Channel *channel, struct ChanSess *chansess) {
+ 	int ret;
++	struct logininfo *li;
+ 
+ 	TRACE(("enter noptycommand"))
+ 	ret = spawn_command(execchild, chansess, 
+@@ -792,6 +804,15 @@
+ 			}
+ 		}
+ 	}
++
++	/* Log in the parent, after spawn_command has supplied the child PID.
++	 * Do not call utmps from the vfork child. Even a fast child gets a login
++	 * before the event loop can close its channel and write the logout. */
++	li = chansess_login_alloc(chansess);
++	svr_raise_gid_utmp();
++	login_login(li);
++	svr_restore_gid();
++	login_free_entry(li);
+ 
+ 	TRACE(("leave noptycommand"))
+ 	return DROPBEAR_SUCCESS;

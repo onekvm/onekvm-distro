@@ -1,0 +1,18 @@
+[Unit]
+Description=utmps utmp socket
+Documentation=https://skarnet.org/software/utmps/
+DefaultDependencies=no
+After=systemd-tmpfiles-setup.service
+Requires=systemd-tmpfiles-setup.service
+Before=utmps.target dropbear.socket shutdown.target
+Conflicts=shutdown.target
+PartOf=utmps.target
+
+[Socket]
+ListenStream=/run/utmps/.utmpd-socket
+Accept=no
+SocketUser=utmp
+SocketGroup=utmp
+SocketMode=0666
+Backlog=40
+RemoveOnStop=yes

@@ -1,0 +1,7 @@
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-go-system.yml
+target:
+  - onekvm-nfs-image
+  - onekvm-nanokvm-go-boot-image

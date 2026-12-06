@@ -1,0 +1,14 @@
+[Unit]
+Description=Collect OneKVM diagnostics (%i)
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+# Instance: runtime:<UUID> or boot:<UUID>; cleanup receives the same task ID.
+ExecStart=/usr/libexec/onekvm/diagnostics-job run %i
+ExecStopPost=/usr/libexec/onekvm/diagnostics-job finish %i
+TimeoutStartSec=300
+TimeoutStopSec=60
+UMask=0077
+# Diagnostics must survive Core and screen restarts.
+Slice=system.slice

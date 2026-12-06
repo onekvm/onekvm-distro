@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+# The application manager takes this lock through its decision and commit.
+# RAUC has entered Operation=installing before calling this handler, which
+# blocks a subsequent application transaction until the install ends.
+mkdir -p /run/onekvm
+exec 9>>/run/onekvm/extension-manager.lock
+if ! flock -n 9; then
+    echo 'Another OneKVM deployment or extension transaction is running.' >&2
+    exit 1
+fi
+if ! flock --fcntl -n /run/opkg.lock /bin/true; then
+    echo 'opkg is running. Retry the system update after it finishes.' >&2
+    exit 1
+fi

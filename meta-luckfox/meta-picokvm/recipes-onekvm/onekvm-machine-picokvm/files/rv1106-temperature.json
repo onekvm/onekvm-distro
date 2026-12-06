@@ -1,0 +1,8 @@
+{
+  "id": "rv1106-temperature",
+  "api_major": 1,
+  "transport": "native",
+  "driver": "rv1106-temperature",
+  "capabilities": ["temperature"],
+  "temperature_millidegrees_path": "/sys/class/thermal/thermal_zone0/temp"
+}

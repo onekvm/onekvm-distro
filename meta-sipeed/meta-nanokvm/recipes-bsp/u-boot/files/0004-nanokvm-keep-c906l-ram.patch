@@ -1,0 +1,27 @@
+Upstream-Status: Inappropriate [NanoKVM C906L RAM reservation]
+
+Keep U-Boot below the C906L image. FSBL loads cvirtos at 0x8fe00000
+and the control DTB reports 256 MiB, so relocation and the 8 MiB
+malloc arena otherwise erase the OLED firmware before Linux starts.
+
+--- a/board/sophgo/licheerv_nano/board.c
++++ b/board/sophgo/licheerv_nano/board.c
+@@ -3,3 +3,18 @@
+  * Copyright (c) 2024, Kongyang Liu <seashell11234455@gmail.com>
+  */
+ 
++#include <asm/global_data.h>
++#include <init.h>
++
++DECLARE_GLOBAL_DATA_PTR;
++
++/* cvirtos owns 0x8fe00000-0x8fffffff. Do not relocate onto it. */
++phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
++{
++	const phys_addr_t c906l = 0x8fe00000;
++
++	(void)total_size;
++	if (gd->ram_top > c906l)
++		return c906l;
++	return gd->ram_top;
++}

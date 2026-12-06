@@ -1,0 +1,19 @@
+[Unit]
+Description=utmps utmp listener
+Documentation=https://skarnet.org/software/utmps/
+DefaultDependencies=no
+After=utmps-utmpd.socket
+Requires=utmps-utmpd.socket
+PartOf=utmps.target
+
+[Service]
+Type=exec
+User=utmp
+Group=utmp
+Slice=system-utmps.slice
+WorkingDirectory=/run/utmps
+ExecStart=@BINDIR@/utmps-utmpd -l
+StandardError=journal
+NoNewPrivileges=yes
+TasksMax=41
+TimeoutStopSec=5

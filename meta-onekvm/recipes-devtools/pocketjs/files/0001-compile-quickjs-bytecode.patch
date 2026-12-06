@@ -1,0 +1,108 @@
+From 51c3e7f55d95e2a203e79e1e350dc0d1a067c3b1 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Wed, 21 Oct 2026 21:10:07 +0800
+Subject: [PATCH 1/5] feat(guest): compile and load QuickJS bytecode bundles
+
+Allow the screen host to precompile guest bundles for the same QuickJS
+engine and load them without reparsing the JavaScript source.
+
+Origin: OneKVM PocketJS commit 51c3e7f55d95e2a203e79e1e350dc0d1a067c3b1
+Upstream-Status: Pending
+
+---
+ engine/crates/pocket-mod/src/lib.rs | 58 ++++++++++++++++++++++++++++-
+ 1 file changed, 57 insertions(+), 1 deletion(-)
+
+diff --git a/engine/crates/pocket-mod/src/lib.rs b/engine/crates/pocket-mod/src/lib.rs
+index 98fc2694..09c69765 100644
+--- a/engine/crates/pocket-mod/src/lib.rs
++++ b/engine/crates/pocket-mod/src/lib.rs
+@@ -21,7 +21,10 @@
+ //! express.
+ 
+ use anyhow::{Result, anyhow};
+-use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Runtime};
++use rquickjs::{
++    CatchResultExt, Context, Ctx, Function, Module, Object, Runtime, WriteOptions,
++    WriteOptionsEndianness,
++};
+ 
+ // Surface crates implement ops against the same rquickjs the guest uses.
+ pub use rquickjs as qjs;
+@@ -93,6 +96,16 @@ impl Guest {
+         Ok(())
+     }
+ 
++    /// Evaluate a bundle previously compiled with [`compile_script`].
++    /// The bytecode must come from the same QuickJS version (rquickjs 0.12).
++    pub fn eval_bytecode(&self, label: &str, bytecode: &[u8]) -> Result<()> {
++        self.ctx.with(|ctx| -> Result<()> {
++            eval_bytecode_in(&ctx, label, bytecode)
++        })?;
++        self.drain_jobs();
++        Ok(())
++    }
++
+     /// One guest turn at a centered analog nub — hosts without a stick call
+     /// this and the guest sees `spec::ANALOG_CENTER`, so pre-analog tapes
+     /// and goldens hold.
+@@ -212,6 +225,39 @@ impl Guest {
+     }
+ }
+ 
++/// Compile a global script to QuickJS bytecode (little-endian, source stripped).
++pub fn compile_script(name: &str, source: &str) -> Result<Vec<u8>> {
++    let rt = Runtime::new().map_err(|e| anyhow!("pocket-mod: compile runtime: {e}"))?;
++    let ctx = Context::full(&rt).map_err(|e| anyhow!("pocket-mod: compile context: {e}"))?;
++    ctx.with(|ctx| compile_script_in(&ctx, name, source))
++}
++
++fn compile_script_in(ctx: &Ctx<'_>, name: &str, source: &str) -> Result<Vec<u8>> {
++    let module = Module::declare(ctx.clone(), name, source)
++        .catch(ctx)
++        .map_err(|e| anyhow!("pocket-mod: compile '{name}' failed: {e}"))?;
++    module
++        .write(WriteOptions {
++            endianness: WriteOptionsEndianness::Little,
++            strip_source: true,
++            strip_debug: true,
++            ..Default::default()
++        })
++        .catch(ctx)
++        .map_err(|e| anyhow!("pocket-mod: write '{name}' failed: {e}"))
++}
++
++fn eval_bytecode_in(ctx: &Ctx<'_>, label: &str, bytecode: &[u8]) -> Result<()> {
++    let module = unsafe { Module::load(ctx.clone(), bytecode) }
++        .catch(ctx)
++        .map_err(|e| anyhow!("pocket-mod: read '{label}' failed: {e}"))?;
++    module
++        .eval()
++        .catch(ctx)
++        .map_err(|e| anyhow!("pocket-mod: eval bytecode '{label}' failed: {e}"))?;
++    Ok(())
++}
++
+ /// `console.log/info/warn/error/debug` → the host's `log` crate, target
+ /// "guest". Arguments are stringified and space-joined, browser-style.
+ fn install_console(ctx: &Ctx) -> rquickjs::Result<()> {
+@@ -414,6 +460,16 @@ mod tests {
+         assert!(msg.contains("kaboom"), "got: {msg}");
+     }
+ 
++    #[test]
++    fn bytecode_roundtrip_installs_frame() {
++        let src = "globalThis.frame = () => {};";
++        let bc = crate::compile_script("roundtrip.js", src).unwrap();
++        assert!(!bc.is_empty());
++        let g = Guest::new().unwrap();
++        g.eval_bytecode("roundtrip", &bc).unwrap();
++        assert!(g.has_frame());
++    }
++
+     #[test]
+     fn microtasks_drain_within_the_turn() {
+         let g = Guest::new().unwrap();
+-- 
+2.47.3
+

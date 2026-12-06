@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+opkg=/usr/libexec/onekvm/opkg
+manager=/usr/bin/onekvm-extension-host
+if [ -e /usr/share/onekvm/userdata-write-protocol ]; then
+    for argument; do
+        case "$argument" in
+            update|upgrade|install|configure|remove|flag|download)
+                exec "$manager" storage-with-write "$opkg" "$@"
+                ;;
+        esac
+    done
+fi
+exec "$opkg" "$@"

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Parse the kernel command line without starting a process for each token.
+
+onekvm_parse_bootparams() {
+    quoted=
+    for p in $1; do
+        if [ -n "$quoted" ]; then
+            p_rstripped=${p%\"}
+            value="$value $p_rstripped"
+            if [ "$p_rstripped" != "$p" ]; then
+                eval "bootparam_${quoted}=\"${value}\""
+                unset quoted
+            fi
+            continue
+        fi
+
+        opt=${p%%=*}
+        # Match the framework's translation of dots and hyphens to underscores.
+        while :; do
+            case "$opt" in
+                *[.-]*)
+                    prefix=${opt%%[.-]*}
+                    remainder=${opt#"$prefix"}
+                    opt=${prefix}_${remainder#?}
+                    ;;
+                *) break ;;
+            esac
+        done
+        case "$p" in
+            *=*)
+                value=${p#*=}
+                value_lstripped=${value#\"}
+                value_rstripped=${value%\"}
+                if [ "$value_lstripped" != "$value" ] && [ "$value_rstripped" != "$value" ]; then
+                    eval "bootparam_${opt}=${value_lstripped%\"}"
+                    continue
+                fi
+                if [ "$value_lstripped" != "$value" ]; then
+                    quoted=$opt
+                    value=$value_lstripped
+                    continue
+                fi
+                eval "bootparam_${opt}=\"${value}\""
+                ;;
+            *) eval "bootparam_${opt}=true" ;;
+        esac
+    done
+    return 0
+}

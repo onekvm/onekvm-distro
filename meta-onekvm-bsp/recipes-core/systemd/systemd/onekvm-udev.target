@@ -1,0 +1,6 @@
+[Unit]
+Description=OneKVM persistent udev hotplug support
+DefaultDependencies=no
+Requires=systemd-udevd.service
+Wants=systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udev-trigger.service
+After=systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service systemd-udev-trigger.service

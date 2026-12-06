@@ -1,0 +1,114 @@
+From: OneKVM <dev@onekvm.org>
+Subject: [PATCH] Allow an explicit per-request verification keyring
+
+Keep all RAUC signature and payload verification enabled while allowing the
+privileged caller to trust the signer of one explicitly authorized update.
+The default system keyring is unchanged.
+
+Upstream-Status: Inappropriate [OneKVM per-update trust policy]
+
+--- a/include/bundle.h
++++ b/include/bundle.h
+@@ -24,6 +24,8 @@
+ } RBundleError;
+ 
+ typedef struct {
++	/* Per-request trust anchor; never changes the system keyring. */
++	gchar *verification_keyring;
+ 	gchar *tls_cert;
+ 	gchar *tls_key;
+ 	gchar *tls_ca;
+--- a/src/service.c
++++ b/src/service.c
+@@ -55,15 +55,41 @@
+ 	return G_SOURCE_REMOVE;
+ }
+ 
++/* The default bus policy permits non-root status/installation calls. A custom
++ * trust anchor must require root, otherwise an unprivileged local caller could
++ * authorize arbitrary firmware. Failed credential lookup denies the option. */
++static gboolean verification_keyring_allowed(GDBusMethodInvocation *invocation)
++{
++	g_autoptr(GVariant) reply = NULL;
++	guint32 uid = G_MAXUINT32;
++	reply = g_dbus_connection_call_sync(
++			g_dbus_method_invocation_get_connection(invocation),
++			"org.freedesktop.DBus", "/org/freedesktop/DBus",
++			"org.freedesktop.DBus", "GetConnectionUnixUser",
++			g_variant_new("(s)", g_dbus_method_invocation_get_sender(invocation)),
++			G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL);
++	if (!reply)
++		return FALSE;
++	g_variant_get(reply, "(u)", &uid);
++	return uid == 0;
++}
++
+ /*
+  * Constructs RaucBundleAccessArgs from a GVariant dictionary.
+  */
+ static void convert_dict_to_bundle_access_args(
+ 		GVariantDict *dict,
+-		RaucBundleAccessArgs *access_args)
++		RaucBundleAccessArgs *access_args,
++		GDBusMethodInvocation *invocation)
+ {
+ 	g_return_if_fail(dict);
+ 	g_return_if_fail(access_args);
++
++	/* Leave unauthorized options unhandled so the request fails closed. */
++	if (g_variant_dict_contains(dict, "verification-keyring") &&
++	    verification_keyring_allowed(invocation) &&
++	    g_variant_dict_lookup(dict, "verification-keyring", "s", &access_args->verification_keyring))
++		g_variant_dict_remove(dict, "verification-keyring");
+ 
+ 	if (g_variant_dict_lookup(dict, "tls-cert", "s", &access_args->tls_cert))
+ 		g_variant_dict_remove(dict, "tls-cert");
+@@ -116,7 +142,7 @@
+ 	if (g_variant_dict_lookup(&dict, "require-manifest-hash", "s", &args->require_manifest_hash))
+ 		g_variant_dict_remove(&dict, "require-manifest-hash");
+ 
+-	convert_dict_to_bundle_access_args(&dict, &args->access_args);
++	convert_dict_to_bundle_access_args(&dict, &args->access_args, invocation);
+ 
+ 	/* Check for unhandled keys */
+ 	dict_rest = g_variant_dict_end(&dict);
+@@ -182,7 +208,7 @@
+ 		goto out;
+ 	}
+ 
+-	convert_dict_to_bundle_access_args(&dict, &access_args);
++	convert_dict_to_bundle_access_args(&dict, &access_args, invocation);
+ 
+ 	/* Check for unhandled keys */
+ 	remaining = g_variant_dict_end(&dict);
+--- a/src/bundle.c
++++ b/src/bundle.c
+@@ -2452,7 +2452,8 @@
+ 
+ 	if (verify) {
+ 		g_autoptr(CMS_ContentInfo) cms = NULL;
+-		g_autoptr(X509_STORE) store = setup_x509_store(NULL, NULL, &ierror);
++		const gchar *keyring = access_args ? access_args->verification_keyring : NULL;
++		g_autoptr(X509_STORE) store = setup_x509_store(keyring, keyring ? "" : NULL, &ierror);
+ 		X509_VERIFY_PARAM *param = NULL;
+ 		gboolean trust_env = (params & CHECK_BUNDLE_TRUST_ENV);
+ 		if (!store) {
+@@ -2460,6 +2461,10 @@
+ 			res = FALSE;
+ 			goto out;
+ 		}
++		/* Trust only anchors explicitly supplied for this request. Cryptographic
++		 * signature, payload, format and compatibility verification stay enabled. */
++		if (keyring)
++			X509_STORE_set_flags(store, X509_V_FLAG_PARTIAL_CHAIN);
+ 		param = X509_STORE_get0_param(store);
+ 
+ 		g_message("Verifying bundle signature... ");
+@@ -3340,6 +3345,7 @@
+ }
+ void clear_bundle_access_args(RaucBundleAccessArgs *access_args)
+ {
++	g_free(access_args->verification_keyring);
+ 	if (ENABLE_STREAMING) {
+ 		g_free(access_args->tls_cert);
+ 		g_free(access_args->tls_key);

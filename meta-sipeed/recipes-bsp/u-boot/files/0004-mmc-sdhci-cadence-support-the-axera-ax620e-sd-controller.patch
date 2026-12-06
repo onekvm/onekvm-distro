@@ -1,0 +1,57 @@
+From 1058626bfb91d690d844ae980815e41754a931ef Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 02:31:29 +0800
+Subject: mmc: sdhci-cadence: support the Axera AX620E SD controller
+
+The AX620E SD controller is an SD4HC whose PHY needs its DLL reset pulsed
+before the delays are written, as the vendor U-Boot does at probe. It has
+no SD6HC PHY, so keep it off that path whatever SDHCI version it reports.
+
+Upstream-Status: Pending
+---
+
+diff --git a/drivers/mmc/sdhci-cadence.c b/drivers/mmc/sdhci-cadence.c
+index 5bbc18dfa51..c2aeff074ad 100644
+--- a/drivers/mmc/sdhci-cadence.c
++++ b/drivers/mmc/sdhci-cadence.c
+@@ -151,7 +151,9 @@ static void sdhci_cdns_set_control_reg(struct sdhci_host *host)
+ 	if (IS_SD(mmc))
+ 		sdhci_set_control_reg(host);
+
+-	if (SDHCI_GET_VERSION(host) >= SDHCI_SPEC_420)
++	/* Axera has the SD4HC PHY behind HRS04 whatever its SDHCI version. */
++	if (SDHCI_GET_VERSION(host) >= SDHCI_SPEC_420 &&
++	    !device_is_compatible(mmc->dev, "axera,sdhc"))
+ 		sdhci_cdns6_phy_adj(mmc->dev, plat, mmc->selected_mode);
+ }
+
+@@ -276,6 +278,16 @@ static int sdhci_cdns_probe(struct udevice *dev)
+ 	if (ret)
+ 		return ret;
+
++	/* Axera pulses the PHY DLL reset before programming the delays. */
++	if (device_is_compatible(dev, "axera,sdhc")) {
++		ret = sdhci_cdns_write_phy_reg(plat, SDHCI_CDNS_PHY_DLL_RESET, 0);
++		if (!ret)
++			ret = sdhci_cdns_write_phy_reg(plat,
++						       SDHCI_CDNS_PHY_DLL_RESET, 1);
++		if (ret)
++			return ret;
++	}
++
+ 	if (device_is_compatible(dev, "cdns,sd6hc"))
+ 		ret = sdhci_cdns6_phy_init(dev, plat);
+ 	else
+diff --git a/drivers/mmc/sdhci-cadence.h b/drivers/mmc/sdhci-cadence.h
+index 7101f00b75b..42ec3ceba58 100644
+--- a/drivers/mmc/sdhci-cadence.h
++++ b/drivers/mmc/sdhci-cadence.h
+@@ -48,6 +48,8 @@
+ #define SDHCI_CDNS_PHY_DLY_SDCLK	0x0b
+ #define SDHCI_CDNS_PHY_DLY_HSMMC	0x0c
+ #define SDHCI_CDNS_PHY_DLY_STROBE	0x0d
++/* Axera AX620E: DLL reset, active low */
++#define SDHCI_CDNS_PHY_DLL_RESET	0x0f
+
+ /*
+  * The tuned val register is 6 bit-wide, but not the whole of the range is

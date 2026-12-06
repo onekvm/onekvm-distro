@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch the NanoKVM clock stamp
+After=onekvm-timesync-clock-prepare.service
+
+[Path]
+PathChanged=/run/onekvm-timesync-clock/clock

@@ -1,0 +1,154 @@
+From: OneKVM
+Subject: [PATCH] usb: dwc2: gadget: copy scatter-gather isochronous IN requests
+
+Descriptor DMA gives each isochronous (micro)frame one descriptor, so only the
+first scatterlist entry of a request was sent. f_uvc queues its payload header
+and image data as two entries, and the host received headers without data.
+dwc2 advertises sg_supported in descriptor DMA mode, so copy multi-entry
+isochronous IN requests into a bounce buffer kept with the request for reuse,
+and restore the scatterlist when the request completes.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/usb/dwc2/core.h b/drivers/usb/dwc2/core.h
+index 853b37f..56c5860 100644
+--- a/drivers/usb/dwc2/core.h
++++ b/drivers/usb/dwc2/core.h
+@@ -183,11 +183,22 @@ struct dwc2_hsotg_ep {
+  * @req: The USB gadget request
+  * @queue: The list of requests for the endpoint this is queued for.
+  * @saved_req_buf: variable to save req.buf when bounce buffers are used.
++ * @saved_sg: req.sg of an isochronous DDMA request copied to @bounce.
++ * @saved_sg_buf: req.buf of that request.
++ * @saved_num_sgs: req.num_sgs of that request, 0 when not copied.
++ * @bounce: contiguous copy of a scatter-gather isochronous request, kept
++ *          for the next use of this request.
++ * @bounce_len: size of @bounce.
+  */
+ struct dwc2_hsotg_req {
+ 	struct usb_request      req;
+ 	struct list_head        queue;
+ 	void *saved_req_buf;
++	struct scatterlist *saved_sg;
++	void *saved_sg_buf;
++	unsigned int saved_num_sgs;
++	void *bounce;
++	unsigned int bounce_len;
+ };
+ 
+ #if IS_ENABLED(CONFIG_USB_DWC2_PERIPHERAL) || \
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index ddc6cf2..efe5859 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -22,6 +22,7 @@
+ #include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/jiffies.h>
++#include <linux/scatterlist.h>
+ #include <linux/slab.h>
+ #include <linux/workqueue.h>
+ 
+@@ -1375,6 +1376,60 @@ dwc2_hsotg_handle_unaligned_buf_complete(struct dwc2_hsotg *hsotg,
+ 	hs_req->saved_req_buf = NULL;
+ }
+ 
++/*
++ * Isochronous DDMA gives each (micro)frame one descriptor, so a request must
++ * be one contiguous buffer. Copy multi-entry scatterlists, such as the header
++ * and payload f_uvc queues, into a bounce buffer kept with the request.
++ */
++static int dwc2_hsotg_linearize_isoc_sg(struct dwc2_hsotg *hsotg,
++					struct dwc2_hsotg_ep *hs_ep,
++					struct dwc2_hsotg_req *hs_req)
++{
++	struct usb_request *req = &hs_req->req;
++
++	if (!using_desc_dma(hsotg) || !hs_ep->isochronous || !hs_ep->dir_in ||
++	    req->num_sgs <= 1)
++		return 0;
++
++	if (req->length > hs_req->bounce_len) {
++		void *buf = kmalloc(req->length, GFP_ATOMIC);
++
++		if (!buf)
++			return -ENOMEM;
++		kfree(hs_req->bounce);
++		hs_req->bounce = buf;
++		hs_req->bounce_len = req->length;
++	}
++
++	if (req->length &&
++	    sg_copy_to_buffer(req->sg, req->num_sgs, hs_req->bounce,
++			      req->length) != req->length)
++		return -EINVAL;
++
++	hs_req->saved_sg = req->sg;
++	hs_req->saved_sg_buf = req->buf;
++	hs_req->saved_num_sgs = req->num_sgs;
++	req->sg = NULL;
++	req->num_sgs = 0;
++	req->buf = hs_req->bounce;
++	return 0;
++}
++
++static void dwc2_hsotg_restore_isoc_sg(struct dwc2_hsotg_req *hs_req)
++{
++	struct usb_request *req = &hs_req->req;
++
++	if (!hs_req->saved_num_sgs)
++		return;
++
++	req->buf = hs_req->saved_sg_buf;
++	req->sg = hs_req->saved_sg;
++	req->num_sgs = hs_req->saved_num_sgs;
++	hs_req->saved_sg = NULL;
++	hs_req->saved_sg_buf = NULL;
++	hs_req->saved_num_sgs = 0;
++}
++
+ /**
+  * dwc2_gadget_target_frame_elapsed - Checks target frame
+  * @hs_ep: The driver endpoint to check
+@@ -1495,15 +1550,23 @@ static int dwc2_hsotg_ep_queue(struct usb_ep *ep, struct usb_request *req,
+ 		}
+ 	}
+ 
+-	ret = dwc2_hsotg_handle_unaligned_buf_start(hs, hs_ep, hs_req);
++	ret = dwc2_hsotg_linearize_isoc_sg(hs, hs_ep, hs_req);
+ 	if (ret)
+ 		return ret;
+ 
++	ret = dwc2_hsotg_handle_unaligned_buf_start(hs, hs_ep, hs_req);
++	if (ret) {
++		dwc2_hsotg_restore_isoc_sg(hs_req);
++		return ret;
++	}
++
+ 	/* if we're using DMA, sync the buffers as necessary */
+ 	if (using_dma(hs)) {
+ 		ret = dwc2_hsotg_map_dma(hs, hs_ep, req);
+-		if (ret)
++		if (ret) {
++			dwc2_hsotg_restore_isoc_sg(hs_req);
+ 			return ret;
++		}
+ 	}
+ 	/* If using descriptor DMA configure EP0 descriptor chain pointers */
+ 	if (using_desc_dma(hs) && !hs_ep->index) {
+@@ -1582,6 +1645,7 @@ static void dwc2_hsotg_ep_free_request(struct usb_ep *ep,
+ {
+ 	struct dwc2_hsotg_req *hs_req = our_req(req);
+ 
++	kfree(hs_req->bounce);
+ 	kfree(hs_req);
+ }
+ 
+@@ -2179,6 +2243,7 @@ static void dwc2_hsotg_complete_request(struct dwc2_hsotg *hsotg,
+ 		dwc2_hsotg_unmap_dma(hsotg, hs_ep, hs_req);
+ 
+ 	dwc2_hsotg_handle_unaligned_buf_complete(hsotg, hs_ep, hs_req);
++	dwc2_hsotg_restore_isoc_sg(hs_req);
+ 
+ 	hs_ep->req = NULL;
+ 	hs_ep->bna_retries = 0;

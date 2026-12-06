@@ -1,0 +1,181 @@
+From c88860ba4ff2ed56d21ed46350aa279b9543ef05 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 02:31:22 +0800
+Subject: arm: axera: add the AX620E SoC family
+
+U-Boot runs on these SoCs at EL1 as BL33, after the board's SPL has
+trained DRAM and loaded BL31. Map the peripherals and the DRAM the device
+tree describes; a board may report a different DRAM size through
+ax620e_dram_size(), and only DRAM that exists is mapped.
+
+Upstream-Status: Pending
+---
+
+diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
+index 1b474a346bf..7eb00b8a30b 100644
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -1084,6 +1084,18 @@ config ARCH_APPLE
+ 	imply OF_HAS_PRIOR_STAGE
+ 	imply OF_UPSTREAM
+
++config ARCH_AXERA
++	bool "Axera AX620E family SoCs"
++	select ARM64
++	select DM
++	select DM_SERIAL
++	select OF_CONTROL
++	imply CMD_DM
++	help
++	  Support for the Axera AX620E family (AX620Q, AX630C), Cortex-A53
++	  SoCs on which U-Boot runs at EL1 as BL33 after the board's SPL and
++	  BL31.
++
+ config ARCH_OWL
+ 	bool "Actions Semi OWL SoCs"
+ 	select DM
+@@ -2301,6 +2313,8 @@ source "arch/arm/mach-aspeed/Kconfig"
+
+ source "arch/arm/mach-at91/Kconfig"
+
++source "arch/arm/mach-axera/Kconfig"
++
+ source "arch/arm/mach-axiado/Kconfig"
+
+ source "arch/arm/mach-bcm283x/Kconfig"
+diff --git a/arch/arm/Makefile b/arch/arm/Makefile
+index de975fc9368..1a472439d67 100644
+--- a/arch/arm/Makefile
++++ b/arch/arm/Makefile
+@@ -56,6 +56,7 @@ PLATFORM_CPPFLAGS += $(arch-y) $(tune-y)
+ machine-$(CONFIG_ARCH_AIROHA)		+= airoha
+ machine-$(CONFIG_ARCH_APPLE)		+= apple
+ machine-$(CONFIG_ARCH_ASPEED)		+= aspeed
++machine-$(CONFIG_ARCH_AXERA)		+= axera
+ machine-$(CONFIG_ARCH_AT91)		+= at91
+ machine-$(CONFIG_ARCH_BCM283X)		+= bcm283x
+ machine-$(CONFIG_ARCH_BCMBCA)		+= bcmbca
+diff --git a/arch/arm/include/asm/arch-ax620e/misc.h b/arch/arm/include/asm/arch-ax620e/misc.h
+new file mode 100644
+index 00000000000..ede64009d33
+--- /dev/null
++++ b/arch/arm/include/asm/arch-ax620e/misc.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * Chip and board identity that the AX620E SPL leaves in IRAM.
++ */
++#ifndef __ASM_ARCH_AX620E_MISC_H
++#define __ASM_ARCH_AX620E_MISC_H
++
++#include <asm/io.h>
++
++#define AX620E_MISC_INFO		0x740
++#define AX620E_MISC_CHIP_TYPE		(AX620E_MISC_INFO + 0x44)
++#define AX620E_MISC_PHY_BOARD_ID	(AX620E_MISC_INFO + 0x5c)
++
++#define AX620E_CHIP_AX620QE		0x8
++#define AX620E_CHIP_AX620QF		0x9
++
++static inline u32 ax620e_chip_type(void)
++{
++	return readl(AX620E_MISC_CHIP_TYPE);
++}
++
++static inline u32 ax620e_phy_board_id(void)
++{
++	return readl(AX620E_MISC_PHY_BOARD_ID);
++}
++
++/* DRAM size for U-Boot and Linux; boards override the DT's size. */
++phys_size_t ax620e_dram_size(phys_size_t dt_size);
++
++#endif
+diff --git a/arch/arm/mach-axera/Kconfig b/arch/arm/mach-axera/Kconfig
+new file mode 100644
+index 00000000000..45b5077dd72
+--- /dev/null
++++ b/arch/arm/mach-axera/Kconfig
+@@ -0,0 +1,6 @@
++if ARCH_AXERA
++
++config SYS_SOC
++	default "ax620e"
++
++endif
+diff --git a/arch/arm/mach-axera/Makefile b/arch/arm/mach-axera/Makefile
+new file mode 100644
+index 00000000000..3e69bc73b1d
+--- /dev/null
++++ b/arch/arm/mach-axera/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0+
++
++obj-y += ax620e.o
+diff --git a/arch/arm/mach-axera/ax620e.c b/arch/arm/mach-axera/ax620e.c
+new file mode 100644
+index 00000000000..b6905c14d80
+--- /dev/null
++++ b/arch/arm/mach-axera/ax620e.c
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Axera AX620E family: memory map and DRAM.
++ *
++ * U-Boot runs at EL1 under the vendor BL31, which the SPL loaded together
++ * with U-Boot. Clocks, pads and DRAM are as the SPL left them.
++ */
++
++#include <fdtdec.h>
++#include <init.h>
++#include <asm/global_data.h>
++#include <asm/armv8/mmu.h>
++#include <asm/arch/misc.h>
++
++DECLARE_GLOBAL_DATA_PTR;
++
++static struct mm_region ax620e_mem_map[] = {
++	{
++		/* IRAM and peripherals */
++		.virt = 0x0UL,
++		.phys = 0x0UL,
++		.size = 0x40000000UL,
++		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
++			 PTE_BLOCK_NON_SHARE |
++			 PTE_BLOCK_PXN | PTE_BLOCK_UXN
++	}, {
++		/* DRAM; dram_init() sets the size */
++		.virt = 0x40000000UL,
++		.phys = 0x40000000UL,
++		.size = 0x10000000UL,
++		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) |
++			 PTE_BLOCK_INNER_SHARE
++	}, {
++		/* List terminator */
++		0,
++	}
++};
++
++struct mm_region *mem_map = ax620e_mem_map;
++
++__weak phys_size_t ax620e_dram_size(phys_size_t dt_size)
++{
++	return dt_size;
++}
++
++int dram_init(void)
++{
++	int ret = fdtdec_setup_mem_size_base();
++
++	if (ret)
++		return ret;
++	gd->ram_size = ax620e_dram_size(gd->ram_size);
++	/* Map only DRAM that exists, so nothing speculates past its end. */
++	ax620e_mem_map[1].size = gd->ram_size;
++	/*
++	 * The default dram_init_banksize() makes this one bank, and
++	 * arch_fixup_fdt() hands it to Linux as its memory node.
++	 */
++
++	return 0;
++}

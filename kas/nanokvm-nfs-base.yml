@@ -1,0 +1,7 @@
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-nfs.yml
+
+target:
+  - onekvm-nfs-base-image

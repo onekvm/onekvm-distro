@@ -1,0 +1,71 @@
+#!/bin/sh
+# Configure compressed RAM swap. Size comes from onekvm-cli (config.json).
+set -eu
+
+SIZE_MB=16
+ZRAM_DEV=/dev/zram0
+ZRAM_SYS=/sys/block/zram0
+
+if command -v onekvm-cli >/dev/null 2>&1; then
+	value=$(onekvm-cli show zram-size 2>/dev/null || true)
+	case $value in
+		''|*[!0-9]*) ;;
+		*) SIZE_MB=$value ;;
+	esac
+fi
+
+mem_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)
+case $mem_kb in
+	''|*[!0-9]*) ;;
+	*)
+		max_mb=$((mem_kb / 1024 / 4))
+		if [ "$SIZE_MB" -gt 128 ]; then
+			SIZE_MB=128
+		fi
+		if [ "$max_mb" -ge 0 ] && [ "$SIZE_MB" -gt "$max_mb" ]; then
+			SIZE_MB=$max_mb
+		fi
+		;;
+esac
+
+teardown() {
+	if [ -e "$ZRAM_DEV" ]; then
+		swapoff "$ZRAM_DEV" 2>/dev/null || true
+	fi
+	# A fresh device needs no reset. Resetting it twice generates another udev
+	# probe, which can hold the block device open during the second reset.
+	if [ -e "$ZRAM_SYS/disksize" ] && [ "$(cat "$ZRAM_SYS/disksize")" != 0 ]; then
+		attempt=0
+		until { echo 1 >"$ZRAM_SYS/reset"; } 2>/dev/null; do
+			attempt=$((attempt + 1))
+			if [ "$attempt" -ge 5 ]; then
+				echo "onekvm-zram: cannot reset $ZRAM_DEV" >&2
+				return 1
+			fi
+			sleep 1
+		done
+	fi
+}
+
+if [ "${1:-}" = "stop" ]; then
+	teardown
+	exit 0
+fi
+
+teardown
+
+if [ "$SIZE_MB" -eq 0 ]; then
+	exit 0
+fi
+
+if [ ! -e "$ZRAM_SYS/disksize" ]; then
+	modprobe zram
+fi
+if [ ! -e "$ZRAM_SYS/disksize" ]; then
+	echo "onekvm-zram: /sys/block/zram0 is missing" >&2
+	exit 1
+fi
+
+echo $((SIZE_MB * 1024 * 1024)) >"$ZRAM_SYS/disksize"
+mkswap "$ZRAM_DEV" >/dev/null
+swapon -p 100 "$ZRAM_DEV"

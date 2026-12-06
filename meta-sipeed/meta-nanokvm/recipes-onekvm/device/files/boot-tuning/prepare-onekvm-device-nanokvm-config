@@ -1,0 +1,26 @@
+#!/bin/sh
+
+set -eu
+
+storage_root=/mnt/storage/onekvm
+config_root=$storage_root/config
+config_marker=$storage_root/.etc-migrated
+
+[ -d "$config_root" ] || mkdir -p "$config_root"
+if [ ! -e "$config_marker" ]; then
+    if [ ! -L /etc/onekvm ] || [ ! /etc/onekvm -ef "$config_root" ]; then
+        cp -a /etc/onekvm/. "$config_root/"
+    fi
+    : >"$config_marker"
+fi
+
+if [ ! -L /etc/onekvm ] || [ ! /etc/onekvm -ef "$config_root" ]; then
+    rm -rf /etc/onekvm
+    ln -s "$config_root" /etc/onekvm
+fi
+
+[ -d "$config_root/extensions" ] || mkdir -p -m 0700 "$config_root/extensions"
+extensions_mode=$(stat -Lc '%a' "$config_root/extensions")
+if [ "$extensions_mode" != 700 ]; then
+    chmod 00700 "$config_root/extensions"
+fi

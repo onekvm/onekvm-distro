@@ -1,0 +1,19 @@
+[Unit]
+Description=Park an empty NanoKVM PCIe SDIO controller
+After=local-fs.target
+ConditionPathIsDirectory=/sys/bus/platform/devices/4320000.wifi-sd
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/onekvm/onekvm-sdio-idle auto
+RuntimeDirectory=onekvm-sdio-idle
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=20s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ReadWritePaths=/sys/bus/platform/drivers/cvi

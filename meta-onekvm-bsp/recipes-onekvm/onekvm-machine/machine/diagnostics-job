@@ -1,0 +1,217 @@
+#!/bin/sh
+# Shared entry for Core, the local panel, and onekvm-diagnostics@.service.
+# Explicit requests only. `start [runtime|boot]` returns the new or active UUID.
+# runtime keeps the ZIP in the temporary job directory; boot also saves to /boot.
+set -eu
+umask 077
+
+runtime=/run/onekvm-diagnostics
+jobs=/var/tmp/onekvm/diagnostics/jobs
+mkdir -p "$runtime" "$jobs"
+
+invocation=${INVOCATION_ID:-manual}
+
+valid_id() {
+    case "$1" in *[!a-f0-9-]*|'') return 1 ;; esac
+    case "$1" in ????????-????-????-????-????????????) ;; *) return 1 ;; esac
+    compact=$(printf '%s' "$1" | tr -d '-')
+    [ "${#compact}" = 32 ]
+}
+
+action=${1:-}
+case "$action" in
+    start) destination=${2:-runtime} ;;
+    run|finish)
+        instance=${2:-}
+        destination=${instance%%:*}
+        id=${instance#*:}
+        valid_id "$id" || { echo 'Invalid diagnostics job UUID' >&2; exit 2; }
+        job=$jobs/$id
+        unit=onekvm-diagnostics@$destination:$id.service
+        ;;
+    *) echo 'Usage: diagnostics-job start [runtime|boot] | {run|finish} <runtime|boot>:<UUID>' >&2; exit 2 ;;
+esac
+case "$destination" in runtime|boot) ;; *) echo 'Invalid diagnostics destination' >&2; exit 2 ;; esac
+[ "$#" -le 2 ] || exit 2
+
+load_current() {
+    live_id=$(cat "$runtime/current" 2>/dev/null) || return 1
+    valid_id "$live_id" || return 1
+    live_job=$jobs/$live_id
+    [ -d "$live_job" ]
+}
+
+write_pointer() {
+    printf '%s\n' "$2" >"$1.$$.tmp"
+    mv -f "$1.$$.tmp" "$1"
+}
+
+busy_unit() {
+    active=$(systemctl show "$1" -p ActiveState --value) || return 1
+    case "$active" in activating|active|deactivating|reloading) return 0 ;; esac
+    # A start accepted by the manager may still be queued behind another unit.
+    pending=$(systemctl show "$1" -p Job --value) || return 1
+    case "$pending" in ''|0) return 1 ;; *) return 0 ;; esac
+}
+
+active_job() {
+    load_current || return 1
+    case "$(cat "$live_job/state")" in queued|running) ;; *) return 1 ;; esac
+    live_unit=$(cat "$live_job/unit")
+    busy_unit "$live_unit"
+}
+
+require_boot() {
+    mountpoint -q /boot || { echo '/boot is not mounted' >&2; return 1; }
+}
+
+join_current() {
+    if [ "$destination" = boot ]; then
+        require_boot || return 1
+        : >"$live_job/boot-requested"
+    fi
+    write_pointer "$runtime/$destination.current" "$live_id"
+    printf '%s\n' "$live_id"
+}
+
+new_job() {
+    # An interrupted request that never reached ExecStart must not stay queued.
+    if load_current; then
+        case "$(cat "$live_job/state")" in queued|running) printf 'error\n' >"$live_job/state" ;; esac
+    fi
+    mkdir -m 0700 "$job"
+    printf '%s\n' "$destination" >"$job/destination"
+    printf '%s\n' "$unit" >"$job/unit"
+    printf 'queued\n' >"$job/state"
+    if [ "$destination" = boot ]; then : >"$job/boot-requested"; fi
+    write_pointer "$runtime/current" "$id"
+    write_pointer "$runtime/$destination.current" "$id"
+}
+
+save_boot() {
+    require_boot || return 1
+    archive=$(sed -n 's/^ONEKVM_DIAGNOSTICS_ARCHIVE=//p' "$job/log" | tail -n 1)
+    case "$archive" in "$job"/*.zip) ;; *) echo 'ZIP archive was not created'; return 1 ;; esac
+    temporary=/boot/.onekvm-diagnostics-$id.tmp
+    trap 'rm -f "$temporary"' EXIT HUP INT TERM
+    cp "$archive" "$temporary" || return 1
+    cmp -s "$archive" "$temporary" || return 1
+    mv -f "$temporary" /boot/onekvm-diagnostics.zip || return 1
+    sync || return 1
+    printf '/boot/onekvm-diagnostics.zip\n' >"$job/boot-archive"
+    trap - EXIT HUP INT TERM
+    echo 'Saved /boot/onekvm-diagnostics.zip'
+}
+
+case "$action" in
+    start)
+        exec 9>"$runtime/request.lock"
+        # Only admission is serialized. Contenders wait, then share the UUID.
+        flock 9
+        if active_job; then
+            join_current
+            exit 0
+        fi
+        if [ "$destination" = boot ]; then require_boot; fi
+        id=$(cat /proc/sys/kernel/random/uuid)
+        valid_id "$id"
+        job=$jobs/$id
+        unit=onekvm-diagnostics@$destination:$id.service
+        new_job
+        if ! systemctl start --no-block "$unit"; then
+            printf 'error\n' >"$job/state"
+            exit 1
+        fi
+        printf '%s\n' "$id"
+        ;;
+    run)
+        exec 9>"$runtime/request.lock"
+        # start holds this briefly while the manager accepts the unit job.
+        flock 9
+        if active_job && [ "$live_id" != "$id" ]; then
+            # Direct systemctl callers also join instead of starting a worker.
+            printf 'Reusing diagnostics job '
+            join_current
+            exit 0
+        fi
+        if [ -d "$job" ]; then
+            # The UUID comes from %i, never from a shared current-task pointer.
+            [ "$(cat "$job/unit")" = "$unit" ] && \
+                [ "$(cat "$job/state")" = queued ] || {
+                echo 'Diagnostics job cannot be restarted' >&2; exit 1;
+            }
+        else
+            if [ "$destination" = boot ]; then require_boot; fi
+            new_job
+        fi
+        printf '%s\n' "$invocation" >"$job/invocation"
+        write_pointer "$runtime/current" "$id"
+        write_pointer "$runtime/$destination.current" "$id"
+        printf 'running\n' >"$job/state"
+        flock -u 9
+        exec 9>&-
+        printf 'Diagnostics job %s (%s)\n' "$id" "$destination"
+        exec >>"$job/log" 2>&1
+        # Online diagnostics must keep Core and the HTTP log stream available.
+        # Also protect upgrades where the previous collector is still installed.
+        export ONEKVM_DIAGNOSTICS_FIRMWARE=0
+        if [ "$destination" = boot ]; then
+            mountpoint -q /boot || { echo '/boot is not mounted'; exit 1; }
+            # A failed Core otherwise leaves only 60 seconds before the
+            # process watchdog resets the board, possibly midway through ZIP.
+            if ! systemctl is-active --quiet onekvm.service && \
+                systemctl is-active --quiet onekvm-watchdog.service; then
+                : >"$job/watchdog-paused"
+                systemctl stop onekvm-watchdog.service
+            fi
+        fi
+        if ! ONEKVM_DIAGNOSTICS_DIR="$job" ONEKVM_DIAGNOSTICS_RESTORE_DIR="$job/restore" \
+            /usr/libexec/onekvm/collect-diagnostics; then
+            echo 'Diagnostics collection failed'
+            exit 1
+        fi
+        : >"$job/collected"
+        ;;
+    finish)
+        # A joining/rejected instance has no ownership of the active job.
+        [ -f "$job/invocation" ] || exit 0
+        [ "$(cat "$job/invocation")" = "$invocation" ] && \
+            [ "$(cat "$job/unit")" = "$unit" ] || exit 0
+        exec >>"$job/log" 2>&1
+        # Resume the existing reboot policy even if collection failed or timed
+        # out. Starting watchdog does not start Core (it has only After=).
+        if [ -f "$job/watchdog-paused" ]; then
+            if ! systemctl start --no-block onekvm-watchdog.service; then
+                echo 'Watchdog restoration failed'
+                printf 'error\n' >"$job/state"
+                exit 1
+            fi
+        fi
+        if [ -d "$job/restore" ] && [ -x /usr/libexec/onekvm/capture-firmware-diagnostics ]; then
+            if ! /usr/libexec/onekvm/capture-firmware-diagnostics restore "$job/restore"; then
+                printf 'Capture service restoration failed\n'
+                printf 'error\n' >"$job/state"
+                exit 1
+            fi
+        fi
+        # Keep admission open during restoration so callers can still join.
+        # Check output requests and commit done under the same admission lock.
+        exec 9>"$runtime/request.lock"
+        flock 9
+        if [ -f "$job/collected" ] && [ "${SERVICE_RESULT:-success}" = success ]; then
+            if [ -f "$job/boot-requested" ]; then
+                # Copy/sync may take time. Keep the job joinable until done.
+                flock -u 9
+                if ! save_boot; then
+                    echo 'Boot diagnostics export failed'
+                    printf 'error\n' >"$job/state"
+                    exit 1
+                fi
+                flock 9
+            fi
+            printf 'done\n' >"$job/state"
+        else
+            printf 'error\n' >"$job/state"
+        fi
+        ;;
+esac

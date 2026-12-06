@@ -1,0 +1,693 @@
+From 1bb2b0f653bfd085eba032cac7987bcd6222b18b Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 02:33:19 +0800
+Subject: board: sipeed: add the NanoKVM Go
+
+The NanoKVM Go and Go+ (AX620Q) boot from the SD card: the OneKVM SPL
+trains DRAM, arms the watchdog for 180 s and loads BL31 and U-Boot, which
+it enters at EL1 at 0x44000400 after a 1 KiB header. U-Boot runs there in
+place: relocating it by a delta that is not a multiple of 4 KiB would
+break ADRP-relative addressing.
+
+The board writes the factory U-Boot's pad table, which Linux relies on
+for pads it does not describe, and the SD card clock. It reports 512 MiB
+on the Go+, which shares the Go DT. It takes over the SPL's watchdog with
+the same timeout and does not service it in the background, so a stuck
+boot or an idle prompt still resets the board.
+
+Upstream-Status: Pending
+---
+
+diff --git a/arch/arm/dts/Makefile b/arch/arm/dts/Makefile
+index 37d3b6fd3cc..e1cfe461b34 100644
+--- a/arch/arm/dts/Makefile
++++ b/arch/arm/dts/Makefile
+@@ -6,6 +6,8 @@ dtb-$(CONFIG_TARGET_CORVUS) += at91sam9g45-corvus.dtb
+ dtb-$(CONFIG_TARGET_GURNARD) += at91sam9g45-gurnard.dtb
+ dtb-$(CONFIG_TARGET_SCM3005) += ax3005-scm3005.dtb
+
++dtb-$(CONFIG_TARGET_NANOKVM_GO) += ax620q-nanokvm-go.dtb
++
+ dtb-$(CONFIG_TARGET_SMDKC100) += s5pc1xx-smdkc100.dtb
+ dtb-$(CONFIG_TARGET_S5P_GONI) += s5pc1xx-goni.dtb
+ dtb-$(CONFIG_ARCH_EXYNOS4) += exynos4210-origen.dtb \
+diff --git a/arch/arm/dts/ax620q-nanokvm-go-u-boot.dtsi b/arch/arm/dts/ax620q-nanokvm-go-u-boot.dtsi
+new file mode 100644
+index 00000000000..d41c2b1e702
+--- /dev/null
++++ b/arch/arm/dts/ax620q-nanokvm-go-u-boot.dtsi
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* U-Boot only: properties Linux does not need or reads differently. */
++
++&uart3 {
++	bootph-all;
++};
++
++&spi2 {
++	/*
++	 * designware_spi drives cs-gpios by level, low while selected, so
++	 * the flag that is right for Linux (active low) inverts it here.
++	 */
++	cs-gpios = <&gpio1 27 GPIO_ACTIVE_HIGH>;
++	/* The SSI divider is even: 208 MHz / 4, as Linux runs the panel. */
++	spi-max-frequency = <52000000>;
++};
++
++&go_panel {
++	/* Linux drives this pad as PWM06; U-Boot switches it on as GPIO0_A30. */
++	backlight-gpios = <&gpio0 30 GPIO_ACTIVE_HIGH>;
++};
+diff --git a/arch/arm/dts/ax620q-nanokvm-go.dts b/arch/arm/dts/ax620q-nanokvm-go.dts
+new file mode 100644
+index 00000000000..b2972519354
+--- /dev/null
++++ b/arch/arm/dts/ax620q-nanokvm-go.dts
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Sipeed NanoKVM Go (AX620Q), the subset U-Boot drives.
++ *
++ * Node names, addresses and properties follow the Linux DT
++ * (arch/arm64/boot/dts/axera/ax620q-nanokvm-go.dts in linux-6.18-ax620e).
++ * The SPL leaves clocks, resets and DRAM running, so clocks are fixed here
++ * and reset controllers are left out.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	model = "Sipeed NanoKVM Go (AX620Q)";
++	compatible = "sipeed,nanokvm-go", "axera,ax620q", "axera,ax620e";
++	#address-cells = <2>;
++	#size-cells = <2>;
++
++	aliases {
++		serial3 = &uart3;
++		mmc1 = &sd;
++		spi2 = &spi2;
++	};
++
++	chosen {
++		stdout-path = "serial3:115200n8";
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		/* Go: 256 MiB; U-Boot gives a Go+ and its Linux 512 MiB. */
++		reg = <0 0x40000000 0 0x10000000>;
++	};
++
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		ddr-retrain@40000000 {
++			reg = <0 0x40000000 0 0x1000>;
++			no-map;
++		};
++
++		/* BL31 stays resident for PSCI after U-Boot has exited. */
++		atf@40040000 {
++			reg = <0 0x40040000 0 0x40000>;
++			no-map;
++		};
++	};
++
++	sd_core_clk: sd-core-clk {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <200000000>;
++	};
++
++	/* SPI M2 SSI clock: MUX0[12:11] selects cpll_208m. */
++	ssi_clk: ssi-clk {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <208000000>;
++	};
++
++	reboot {
++		compatible = "syscon-reboot";
++		regmap = <&common_reset>;
++		offset = <0xa8>;
++		mask = <1>;
++		value = <1>;
++	};
++
++	soc {
++		compatible = "simple-bus";
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		common_reset: reset-controller@2340000 {
++			compatible = "axera,axera_reset_match", "syscon";
++			reg = <0 0x02340000 0 0x10000>;
++		};
++
++		gpio0: gpio@4800000 {
++			compatible = "axera,ax-apb-gpio";
++			reg = <0 0x04800000 0 0x400>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			ax,ngpios = <32>;
++		};
++
++		gpio1: gpio@4801000 {
++			compatible = "axera,ax-apb-gpio";
++			reg = <0 0x04801000 0 0x400>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			ax,ngpios = <32>;
++		};
++
++		wdt0: watchdog@4840000 {
++			compatible = "axera,ax620e-wdt";
++			reg = <0 0x04840000 0 0x400>;
++		};
++
++		spi2: spi@6072000 {
++			compatible = "snps,dw-apb-ssi";
++			reg = <0 0x06072000 0 0x400>;
++			clocks = <&ssi_clk>;
++			num-cs = <2>;
++			cs-gpios = <&gpio1 27 GPIO_ACTIVE_LOW>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			go_panel: panel@0 {
++				compatible = "sitronix,st7789p3";
++				reg = <0>;
++				spi-max-frequency = <80000000>;
++				dc-gpios = <&gpio1 19 GPIO_ACTIVE_HIGH>;
++				reset-gpios = <&gpio0 31 GPIO_ACTIVE_LOW>;
++			};
++		};
++
++		uart3: serial@6080000 {
++			compatible = "snps,dw-apb-uart";
++			reg = <0 0x06080000 0 0x400>;
++			clock-frequency = <208000000>;
++			reg-shift = <2>;
++			reg-io-width = <4>;
++		};
++
++		sd: mmc@104e0000 {
++			compatible = "axera,sdhc", "cdns,sd4hc";
++			reg = <0 0x104e0000 0 0x10000>;
++			clocks = <&sd_core_clk>;
++			bus-width = <4>;
++			max-frequency = <33333333>;
++			cap-sd-highspeed;
++			no-sdio;
++			no-mmc;
++			disable-wp;
++			broken-cd;
++			sdhci-caps-mask = <0x7 0x00200000>;
++			cdns,phy-input-delay-sd-highspeed = <2>;
++			cdns,phy-input-delay-legacy = <3>;
++			cdns,phy-input-delay-sd-uhs-sdr12 = <3>;
++			cdns,phy-input-delay-sd-uhs-sdr25 = <2>;
++			cdns,phy-dll-delay-sdclk = <0>;
++		};
++	};
++};
+diff --git a/arch/arm/mach-axera/Kconfig b/arch/arm/mach-axera/Kconfig
+index 45b5077dd72..d94cfe0dbad 100644
+--- a/arch/arm/mach-axera/Kconfig
++++ b/arch/arm/mach-axera/Kconfig
+@@ -3,4 +3,17 @@ if ARCH_AXERA
+ config SYS_SOC
+ 	default "ax620e"
+
++choice
++	prompt "Axera AX620E board"
++
++config TARGET_NANOKVM_GO
++	bool "Sipeed NanoKVM Go (AX620Q)"
++	help
++	  NanoKVM Go and Go+. The OneKVM SPL loads BL31 and this U-Boot
++	  from the SD card's FAT partition; U-Boot runs at EL1 below BL31.
++
++endchoice
++
++source "board/sipeed/nanokvm-go/Kconfig"
++
+ endif
+diff --git a/board/sipeed/nanokvm-go/Kconfig b/board/sipeed/nanokvm-go/Kconfig
+new file mode 100644
+index 00000000000..44b8df79acf
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/Kconfig
+@@ -0,0 +1,20 @@
++if TARGET_NANOKVM_GO
++
++config SYS_BOARD
++	default "nanokvm-go"
++
++config SYS_VENDOR
++	default "sipeed"
++
++config SYS_CONFIG_NAME
++	default "nanokvm-go"
++
++config TEXT_BASE
++	default 0x44000400
++	help
++	  The SPL loads the signed U-Boot payload with its 1 KiB header at
++	  0x44000000 and enters it here. U-Boot runs in place
++	  (SKIP_RELOCATE): moving it by a delta that is not a multiple of
++	  4 KiB would break its ADRP-relative addressing.
++
++endif
+diff --git a/board/sipeed/nanokvm-go/MAINTAINERS b/board/sipeed/nanokvm-go/MAINTAINERS
+new file mode 100644
+index 00000000000..343d390878b
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/MAINTAINERS
+@@ -0,0 +1,12 @@
++SIPEED NANOKVM GO
++M:	OneKVM
++S:	Maintained
++F:	arch/arm/dts/ax620q-nanokvm-go*
++F:	arch/arm/include/asm/arch-ax620e/
++F:	arch/arm/mach-axera/
++F:	board/sipeed/nanokvm-go/
++F:	configs/nanokvm_go_defconfig
++F:	doc/board/sipeed/nanokvm-go.rst
++F:	drivers/gpio/axera_gpio.c
++F:	drivers/watchdog/axera_wdt.c
++F:	include/configs/nanokvm-go.h
+diff --git a/board/sipeed/nanokvm-go/Makefile b/board/sipeed/nanokvm-go/Makefile
+new file mode 100644
+index 00000000000..0eb50d49353
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0+
++
++obj-y += nanokvm-go.o
+diff --git a/board/sipeed/nanokvm-go/nanokvm-go.c b/board/sipeed/nanokvm-go/nanokvm-go.c
+new file mode 100644
+index 00000000000..85e526e15d6
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/nanokvm-go.c
+@@ -0,0 +1,134 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Sipeed NanoKVM Go and Go+ (AX620Q) with the OneKVM SD boot chain.
++ *
++ * The OneKVM SPL trains DRAM, arms the watchdog for 180 s and loads BL31
++ * and this U-Boot from the SD card. U-Boot keeps that watchdog counting:
++ * it restarts the countdown at each boot step but never services it in
++ * the background, so a stuck boot or an idle prompt still resets.
++ */
++
++#include <dm.h>
++#include <init.h>
++#include <wdt.h>
++#include <asm/io.h>
++#include <asm/arch/misc.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/sizes.h>
++#include "nanokvm-go.h"
++
++/* Board IDs the SPL reports for the two variants. */
++#define GO_PHY_BOARD_256M	1	/* AX620QF: NanoKVM Go */
++#define GO_PHY_BOARD_512M	3	/* AX620QE: NanoKVM Go+ */
++
++#define GO_WATCHDOG_MS		180000
++
++/* MIPI D-PHY TX pads need the PHY held in reset before they become GPIOs. */
++#define GO_DPHYTX_PADS		0x0230a000
++#define GO_DPHYTX_PADS_LEN	0x1000
++#define GO_DPHYTX_RESET_SET	0x046000b8
++#define GO_DPHYTX_MIPI_EN	0x023f110c
++#define GO_PAD_FUNCTION		GENMASK(18, 16)
++
++/* SD card clock: set/clear aliases of the flash clock block. */
++#define GO_FLASH_CLK_SET(reg)	(0x10034000 + (reg))
++#define GO_FLASH_CLK_CLR(reg)	(0x10038000 + (reg))
++#define GO_FLASH_CLK_MUX0	0x0
++#define GO_FLASH_CLK_EB0	0x4
++#define GO_FLASH_CLK_DIV0	0xc
++
++static const u32 go_pads[] = {
++#include "pads.h"
++};
++
++static struct udevice *go_wdt;
++
++static bool go_is_plus(void)
++{
++	return ax620e_chip_type() == AX620E_CHIP_AX620QE &&
++	       ax620e_phy_board_id() == GO_PHY_BOARD_512M;
++}
++
++/* Go and Go+ share one DT that describes the 256 MiB Go. */
++phys_size_t ax620e_dram_size(phys_size_t dt_size)
++{
++	return go_is_plus() ? SZ_512M : dt_size;
++}
++
++/* The factory U-Boot's pads: Linux describes only some of them. */
++static void go_pads_init(void)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(go_pads); i += 2) {
++		u32 reg = go_pads[i], val = go_pads[i + 1];
++
++		if (reg - GO_DPHYTX_PADS < GO_DPHYTX_PADS_LEN &&
++		    (val & GO_PAD_FUNCTION)) {
++			writel(BIT(6), GO_DPHYTX_RESET_SET);
++			writel(0, GO_DPHYTX_MIPI_EN);
++		}
++		writel(val, (uintptr_t)reg);
++	}
++}
++
++/* SD card clock from npll_400m / 2, as the factory U-Boot programs it. */
++static void go_sd_clock_init(void)
++{
++	writel(BIT(9), GO_FLASH_CLK_CLR(GO_FLASH_CLK_EB0));
++	udelay(2);
++	writel(0x3 << 16, GO_FLASH_CLK_CLR(GO_FLASH_CLK_MUX0));
++	writel(0x3 << 16, GO_FLASH_CLK_SET(GO_FLASH_CLK_MUX0));
++	writel(BIT(9), GO_FLASH_CLK_SET(GO_FLASH_CLK_EB0));
++	writel(GENMASK(25, 20), GO_FLASH_CLK_CLR(GO_FLASH_CLK_DIV0));
++	writel(0x1 << 20, GO_FLASH_CLK_SET(GO_FLASH_CLK_DIV0));
++	writel(BIT(26), GO_FLASH_CLK_SET(GO_FLASH_CLK_DIV0));
++	udelay(2);
++	writel(BIT(26), GO_FLASH_CLK_CLR(GO_FLASH_CLK_DIV0));
++}
++
++int board_init(void)
++{
++	go_pads_init();
++	go_sd_clock_init();
++
++	return 0;
++}
++
++int checkboard(void)
++{
++	if (go_is_plus())
++		puts("Board: NanoKVM Go+\n");
++	else if (ax620e_chip_type() == AX620E_CHIP_AX620QF &&
++		 ax620e_phy_board_id() == GO_PHY_BOARD_256M)
++		puts("Board: NanoKVM Go\n");
++	else
++		printf("Board: unknown (chip %u, board %u); memory as in the DT\n",
++		       ax620e_chip_type(), ax620e_phy_board_id());
++
++	return 0;
++}
++
++void nanokvm_go_watchdog_kick(void)
++{
++	if (go_wdt)
++		wdt_reset(go_wdt);
++}
++
++int board_late_init(void)
++{
++	int ret;
++
++	/* Take over the SPL's watchdog with the same timeout. */
++	ret = uclass_first_device_err(UCLASS_WDT, &go_wdt);
++	if (!ret)
++		ret = wdt_start(go_wdt, GO_WATCHDOG_MS, 0);
++	if (ret) {
++		printf("OneKVM Go: watchdog driver unavailable (%d); the SPL's keeps counting\n",
++		       ret);
++		go_wdt = NULL;
++	}
++
++	return 0;
++}
+diff --git a/board/sipeed/nanokvm-go/nanokvm-go.env b/board/sipeed/nanokvm-go/nanokvm-go.env
+new file mode 100644
+index 00000000000..a23dd025b0b
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/nanokvm-go.env
+@@ -0,0 +1,6 @@
++/* Linux takes its DT window and the kernel's 2 MiB-aligned load address. */
++fdt_high=0x43100000
++bootm_low=0x40080000
++bootm_size=0x7f80000
++kernel_addr_r=0x40200000
++fdt_addr_r=0x43000000
+diff --git a/board/sipeed/nanokvm-go/nanokvm-go.h b/board/sipeed/nanokvm-go/nanokvm-go.h
+new file mode 100644
+index 00000000000..eb15e1c333b
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/nanokvm-go.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef __NANOKVM_GO_BOARD_H
++#define __NANOKVM_GO_BOARD_H
++
++/* Restart the boot watchdog's countdown, if U-Boot drives it. */
++void nanokvm_go_watchdog_kick(void);
++
++#endif
+diff --git a/board/sipeed/nanokvm-go/pads.h b/board/sipeed/nanokvm-go/pads.h
+new file mode 100644
+index 00000000000..128557598bc
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/pads.h
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * NanoKVM Go pad table, as the factory U-Boot writes it: address, value.
++ * From the AX620E SDK project AX620Q_emmc_arm32_k419_sipeed_nanoagent
++ * (pinmux/AX620QZ_DEMO_pinmux.h), which both Go variants use.
++ */
++0x02300008, 0x0000000f,  /* SLEEP_CTRL */
++0x02300004, 0x00000201,  /* SLEEP_CTRL */
++0x0230000C, 0x00040003,  /* PadName = VI_D0                Function = I2S0_DIN0 */
++0x02300018, 0x00040003,  /* PadName = VI_D1                Function = I2S0_SCLK */
++0x02300024, 0x00060003,  /* PadName = VI_D2                Function = GPIO0_A2 */
++0x02300030, 0x00040003,  /* PadName = VI_D3                Function = I2S0_MCLK */
++0x0230003C, 0x00060003,  /* PadName = VI_D4                Function = GPIO0_A4 */
++0x02300084, 0x00040003,  /* PadName = VI_CLK0              Function = I2S0_LRCK */
++0x02304008, 0x0000000f,  /* SLEEP_CTRL */
++0x02304004, 0x00000201,  /* SLEEP_CTRL */
++0x0230400C, 0x00000083,  /* PadName = I2C0_SCL             Function = I2C0_SCL */
++0x02304018, 0x00000083,  /* PadName = I2C0_SDA             Function = I2C0_SDA */
++0x02304024, 0x00000083,  /* PadName = I2C1_SCL             Function = I2C1_SCL */
++0x02304030, 0x00000083,  /* PadName = I2C1_SDA             Function = I2C1_SDA */
++0x0230403C, 0x00000083,  /* PadName = UART0_TXD            Function = UART0_TXD */
++0x02304048, 0x00000083,  /* PadName = UART0_RXD            Function = UART0_RXD */
++0x02304054, 0x00060003,  /* PadName = UART1_TXD            Function = GPIO0_A30 */
++0x02304060, 0x00060083,  /* PadName = UART1_RXD            Function = GPIO0_A31 */
++0x0230406C, 0x00060083,  /* PadName = UART2_TXD            Function = GPIO1_A0 */
++0x02304078, 0x00060003,  /* PadName = UART2_RXD            Function = GPIO1_A1 */
++0x02304084, 0x00000083,  /* PadName = UART3_TXD            Function = UART3_TXD */
++0x02304090, 0x00000083,  /* PadName = UART3_RXD            Function = UART3_RXD */
++0x104F0008, 0x0000000f,  /* SLEEP_CTRL */
++0x104F0004, 0x00000201,  /* SLEEP_CTRL */
++0x104F0060, 0x00060083,  /* PadName = GPIO1_A27            Function = GPIO1_A27 */
++0x104F006C, 0x00060003,  /* PadName = EPHY_LED0            Function = GPIO1_A28 */
++0x104F0078, 0x00060083,  /* PadName = EPHY_LED1            Function = GPIO1_A29 */
++0x104F00CC, 0x00040003,  /* PadName = GPIO1_A18            Function = SPI_m2_MOSI_M */
++0x104F00D8, 0x00060003,  /* PadName = GPIO1_A19            Function = GPIO1_A19 */
++0x104F00E4, 0x00040003,  /* PadName = GPIO1_A20            Function = SPI_m2_SCLK_M */
++0x104F1008, 0x0000000f,  /* SLEEP_CTRL */
++0x104F1004, 0x00000201,  /* SLEEP_CTRL */
++0x104F100C, 0x00000005,  /* PadName = SD_DAT0              Function = SD_DAT0 */
++0x104F1018, 0x00000005,  /* PadName = SD_DAT1              Function = SD_DAT1 */
++0x104F1024, 0x00000005,  /* PadName = SD_CLK               Function = SD_CLK */
++0x104F1030, 0x00000005,  /* PadName = SD_CMD               Function = SD_CMD */
++0x104F103C, 0x00000005,  /* PadName = SD_DAT2              Function = SD_DAT2 */
++0x104F1048, 0x00000005,  /* PadName = SD_DAT3              Function = SD_DAT3 */
++0x02309008, 0x0000000f,  /* SLEEP_CTRL */
++0x02309004, 0x00000201,  /* SLEEP_CTRL */
++0x02309054, 0x00010087,  /* PadName = EMMC_DAT3            Function = SFC_HOLD_IO3 */
++0x02309060, 0x00010087,  /* PadName = EMMC_DAT2            Function = SFC_WP_IO2 */
++0x0230906C, 0x00010007,  /* PadName = EMMC_CLK             Function = SFC_CLK */
++0x02309078, 0x00010087,  /* PadName = EMMC_DAT0            Function = SFC_MOSI_IO0 */
++0x02309084, 0x00060083,  /* PadName = EMMC_CMD             Function = GPIO2_A29 */
++0x02309090, 0x00010087,  /* PadName = EMMC_DAT1            Function = SFC_MISO_IO1 */
++0x104F2008, 0x0000000f,  /* SLEEP_CTRL */
++0x104F2004, 0x00000201,  /* SLEEP_CTRL */
++0x104F200C, 0x00000083,  /* PadName = SDIO_DAT0            Function = SDIO_DAT0 */
++0x104F2018, 0x00000083,  /* PadName = SDIO_DAT1            Function = SDIO_DAT1 */
++0x104F2024, 0x00000003,  /* PadName = SDIO_CLK             Function = SDIO_CLK */
++0x104F2030, 0x00000083,  /* PadName = SDIO_CMD             Function = SDIO_CMD */
++0x104F203C, 0x00000083,  /* PadName = SDIO_DAT2            Function = SDIO_DAT2 */
++0x104F2048, 0x00000083,  /* PadName = SDIO_DAT3            Function = SDIO_DAT3 */
++0x0230A008, 0x0000000f,  /* SLEEP_CTRL */
++0x0230A004, 0x00000201,  /* SLEEP_CTRL */
++0x0230A00C, 0x00060083,  /* PadName = CDTX_L0N             Function = GPIO2_A10 */
++0x0230A018, 0x00060083,  /* PadName = CDTX_L0P             Function = GPIO2_A11 */
++0x0230A024, 0x00060083,  /* PadName = CDTX_L1N             Function = GPIO2_A12 */
++0x0230A030, 0x00000003,  /* PadName = CDTX_L1P             Function = CDTX_L1P */
++0x0230A03C, 0x00000003,  /* PadName = CDTX_L2N             Function = CDTX_L2N */
++0x0230A048, 0x00000003,  /* PadName = CDTX_L2P             Function = CDTX_L2P */
++0x0230A054, 0x00000003,  /* PadName = CDTX_L3N             Function = CDTX_L3N */
++0x0230A060, 0x00000003,  /* PadName = CDTX_L3P             Function = CDTX_L3P */
++0x0230A06C, 0x00000003,  /* PadName = CDTX_L4N             Function = CDTX_L4N */
++0x0230A078, 0x00000003,  /* PadName = CDTX_L4P             Function = CDTX_L4P */
++0x02301008, 0x0000000f,  /* SLEEP_CTRL */
++0x02301004, 0x00000201,  /* SLEEP_CTRL */
++0x02301024, 0x00020003,  /* PadName = THM_AIN1             Function = PWM11 */
++0x02301030, 0x00000003,  /* PadName = THM_AIN0             Function = THM_AIN0 */
++0x02302008, 0x0000000f,  /* SLEEP_CTRL */
++0x02302004, 0x00000201,  /* SLEEP_CTRL */
++0x02302018, 0x000000C3,  /* PadName = GPIO3_A1             Function = GPIO3_A1 */
++0x02302024, 0x00000013,  /* PadName = GPIO3_A2             Function = GPIO3_A2 */
++0x02302030, 0x00000013,  /* PadName = GPIO3_A3             Function = GPIO3_A3 */
++0x02302048, 0x00000013,  /* PadName = BOND0                Function = BOND0 */
++0x02302054, 0x00000013,  /* PadName = BOND1                Function = BOND1 */
++0x02302060, 0x00000003,  /* PadName = EMMC_PWR_EN          Function = EMMC_PWR_EN */
++0x0230206C, 0x00010003,  /* PadName = BOND2                Function = MCLK0 */
++0x02302078, 0x00000043,  /* PadName = SYS_RSTN_OUT         Function = SYS_RSTN_OUT */
++0x02302090, 0x00060003,  /* PadName = TMS                  Function = GPIO0_A21 */
++0x0230209C, 0x00000043,  /* PadName = TCK                  Function = TCK */
++0x023020A8, 0x00000043,  /* PadName = SD_PWR_EN            Function = SD_PWR_EN */
++0x02305008, 0x0000000f,  /* SLEEP_CTRL */
++0x02305004, 0x00000201,  /* SLEEP_CTRL */
++0x0230500C, 0x00010000,  /* PadName = MICP_L_D             Function = MICP_L_D */
++0x02305018, 0x00010000,  /* PadName = MICN_L_D             Function = MICN_L_D */
++0x02305024, 0x00060000,  /* PadName = MICN_R_D             Function = GPIO1_A6 */
++0x02305030, 0x00060000,  /* PadName = MICP_R_D             Function = GPIO1_A7 */
++0x02303008, 0x0000000f,  /* SLEEP_CTRL */
++0x02303004, 0x00000201,  /* SLEEP_CTRL */
++0x0230300C, 0x00000000,  /* PadName = CDRX_L0N             Function = CDRX_L0N */
++0x02303018, 0x00000000,  /* PadName = CDRX_L0P             Function = CDRX_L0P */
++0x02303024, 0x00000000,  /* PadName = CDRX_L1N             Function = CDRX_L1N */
++0x02303030, 0x00000000,  /* PadName = CDRX_L1P             Function = CDRX_L1P */
++0x0230303C, 0x00000000,  /* PadName = CDRX_L2N             Function = CDRX_L2N */
++0x02303048, 0x00000000,  /* PadName = CDRX_L2P             Function = CDRX_L2P */
++0x02303054, 0x00000000,  /* PadName = CDRX_L3N             Function = CDRX_L3N */
++0x02303060, 0x00000000,  /* PadName = CDRX_L3P             Function = CDRX_L3P */
++0x0230306C, 0x00000000,  /* PadName = CDRX_L4N             Function = CDRX_L4N */
++0x02303078, 0x00000000,  /* PadName = CDRX_L4P             Function = CDRX_L4P */
++0x02303084, 0x00000000,  /* PadName = CDRX_L5N             Function = CDRX_L5N */
++0x02303090, 0x00000000,  /* PadName = CDRX_L5P             Function = CDRX_L5P */
+diff --git a/configs/nanokvm_go_defconfig b/configs/nanokvm_go_defconfig
+new file mode 100644
+index 00000000000..edebf10cf35
+--- /dev/null
++++ b/configs/nanokvm_go_defconfig
+@@ -0,0 +1,49 @@
++CONFIG_ARM=y
++CONFIG_ARCH_AXERA=y
++CONFIG_SYS_MALLOC_LEN=0x1000000
++CONFIG_SYS_MALLOC_F_LEN=0x8000
++CONFIG_NR_DRAM_BANKS=1
++CONFIG_ENV_SIZE=0x2000
++CONFIG_DEFAULT_DEVICE_TREE="ax620q-nanokvm-go"
++CONFIG_INIT_SP_RELATIVE=y
++CONFIG_SYS_LOAD_ADDR=0x44400000
++CONFIG_SKIP_RELOCATE=y
++CONFIG_HAS_BOARD_SIZE_LIMIT=y
++CONFIG_BOARD_SIZE_LIMIT=2096128
++CONFIG_BOOTDELAY=2
++CONFIG_BOARD_LATE_INIT=y
++# CONFIG_DISPLAY_CPUINFO is not set
++# CONFIG_BOOTSTD is not set
++# CONFIG_EFI_LOADER is not set
++CONFIG_LOCALVERSION="-onekvm"
++CONFIG_SYS_PROMPT="=> "
++CONFIG_CMD_GPIO=y
++CONFIG_CMD_MMC=y
++CONFIG_CMD_PART=y
++CONFIG_CMD_SPI=y
++CONFIG_CMD_WDT=y
++CONFIG_CMD_EXT4=y
++CONFIG_CMD_FAT=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_ENV_IS_NOWHERE=y
++CONFIG_NO_NET=y
++CONFIG_CLK=y
++CONFIG_DM_GPIO=y
++CONFIG_AXERA_GPIO=y
++CONFIG_MMC=y
++CONFIG_DM_MMC=y
++CONFIG_MMC_SDHCI=y
++CONFIG_MMC_SDHCI_CADENCE=y
++CONFIG_REGMAP=y
++CONFIG_SYSCON=y
++CONFIG_DM_SERIAL=y
++CONFIG_SYS_NS16550=y
++CONFIG_SPI=y
++CONFIG_DM_SPI=y
++CONFIG_DESIGNWARE_SPI=y
++CONFIG_SYSRESET=y
++CONFIG_SYSRESET_SYSCON=y
++# CONFIG_WATCHDOG is not set
++# CONFIG_WATCHDOG_AUTOSTART is not set
++CONFIG_WDT=y
++CONFIG_WDT_AXERA=y
+diff --git a/doc/board/sipeed/index.rst b/doc/board/sipeed/index.rst
+index 3518e2d8f4d..71cbce94379 100644
+--- a/doc/board/sipeed/index.rst
++++ b/doc/board/sipeed/index.rst
+@@ -7,3 +7,4 @@ Sipeed
+    :maxdepth: 2
+
+    maix
++   nanokvm-go
+diff --git a/doc/board/sipeed/nanokvm-go.rst b/doc/board/sipeed/nanokvm-go.rst
+new file mode 100644
+index 00000000000..830042ddfc8
+--- /dev/null
++++ b/doc/board/sipeed/nanokvm-go.rst
+@@ -0,0 +1,32 @@
++.. SPDX-License-Identifier: GPL-2.0+
++
++NanoKVM Go
++==========
++
++The Sipeed NanoKVM Go and Go+ are KVM-over-IP devices built on the Axera
++AX620Q (Cortex-A53, 256 MiB or 512 MiB DDR). This board runs U-Boot as BL33
++of the OneKVM SD boot chain:
++
++1. The boot ROM starts the OneKVM SPL from the SD card.
++2. The SPL trains DRAM, arms the hardware watchdog for 180 seconds and
++   loads BL31 and ``u-boot.bin`` (signed, with a 1 KiB header) from the
++   card's FAT partition.
++3. BL31 enters U-Boot at EL1 at ``0x44000400``. U-Boot runs in place
++   (``CONFIG_SKIP_RELOCATE``).
++
++U-Boot restarts the SPL's watchdog with the same timeout but does not
++service it in the background: an idle prompt resets the board after
++180 seconds unless ``wdt stop`` is run.
++
++Building
++--------
++
++.. code-block:: bash
++
++   export CROSS_COMPILE=aarch64-linux-gnu-
++   make nanokvm_go_defconfig
++   make
++
++The SPL accepts a U-Boot of at most 2 MiB including its header;
++``CONFIG_BOARD_SIZE_LIMIT`` enforces that for ``u-boot.bin``. The OneKVM
++build signs it as ``uboot.bin`` for the SD card.
+diff --git a/include/configs/nanokvm-go.h b/include/configs/nanokvm-go.h
+new file mode 100644
+index 00000000000..60ac99c86a2
+--- /dev/null
++++ b/include/configs/nanokvm-go.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * Sipeed NanoKVM Go (AX620Q). The environment lives in RAM only; its
++ * defaults are in board/sipeed/nanokvm-go/nanokvm-go.env.
++ */
++#ifndef __NANOKVM_GO_CONFIG_H
++#define __NANOKVM_GO_CONFIG_H
++
++#define CFG_SYS_SDRAM_BASE	0x40000000
++
++#endif

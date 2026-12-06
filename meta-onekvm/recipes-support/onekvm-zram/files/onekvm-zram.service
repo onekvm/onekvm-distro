@@ -1,0 +1,16 @@
+[Unit]
+Description=OneKVM compressed RAM swap
+DefaultDependencies=no
+After=systemd-modules-load.service
+# Core does not wait for swap. Machines may start it after Core is ready.
+Conflicts=umount.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/onekvm/zram
+ExecStop=/usr/libexec/onekvm/zram stop
+TimeoutSec=20
+
+[Install]
+WantedBy=onekvm.service

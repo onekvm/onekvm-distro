@@ -1,0 +1,12 @@
+[Unit]
+Description=Load NanoKVM Wi-Fi module
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/modprobe 8733bs
+ExecStop=/sbin/modprobe -r 8733bs
+ExecStop=-/sbin/modprobe -r cfg80211 rfkill
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

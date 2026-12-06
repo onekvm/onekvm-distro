@@ -1,0 +1,51 @@
+From 7a116309d86eaee0b3d66493c5fe551b1dc5a839 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 17:20:30 +0800
+Subject: board: luckfox: picokvm: return to maskrom when asked
+
+With BOOT_BROM_DOWNLOAD in the boot mode register the SPL now returns to
+the bootrom in maskrom mode, so the U-Boot prompt reaches maskrom
+without removing the card.
+
+Upstream-Status: Pending
+---
+
+diff --git a/arch/arm/mach-rockchip/rv1106/Kconfig b/arch/arm/mach-rockchip/rv1106/Kconfig
+index 99a4a996b4b..f08c48667ce 100644
+--- a/arch/arm/mach-rockchip/rv1106/Kconfig
++++ b/arch/arm/mach-rockchip/rv1106/Kconfig
+@@ -13,11 +13,14 @@ config TARGET_LUCKFOX_PICO_RV1103
+
+ config TARGET_PICOKVM_RV1106
+ 	bool "Luckfox PicoKVM"
++	select ROCKCHIP_BROM_HELPER
+ 	help
+ 	  Support the Luckfox PicoKVM, a KVM-over-IP device built on the
+ 	  RV1106G3 with 256 MiB of in-package DDR3. It boots from a microSD
+ 	  card; U-Boot can also run entirely from RAM over USB in maskrom
+-	  mode.
++	  mode. The SPL returns to the boot ROM in maskrom mode when the
++	  boot mode register holds BOOT_BROM_DOWNLOAD, so a card with a
++	  working SPL never has to be removed to reach it.
+
+ config ROCKCHIP_BOOT_MODE_REG
+ 	default 0xff020200
+diff --git a/doc/board/luckfox/picokvm.rst b/doc/board/luckfox/picokvm.rst
+index 86987085942..c41ed6c89b5 100644
+--- a/doc/board/luckfox/picokvm.rst
++++ b/doc/board/luckfox/picokvm.rst
+@@ -67,9 +67,11 @@ maskrom mode.
+ Maskrom mode
+ ------------
+
+-From the U-Boot prompt, or from a card without a valid ``idbloader.img``
+-(for example with the card removed), the boot ROM enters maskrom mode on
+-the USB port as USB ID 2207:110c:
++The boot ROM enters maskrom mode on the USB port, as USB ID 2207:110c,
++when the card has no valid ``idbloader.img`` (for example with the card
++removed). From the U-Boot prompt, set BOOT_BROM_DOWNLOAD in the boot mode
++register and reset; the SPL clears it and returns to the boot ROM in
++maskrom mode:
+
+ .. code-block:: none
+

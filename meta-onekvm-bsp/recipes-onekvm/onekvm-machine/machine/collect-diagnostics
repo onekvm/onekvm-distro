@@ -1,0 +1,504 @@
+#!/bin/sh
+# Collect a support bundle for NanoKVM / OneKVM diagnostics.
+# Progress goes to stdout. On success the last line is:
+#   ONEKVM_DIAGNOSTICS_ARCHIVE=<absolute path to zip>
+set -eu
+umask 077
+
+OUT_ROOT="${ONEKVM_DIAGNOSTICS_DIR:-/var/tmp/onekvm/diagnostics}"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+WORK="$OUT_ROOT/work-$STAMP-$$"
+ARCHIVE="$OUT_ROOT/onekvm-diagnostics-$STAMP-$$.zip"
+
+log() {
+	printf '%s\n' "$*"
+}
+
+copy_as_txt() {
+	src=$1
+	dest=$2
+	mkdir -p "$(dirname "$dest")"
+	if [ -f "$src" ] || [ -L "$src" ]; then
+		# sysfs/procfs entries are often symlinks; collect their values, not
+		# dangling links into the device's /sys in the downloaded archive.
+		cp -L "$src" "$dest" 2>/dev/null || {
+			printf 'missing or unreadable: %s\n' "$src" >"${dest%.txt}.missing.txt"
+			return 0
+		}
+		log "  + $src"
+	else
+		printf 'missing: %s\n' "$src" >"${dest%.txt}.missing.txt"
+		log "  - missing $src"
+	fi
+}
+
+run_cmd() {
+	name=$1
+	shift
+	out="$WORK/commands/$name.txt"
+	mkdir -p "$(dirname "$out")"
+	log "  > $*"
+	{
+		printf '# %s\n' "$*"
+		timeout 15 "$@" 2>&1 || printf '\n# exit %s\n' "$?"
+	} >"$out" || true
+}
+
+cleanup() {
+	rm -rf "$WORK" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+log "OneKVM diagnostics collection starting ($STAMP)"
+mkdir -p "$OUT_ROOT" "$WORK/hardware" "$WORK/commands" "$WORK/logs" "$WORK/sys"
+
+log "[1/6] System identity"
+copy_as_txt /etc/os-release "$WORK/os-release.txt"
+copy_as_txt /usr/share/onekvm/machine "$WORK/hardware/machine.txt"
+copy_as_txt /usr/share/onekvm/machine.json "$WORK/hardware/machine-json.txt"
+copy_as_txt /run/onekvm/hardware.json "$WORK/hardware/hardware-json.txt"
+copy_as_txt /proc/device-tree/model "$WORK/hardware/device-tree-model.txt"
+copy_as_txt /proc/cpuinfo "$WORK/hardware/cpuinfo.txt"
+copy_as_txt /proc/version "$WORK/hardware/version.txt"
+copy_as_txt /proc/cmdline "$WORK/hardware/cmdline.txt"
+copy_as_txt /proc/meminfo "$WORK/hardware/meminfo.txt"
+copy_as_txt /proc/self/mountinfo "$WORK/sys/mountinfo.txt"
+copy_as_txt /usr/share/onekvm/build-id "$WORK/hardware/build-id.txt"
+copy_as_txt /run/onekvm/slot "$WORK/hardware/booted-slot.txt"
+copy_as_txt /run/onekvm/persistence-status "$WORK/hardware/persistence-status.txt"
+tr '\0' '\n' </proc/device-tree/compatible >"$WORK/hardware/compatible.txt" 2>/dev/null || true
+run_cmd core-state busctl --timeout=5 --json=short call org.onekvm.Core1 /org/onekvm/Core1/Status org.onekvm.Core1.Status GetState
+run_cmd opkg-list opkg list-installed
+uname -a >"$WORK/hardware/uname.txt" 2>&1 || true
+hostname >"$WORK/hardware/hostname.txt" 2>&1 || true
+
+log "[2/6] Board / video input"
+mkdir -p "$WORK/hardware/video" "$WORK/hardware/hdmi"
+{
+	printf '### onekvm-cli show system\n'
+	timeout 15 onekvm-cli show system 2>&1 || true
+	printf '\n### onekvm-cli show video\n'
+	timeout 15 onekvm-cli show video 2>&1 || true
+} >"$WORK/hardware/video/onekvm-cli-video.txt"
+cp -a "$WORK/hardware/video/onekvm-cli-video.txt" "$WORK/hardware/hdmi/onekvm-cli-video.txt"
+log "  + onekvm-cli show system/video"
+
+driver=
+source=
+chip=
+board=
+hdmi_connected=
+input_width=
+input_height=
+if timeout 15 onekvm-cli --json show video >"$WORK/hardware/video/video-status.json.txt" 2>/dev/null; then
+	driver=$(sed -n 's/.*"driver"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK/hardware/video/video-status.json.txt" | head -n1)
+	source=$(sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK/hardware/video/video-status.json.txt" | head -n1)
+	chip=$(sed -n 's/.*"hdmi_chip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK/hardware/video/video-status.json.txt" | head -n1)
+	board=$(sed -n 's/.*"hdmi_board_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK/hardware/video/video-status.json.txt" | head -n1)
+	hdmi_connected=$(sed -n 's/.*"hdmi_connected"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' "$WORK/hardware/video/video-status.json.txt" | head -n1)
+	input_width=$(sed -n 's/.*"input_width"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$WORK/hardware/video/video-status.json.txt" | head -n1)
+	input_height=$(sed -n 's/.*"input_height"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$WORK/hardware/video/video-status.json.txt" | head -n1)
+fi
+pick_table() {
+	sed -n "s/^$1[[:space:]]\{1,\}//p" "$WORK/hardware/video/onekvm-cli-video.txt" | head -n1 | sed 's/[[:space:]]*$//'
+}
+[ -n "$driver" ] || driver=$(pick_table driver)
+[ -n "$source" ] || source=$(pick_table source)
+[ -n "$chip" ] || chip=$(pick_table hdmi_chip)
+[ -n "$board" ] || board=$(pick_table hdmi_board_id)
+[ -n "$hdmi_connected" ] || hdmi_connected=$(pick_table hdmi_connected)
+[ -n "$input_width" ] || input_width=$(pick_table input_width)
+[ -n "$input_height" ] || input_height=$(pick_table input_height)
+for identity in /run/onekvm/hardware.json /usr/share/onekvm/machine.json; do
+	[ -z "$board" ] || break
+	[ -f "$identity" ] || continue
+	board=$(sed -n 's/.*"variant"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$identity" | head -n1)
+done
+[ -n "$driver" ] || driver=unknown
+# CSI/MMF has no V4L2 capture node; profile may still pin /dev/video0 as decoration.
+case "$driver" in
+	nanokvm-mmf|soph-mmf|mmf) source= ;;
+	ax630c|ax620q) source= ;;
+esac
+# Do not invent a fake source path when unset.
+[ -n "$board" ] || board=unknown
+
+# Infer capture path from backend — never assume CSI/LT6911 or /dev/video0.
+input_path=unknown
+case "$driver" in
+	nanokvm-mmf|soph-mmf|mmf) input_path=csi_bridge ;;
+	ax630c) input_path=ax630c_csi_bridge ;;
+	ax620q) input_path=ax620q_csi_bridge ;;
+	v4l2|generic-v4l2) input_path=v4l2 ;;
+	*)
+		case "$source" in
+			/dev/video*|/dev/v4l/*) input_path=v4l2 ;;
+		esac
+		;;
+esac
+
+usb_id=
+usb_name=
+if [ -n "$source" ] && [ -e "$source" ]; then
+	sys=
+	if command -v udevadm >/dev/null 2>&1; then
+		sys=$(udevadm info -q path -n "$source" 2>/dev/null || true)
+	fi
+	if [ -z "$sys" ] && [ -e "/sys/class/video4linux/$(basename "$source")" ]; then
+		sys=$(readlink -f "/sys/class/video4linux/$(basename "$source")/device" 2>/dev/null || true)
+	fi
+	if [ -n "$sys" ]; then
+		case "$sys" in
+			*/usb*) input_path=usb_v4l2 ;;
+		esac
+		cur="/sys$sys"
+		[ -d "$cur" ] || cur="$sys"
+		while [ -n "$cur" ] && [ "$cur" != "/" ]; do
+			if [ -f "$cur/idVendor" ] && [ -f "$cur/idProduct" ]; then
+				usb_id="$(cat "$cur/idVendor" 2>/dev/null):$(cat "$cur/idProduct" 2>/dev/null)"
+				[ -f "$cur/product" ] && usb_name=$(tr -d '\0' <"$cur/product" 2>/dev/null || true)
+				input_path=usb_v4l2
+				break
+			fi
+			cur=$(dirname "$cur")
+		done
+	fi
+fi
+
+{
+	printf '# OneKVM video input identity (backend-agnostic)\n'
+	printf 'driver=%s\n' "$driver"
+	printf 'source=%s\n' "$source"
+	printf '# source is empty for CSI/MMF/AX630C/AX620Q; set only for V4L2/USB device nodes\n'
+	printf 'input_path=%s\n' "$input_path"
+	printf 'board_id=%s\n' "$board"
+	printf '# board_id is NanoKVM form factor (pcie|lite|cube|Desk|ATX|go), not HDMI silicon\n'
+	[ -n "$hdmi_connected" ] && printf 'hdmi_connected=%s\n' "$hdmi_connected"
+	[ -n "$input_width" ] && printf 'input_width=%s\n' "$input_width"
+	[ -n "$input_height" ] && printf 'input_height=%s\n' "$input_height"
+	if [ -n "$chip" ]; then
+		printf 'chip_id=%s\n' "$chip"
+		case "$chip" in
+			LT6911*|lt6911*)
+				printf 'chip_vendor=Lontium\n'
+				printf 'chip_family=LT6911\n'
+				;;
+			LT7911*|lt7911*)
+				printf 'chip_vendor=Lontium\n'
+				printf 'chip_family=LT7911\n'
+				;;
+		esac
+	else
+		printf 'chip_id=\n'
+		printf '# chip_id empty when the active backend has no EDID/chip probe (typical for USB/V4L2)\n'
+	fi
+	case "$input_path" in
+		csi_bridge)
+			printf 'bridge_i2c_device=/dev/i2c-4\n'
+			printf 'bridge_i2c_address=0x2b\n'
+			;;
+		ax630c_csi_bridge)
+			printf 'bridge_sysfs_device=/sys/bus/i2c/devices/0-002b\n'
+			[ ! -e /dev/i2c-0 ] || printf 'bridge_i2c_device=/dev/i2c-0\n'
+			printf 'bridge_i2c_address=0x2b\n'
+			;;
+		ax620q_csi_bridge)
+			printf 'bridge_sysfs_device=/sys/bus/i2c/devices/0-0041\n'
+			[ ! -e /dev/i2c-0 ] || printf 'bridge_i2c_device=/dev/i2c-0\n'
+			printf 'bridge_i2c_address=0x41\n'
+			;;
+	esac
+	if [ -n "$usb_id" ]; then
+		printf 'usb_id=%s\n' "$usb_id"
+		[ -n "$usb_name" ] && printf 'usb_product=%s\n' "$usb_name"
+	fi
+} >"$WORK/hardware/video/video-input.txt"
+cp -a "$WORK/hardware/video/video-input.txt" "$WORK/hardware/hdmi/hdmi-chip.txt"
+log "  video input: driver=$driver path=$input_path source=${source:-none} chip_id=${chip:-none}"
+[ -n "$usb_id" ] && log "  usb capture: $usb_id ${usb_name:-}"
+
+{
+	printf '### journal: video / HDMI / capture\n'
+	journalctl -u onekvm.service -b --no-pager 2>/dev/null \
+		| grep -iE 'lt6911|lt7911|hdmi|csi armed|nanokvm-mmf|v4l2|video backend|/dev/video|input resolution|usb' || true
+} >"$WORK/hardware/video/journal-video.txt"
+
+if [ -f /var/lib/onekvm/edid/active.bin ]; then
+	cp -a /var/lib/onekvm/edid/active.bin "$WORK/hardware/video/edid-active.bin" 2>/dev/null || true
+	if command -v hexdump >/dev/null 2>&1; then
+		hexdump -C /var/lib/onekvm/edid/active.bin >"$WORK/hardware/video/edid-active.hex.txt" 2>/dev/null || true
+	elif command -v xxd >/dev/null 2>&1; then
+		xxd /var/lib/onekvm/edid/active.bin >"$WORK/hardware/video/edid-active.hex.txt" 2>/dev/null || true
+	else
+		od -An -tx1 /var/lib/onekvm/edid/active.bin >"$WORK/hardware/video/edid-active.hex.txt" 2>/dev/null || true
+	fi
+	log "  + /var/lib/onekvm/edid/active.bin"
+fi
+
+{
+	printf '### dmesg: board / SoC / video\n'
+	dmesg 2>/dev/null | grep -iE 'lt6911|hdmi|sg200|cv180|sophgo|ax620|ax630|axera|vc8000|rv1106|rockchip|rkcif|rkisp|mpp|cma|mmc|sdhci|fb_jd9853|st7789|cst816|hynitron|aic8800|lt7911|onekvm-oled|variant=|csi|uvcvideo|usb.*video|v4l' || true
+} >"$WORK/hardware/dmesg-hw.txt"
+{
+	printf '### i2c devices (name / driver / compatible)\n'
+	for d in /sys/bus/i2c/devices/*; do
+		[ -e "$d" ] || continue
+		base=$(basename "$d")
+		name=$(cat "$d/name" 2>/dev/null || true)
+		drv=
+		if [ -L "$d/driver" ]; then
+			drv=$(basename "$(readlink -f "$d/driver" 2>/dev/null)" 2>/dev/null || true)
+		fi
+		compat=
+		if [ -f "$d/of_node/compatible" ]; then
+			compat=$(tr '\0' ' ' <"$d/of_node/compatible" 2>/dev/null || true)
+		fi
+		printf '%s name=%s driver=%s compatible=%s\n' "$base" "$name" "$drv" "$compat"
+	done
+	printf '\n### i2c device nodes\n'
+	ls -la /dev/i2c-* 2>/dev/null || true
+	case "$input_path" in
+		csi_bridge)
+			printf '\n### note\n'
+			printf 'Active video path looks like NanoKVM MMF CSI bridge; LT6911 is typically on /dev/i2c-4 @ 0x2b.\n'
+			;;
+	esac
+} >"$WORK/hardware/i2c.txt"
+{
+	printf '### video4linux\n'
+	ls -la /sys/class/video4linux 2>/dev/null || true
+	ls -la /dev/video* 2>/dev/null || true
+	for n in /sys/class/video4linux/video*; do
+		[ -e "$n" ] || continue
+		printf '\n## %s\n' "$(basename "$n")"
+		cat "$n/name" 2>/dev/null || true
+		cat "$n/device/of_node/compatible" 2>/dev/null || true
+		devlink=$(readlink -f "$n/device" 2>/dev/null || true)
+		if [ -n "$devlink" ]; then
+			printf 'device=%s\n' "$devlink"
+			case "$devlink" in
+				*/usb*) printf 'bus=usb\n' ;;
+			esac
+		fi
+	done
+	printf '\n### /proc/cvitek (CSI/MMF SoC path; may be absent on USB machines)\n'
+	ls -la /proc/cvitek 2>/dev/null || true
+	if [ -r /proc/cvitek/vi ]; then
+		printf '\n## vi\n'
+		head -n 80 /proc/cvitek/vi 2>/dev/null || true
+	fi
+	if command -v lsusb >/dev/null 2>&1; then
+		printf '\n### lsusb\n'
+		lsusb 2>/dev/null || true
+	fi
+} >"$WORK/hardware/v4l2.txt"
+if [ -d /run/onekvm ]; then
+	for p in /run/onekvm/*; do
+		base=$(basename "$p")
+		case "$base" in
+			*hdmi*|*edid*|*HDMI*|*EDID*)
+				if [ -f "$p" ]; then
+					cp -a "$p" "$WORK/hardware/video/${base}.txt" 2>/dev/null || true
+					log "  + $p"
+				fi
+				;;
+		esac
+	done
+fi
+run_cmd rauc-status rauc status
+
+# Board data is obtained from existing read-only kernel interfaces. Never probe
+# I2C addresses, write bridge registers, mount debugfs or capture the screen.
+collect_screen_board() {
+	{
+		for node in /sys/class/graphics/fb* /sys/class/backlight/* /sys/class/thermal/thermal_zone* /sys/devices/system/cpu/cpufreq/policy*; do
+			[ -d "$node" ] || continue
+			printf '\n## %s\n' "$node"
+			for key in name virtual_size bits_per_pixel modes rotate brightness actual_brightness max_brightness type temp scaling_driver scaling_governor scaling_cur_freq scaling_min_freq scaling_max_freq; do
+				[ -r "$node/$key" ] || continue
+				printf '%s=' "$key"
+				cat "$node/$key" 2>/dev/null || true
+			done
+		done
+	} >"$WORK/hardware/$1-display-thermal-cpufreq.txt"
+	run_cmd "$1-wireless" iw dev
+	run_cmd "$1-bluetooth" bluetoothctl list
+	run_cmd "$1-screen-service" systemctl status onekvm-device-screen-display.service --no-pager -l
+	run_cmd "$1-screen-journal" journalctl -b -u onekvm-device-screen-display.service -n 300 --no-pager
+}
+if tr '\0' '\n' </proc/device-tree/compatible 2>/dev/null | grep -qx 'sipeed,nanokvm-pro'; then
+	log "  + NanoKVM Pro AX630C / Desk diagnostics"
+	for name in chip_id power hdmi_power status width height rx_geometry fps hdcp asr hdmi_rx_status hdmi_tx_status edid_snapshot; do
+		if [ -r "/proc/lt6911_info/$name" ]; then
+			run_cmd "pro-lt6911-$name" cat "/proc/lt6911_info/$name"
+		fi
+	done
+	collect_screen_board pro
+elif tr '\0' '\n' </proc/device-tree/compatible 2>/dev/null | grep -qx 'sipeed,nanokvm-go'; then
+	log "  + NanoKVM Go AX620Q diagnostics"
+	# Cached values only: reading edid or fw_update talks to the bridge.
+	for name in chip_id version power status width height fps hdcp asr edid_snapshot; do
+		if [ -r "/proc/lt7911_info/$name" ]; then
+			run_cmd "go-lt7911-$name" cat "/proc/lt7911_info/$name"
+		fi
+	done
+	collect_screen_board go
+fi
+
+{
+	for device in /sys/class/block/mmcblk*; do
+		[ -d "$device/device" ] || continue
+		printf '\n## %s\n' "${device##*/}"
+		for key in size device/type device/name device/cid device/csd device/manfid device/oemid device/date; do
+			[ -r "$device/$key" ] || continue
+			printf '%s=' "$key"
+			cat "$device/$key" 2>/dev/null || true
+		done
+	done
+} >"$WORK/hardware/mmc.txt"
+
+# Whether the host has suspended the USB link, and what the gadget offers it.
+# Core status reports USB settings; this is the live configfs layout. The
+# state history is in logs/usb-link.txt.
+{
+	for udc in /sys/class/udc/*; do
+		[ -d "$udc" ] || continue
+		printf '## %s\n' "$udc"
+		for key in state current_speed maximum_speed function is_selfpowered; do
+			[ -r "$udc/$key" ] || continue
+			printf '%s=' "$key"
+			cat "$udc/$key" 2>/dev/null || true
+		done
+	done
+	for gadget in /sys/kernel/config/usb_gadget/*; do
+		[ -d "$gadget" ] || continue
+		printf '\n## %s\n' "$gadget"
+		for key in UDC idVendor idProduct bcdUSB bcdDevice bDeviceClass bDeviceSubClass bDeviceProtocol max_speed os_desc/use; do
+			printf '%s=' "$key"
+			cat "$gadget/$key" 2>/dev/null || printf '\n'
+		done
+		for config in "$gadget"/configs/*; do
+			[ -d "$config" ] || continue
+			printf '%s bmAttributes=%s MaxPower=%s functions=' "${config##*/}" \
+				"$(cat "$config/bmAttributes" 2>/dev/null)" "$(cat "$config/MaxPower" 2>/dev/null)"
+			for link in "$config"/*; do
+				[ -L "$link" ] && printf '%s ' "${link##*/}"
+			done
+			printf '\n'
+		done
+		# Every function, including ones not linked into a configuration.
+		for function in "$gadget"/functions/*; do
+			[ -d "$function" ] || continue
+			name=${function##*/}
+			case "$name" in
+				hid.*) keys='protocol subclass report_length no_out_endpoint interval wakeup_on_write' ;;
+				uac*) keys='c_chmask c_srate p_chmask p_srate' ;;
+				mass_storage.*) keys='lun.0/cdrom lun.0/ro lun.0/removable' ;;
+				*) keys= ;;
+			esac
+			printf '%s' "$name"
+			for key in $keys; do
+				if [ -r "$function/$key" ]; then
+					printf ' %s=%s' "${key##*/}" "$(cat "$function/$key" 2>/dev/null)"
+				fi
+			done
+			case "$name" in
+				hid.*)
+					printf ' report_desc_bytes=%s' "$(wc -c <"$function/report_desc" 2>/dev/null)"
+					;;
+				mass_storage.*)
+					# Whether media is attached, without its file name.
+					if [ -n "$(cat "$function/lun.0/file" 2>/dev/null)" ]; then
+						printf ' medium=yes'
+					else
+						printf ' medium=no'
+					fi
+					;;
+			esac
+			printf '\n'
+		done
+	done
+} >"$WORK/hardware/usb-gadget.txt"
+run_cmd usb-config onekvm-cli --json show configuration usb
+run_cmd audio-config onekvm-cli --json show configuration audio
+copy_as_txt /proc/interrupts "$WORK/sys/interrupts.txt"
+
+log "[3/6] Network and storage"
+run_cmd ip-addr ip -br a
+run_cmd ip-route ip r
+run_cmd ip-link ip -d link
+run_cmd resolvectl resolvectl status
+run_cmd df df -h
+run_cmd lsblk lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,UUID
+run_cmd lsblk-bytes lsblk -b -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,PARTUUID
+run_cmd findmnt findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS
+run_cmd mount mount
+
+log "[4/6] Services and journals"
+run_cmd systemctl-failed systemctl --failed --no-pager
+run_cmd systemctl-onekvm systemctl status onekvm.service onekvm-extension-host.service --no-pager -l
+run_cmd systemctl-startup systemctl status onekvm-persistence.service onekvm-firstboot.service systemd-tmpfiles-setup.service onekvm-device-screen-display.service --no-pager -l
+run_cmd core-exit systemctl show onekvm.service -p ActiveState -p SubState -p Result -p ExecMainCode -p ExecMainStatus -p NRestarts
+{
+	journalctl -b -n 2000 --no-pager 2>/dev/null || true
+} >"$WORK/logs/journal-boot.txt"
+# A message repeated many times a second can push everything else out of the
+# tail above and out of the journal itself. Show what dominates and how far
+# back the journal still reaches.
+run_cmd journal-boots journalctl --list-boots --no-pager
+run_cmd journal-disk-usage journalctl --disk-usage
+{
+	printf '### most frequent messages this boot (digits folded to #)\n'
+	journalctl -b -o short-iso --no-pager 2>/dev/null | cut -d' ' -f3- \
+		| sed 's/[0-9][0-9]*/#/g' | sort | uniq -c | sort -rn | head -n 40 || true
+} >"$WORK/logs/journal-boot-top.txt"
+{
+	journalctl -u onekvm.service -n 800 --no-pager 2>/dev/null || true
+} >"$WORK/logs/onekvm.service.txt"
+# USB link changes this boot; other Core messages can push them out of the tail.
+{
+	journalctl -b -u onekvm.service --no-pager 2>/dev/null \
+		| grep -iE 'usb link state|usb gadget|udc' | tail -n 2000 || true
+} >"$WORK/logs/usb-link.txt"
+{
+	journalctl -u onekvm-extension-host.service -n 400 --no-pager 2>/dev/null || true
+} >"$WORK/logs/onekvm-extension-host.service.txt"
+{
+	journalctl -b -u onekvm-persistence.service -u onekvm-firstboot.service -u systemd-tmpfiles-setup.service -u onekvm-device-screen-display.service -n 800 --no-pager 2>/dev/null || true
+} >"$WORK/logs/startup-services.txt"
+{
+	dmesg 2>/dev/null | tail -n 1500 || true
+} >"$WORK/logs/dmesg-tail.txt"
+if [ -f /var/log/onekvm/onekvm.log ]; then
+	tail -n 1000 /var/log/onekvm/onekvm.log >"$WORK/logs/onekvm.log.tail.txt" 2>/dev/null || true
+	log "  + /var/log/onekvm/onekvm.log (tail)"
+fi
+
+# Reading bridge flash needs exclusive hardware access and pauses capture.
+# A support bundle must preserve Core, video and the live HTTP progress stream.
+# Keep flash reads in the separate, explicitly invoked firmware tooling.
+log "[5/6] Bridge diagnostics"
+mkdir -p "$WORK/hardware/bridge-firmware"
+printf 'Raw bridge flash omitted to keep OneKVM and video running. Cached bridge identity and status are included in hardware/.\n' >"$WORK/hardware/bridge-firmware/skipped.txt"
+log "  - raw bridge flash omitted; OneKVM remains running"
+
+log "[6/6] Packing archive"
+cd "$OUT_ROOT"
+ARCHIVE_BASENAME=$(basename "$ARCHIVE")
+WORK_BASENAME=$(basename "$WORK")
+if command -v zip >/dev/null 2>&1; then
+	(cd "$OUT_ROOT" && zip -qr "$ARCHIVE_BASENAME" "$WORK_BASENAME")
+else
+	ARCHIVE="${ARCHIVE%.zip}.tar.gz"
+	ARCHIVE_BASENAME=$(basename "$ARCHIVE")
+	(cd "$OUT_ROOT" && tar -czf "$ARCHIVE_BASENAME" "$WORK_BASENAME")
+	log "  (zip unavailable; wrote tar.gz)"
+fi
+
+rm -rf "$WORK"
+trap - EXIT INT TERM
+
+SIZE=$(wc -c <"$ARCHIVE" 2>/dev/null || echo 0)
+log "Archive ready ($SIZE bytes)"
+log "ONEKVM_DIAGNOSTICS_ARCHIVE=$ARCHIVE"
+exit 0

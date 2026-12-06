@@ -1,0 +1,50 @@
+From 767717bdbf11e9cab3cc89bac54cf38752d1adc1 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 17:20:30 +0800
+Subject: rockchip: bootrom: stay out of maskrom when loaded over USB
+
+A stage the bootrom loaded over USB still went back to it when the boot
+mode register held BOOT_BROM_DOWNLOAD. The bootrom is in download mode
+already then, and on the RV1106 the USB device stops answering. Clear
+the flag and boot on, as the Rockchip vendor U-Boot does, so a later
+reset boots from the boot media again.
+
+Upstream-Status: Pending
+---
+
+diff --git a/arch/arm/mach-rockchip/bootrom.c b/arch/arm/mach-rockchip/bootrom.c
+index 1db38546d55..ed9d9aca892 100644
+--- a/arch/arm/mach-rockchip/bootrom.c
++++ b/arch/arm/mach-rockchip/bootrom.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2017 Google, Inc
+  */
+
++#include <config.h>
+ #include <hang.h>
+ #include <setjmp.h>
+ #include <asm/arch-rockchip/bootrom.h>
+@@ -45,13 +46,21 @@ void back_to_bootrom(enum rockchip_bootrom_cmd brom_cmd)
+  */
+ static bool check_back_to_brom_dnl_flag(void)
+ {
+-	u32 boot_mode;
++	u32 boot_mode, bootsource;
+
+ 	if (CONFIG_ROCKCHIP_BOOT_MODE_REG) {
+ 		boot_mode = readl(CONFIG_ROCKCHIP_BOOT_MODE_REG);
+ 		if (boot_mode == BOOT_BROM_DOWNLOAD) {
+ 			writel(0, CONFIG_ROCKCHIP_BOOT_MODE_REG);
+-			return true;
++			/*
++			 * Loaded over USB, the bootrom is in download mode
++			 * already: going back there leaves the USB device
++			 * unresponsive. The raw values are those
++			 * read_brom_bootsource_id() maps to USB.
++			 */
++			bootsource = readl(BROM_BOOTSOURCE_ID_ADDR);
++			return bootsource != BROM_BOOTSOURCE_USB &&
++			       bootsource != 0x81;
+ 		}
+ 	}
+

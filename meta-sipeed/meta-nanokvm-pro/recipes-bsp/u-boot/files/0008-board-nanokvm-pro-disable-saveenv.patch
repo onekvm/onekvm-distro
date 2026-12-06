@@ -1,0 +1,19 @@
+Subject: board: nanokvm-pro: disable saveenv
+
+The SD bootloader uses a RAM-only environment. Disable the saveenv
+command to preserve the existing SD firmware configuration.
+
+Upstream-Status: Pending
+---
+
+diff --git a/configs/nanokvm_pro_defconfig b/configs/nanokvm_pro_defconfig
+--- a/configs/nanokvm_pro_defconfig
++++ b/configs/nanokvm_pro_defconfig
+@@ -29,6 +29,7 @@
+ CONFIG_CMD_EXT4=y
+ CONFIG_CMD_FAT=y
+ CONFIG_CMD_FS_GENERIC=y
++# CONFIG_CMD_SAVEENV is not set
+ CONFIG_ENV_IS_NOWHERE=y
+ CONFIG_ENV_CALLBACK_LIST_STATIC="onekvm_progress:onekvm_progress,"
+ CONFIG_NO_NET=y

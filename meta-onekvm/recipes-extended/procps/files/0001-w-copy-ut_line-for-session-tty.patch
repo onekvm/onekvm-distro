@@ -1,0 +1,37 @@
+From: OneKVM <dev@onekvm.local>
+Date: Tue, 25 Aug 2026 08:30:00 +0000
+Subject: [PATCH] w: copy ut_line when resolving session TTY
+
+get_session_tty() initializes tty[] to the empty string, then copied
+ut_line with:
+
+    if (tty[i] == 0) break;
+
+That tests the destination, so the first iteration always breaks and
+the TTY/IDLE columns stay blank. Dropbear records the shell PID in
+ut_pid, so the later "children of session leader" fallback also finds
+nothing for an idle login.
+
+Check the source character, matching the systemd sd_tty path.
+
+Upstream-Status: Pending
+
+Signed-off-by: OneKVM <dev@onekvm.local>
+---
+ src/w.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/w.c b/src/w.c
+--- a/src/w.c
++++ b/src/w.c
+@@ -592,7 +592,7 @@ static void get_session_tty(
+     /* Second method - use utmp */
+     if (u) {
+         for (i = 0; i < UT_LINESIZE; i++) {
+-            if (tty[i] == 0)
++            if (u->ut_line[i] == 0)
+                 break;
+             /* clean up tty if garbled */
+             if (isalnum(u->ut_line[i]) || (u->ut_line[i] == '/'))
+-- 
+2.47.0

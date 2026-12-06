@@ -1,0 +1,16 @@
+[Unit]
+Description=Prepare OneKVM network configuration
+DefaultDependencies=no
+Wants=onekvm-persistence.service
+After=onekvm-persistence.service
+# Generate the resolved drop-in before it first reads its configuration.
+Before=systemd-networkd.service systemd-resolved.service network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/onekvm-cli request system config apply network --prepare
+RemainAfterExit=yes
+
+[Install]
+WantedBy=systemd-networkd.service

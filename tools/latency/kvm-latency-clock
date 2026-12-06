@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Millisecond wall clock on the HDMI desktop and this terminal.
+
+Run on the HDMI source host. The window goes out HDMI into the KVM;
+the terminal line is local (SSH). Compare the two to see end-to-end delay.
+When started as root, name the Plasma desktop user with --user or
+KVM_LATENCY_CLOCK_USER; otherwise the current user is used.
+
+  kvm-latency-clock --user <desktop-user>  # fullscreen on the Plasma HDMI output
+  kvm-latency-clock --windowed
+  kvm-latency-clock --no-gui  # terminal only
+  kvm-latency-clock --allow-lock  # do not inhibit idle/lock
+
+Windows HDMI source (no GTK): kvm-latency-clock.cmd / kvm-latency-clock.ps1
+
+The GUI holds Plasma ScreenSaver / PowerManagement inhibit cookies and
+pulses SimulateUserActivity so the HDMI desktop does not autolock.
+
+q / Esc / Ctrl-C quits.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pwd
+import signal
+import sys
+import time
+
+INHIBIT_APP = "kvm-latency-clock"
+INHIBIT_REASON = "KVM HDMI latency clock; keep display awake"
+# PolicyAgent: InterruptSession | ChangeScreenSettings
+KDE_INHIBIT_TYPES = 1 | 2
+
+
+def resolve_desktop_user(name: str | None) -> pwd.struct_passwd:
+    if not name:
+        if os.geteuid() == 0:
+            raise SystemExit(
+                "kvm-latency-clock: running as root; pass --user <desktop-user> "
+                "or set KVM_LATENCY_CLOCK_USER"
+            )
+        return pwd.getpwuid(os.getuid())
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        raise SystemExit(f"kvm-latency-clock: unknown desktop user: {name}") from None
+
+
+def drop_to_desktop_user(pw: pwd.struct_passwd) -> None:
+    os.environ["HOME"] = pw.pw_dir
+    os.environ["USER"] = pw.pw_name
+    os.environ["LOGNAME"] = pw.pw_name
+    os.environ["XDG_RUNTIME_DIR"] = f"/run/user/{pw.pw_uid}"
+    os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+    os.environ["DISPLAY"] = ":1"
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{pw.pw_uid}/bus"
+    os.environ["XDG_SESSION_TYPE"] = "wayland"
+    os.environ["GDK_BACKEND"] = "wayland"
+    if os.geteuid() == 0:
+        os.initgroups(pw.pw_name, pw.pw_gid)
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+    os.chdir(pw.pw_dir)
+
+
+def format_now() -> tuple[str, int]:
+    ns = time.time_ns()
+    unix_ms = ns // 1_000_000
+    sec, nsec = divmod(ns, 1_000_000_000)
+    tm = time.localtime(sec)
+    stamp = f"{tm.tm_hour:02d}:{tm.tm_min:02d}:{tm.tm_sec:02d}.{nsec // 1_000_000:03d}"
+    return stamp, unix_ms
+
+
+def write_terminal(stamp: str, unix_ms: int) -> None:
+    if not sys.stdout.isatty():
+        return
+    line = f"{stamp}  unix_ms={unix_ms}"
+    sys.stdout.write("\r" + line + "   ")
+    sys.stdout.flush()
+
+
+class ScreenWake:
+    """Keep Plasma from idle-locking the HDMI desktop while the clock is up."""
+
+    def __init__(self) -> None:
+        self._bus = None
+        self._cookies: list[tuple[str, str, str, str, int]] = []
+        self._pulse_id = 0
+        self.ok = False
+
+    def acquire(self) -> bool:
+        from gi.repository import Gio, GLib
+
+        try:
+            self._bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error as exc:
+            sys.stderr.write(f"session bus unavailable ({exc}); screen may lock\n")
+            return False
+
+        self._call_inhibit(
+            "org.freedesktop.ScreenSaver",
+            "/org/freedesktop/ScreenSaver",
+            "org.freedesktop.ScreenSaver",
+            "Inhibit",
+            "UnInhibit",
+            GLib.Variant("(ss)", (INHIBIT_APP, INHIBIT_REASON)),
+        )
+        self._call_inhibit(
+            "org.freedesktop.PowerManagement.Inhibit",
+            "/org/freedesktop/PowerManagement/Inhibit",
+            "org.freedesktop.PowerManagement.Inhibit",
+            "Inhibit",
+            "UnInhibit",
+            GLib.Variant("(ss)", (INHIBIT_APP, INHIBIT_REASON)),
+        )
+        self._call_inhibit(
+            "org.kde.Solid.PowerManagement.PolicyAgent",
+            "/org/kde/Solid/PowerManagement/PolicyAgent",
+            "org.kde.Solid.PowerManagement.PolicyAgent",
+            "AddInhibition",
+            "ReleaseInhibition",
+            GLib.Variant("(uss)", (KDE_INHIBIT_TYPES, INHIBIT_APP, INHIBIT_REASON)),
+        )
+        self._pulse()
+        self._pulse_id = GLib.timeout_add_seconds(15, self._pulse)
+        self.ok = bool(self._cookies)
+        if self.ok:
+            sys.stderr.write(
+                f"idle inhibit ok ({len(self._cookies)} cookies on {self._bus.get_unique_name()})\n"
+            )
+        else:
+            sys.stderr.write("idle inhibit failed; screen may lock\n")
+        return self.ok
+
+    def _call_inhibit(
+        self,
+        dest: str,
+        path: str,
+        iface: str,
+        method: str,
+        uninhibit: str,
+        args,
+    ) -> None:
+        from gi.repository import Gio, GLib
+
+        if self._bus is None:
+            return
+        try:
+            result = self._bus.call_sync(
+                dest,
+                path,
+                iface,
+                method,
+                args,
+                GLib.VariantType("(u)"),
+                Gio.DBusCallFlags.NONE,
+                2000,
+                None,
+            )
+        except GLib.Error as exc:
+            sys.stderr.write(f"{iface}.{method} failed: {exc}\n")
+            return
+        cookie = int(result.unpack()[0])
+        self._cookies.append((dest, path, iface, uninhibit, cookie))
+
+    def _pulse(self) -> bool:
+        from gi.repository import Gio, GLib
+
+        if self._bus is None:
+            return False
+        try:
+            self._bus.call_sync(
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+                "SimulateUserActivity",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+            )
+        except GLib.Error:
+            pass
+        return True
+
+    def release(self) -> None:
+        from gi.repository import Gio, GLib
+
+        if self._pulse_id:
+            GLib.source_remove(self._pulse_id)
+            self._pulse_id = 0
+        if self._bus is None:
+            self._cookies.clear()
+            self.ok = False
+            return
+        for dest, path, iface, method, cookie in self._cookies:
+            try:
+                self._bus.call_sync(
+                    dest,
+                    path,
+                    iface,
+                    method,
+                    GLib.Variant("(u)", (cookie,)),
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                )
+            except GLib.Error:
+                pass
+        self._cookies.clear()
+        self.ok = False
+
+
+def run_terminal_only(period_ms: int) -> None:
+    period_s = max(period_ms, 1) / 1000.0
+    try:
+        while True:
+            stamp, unix_ms = format_now()
+            write_terminal(stamp, unix_ms)
+            time.sleep(period_s)
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+
+
+def run_gui(period_ms: int, windowed: bool, allow_lock: bool) -> None:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    stamp0, unix_ms0 = format_now()
+    window = Gtk.Window(title="KVM latency clock")
+    window.set_name("kvm-latency-clock")
+    wake = ScreenWake()
+    window.connect("destroy", lambda *_: (wake.release(), Gtk.main_quit()))
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.set_halign(Gtk.Align.CENTER)
+    box.set_valign(Gtk.Align.CENTER)
+    box.set_spacing(12)
+
+    time_label = Gtk.Label(label=stamp0)
+    time_label.set_name("clock-time")
+    ms_label = Gtk.Label(label=str(unix_ms0))
+    ms_label.set_name("clock-ms")
+    hint = Gtk.Label(label="SSH 终端是本机时间 · 这个窗口走 HDMI/KVM")
+    hint.set_name("clock-hint")
+
+    box.pack_start(time_label, False, False, 0)
+    box.pack_start(ms_label, False, False, 0)
+    box.pack_start(hint, False, False, 0)
+    window.add(box)
+
+    css = Gtk.CssProvider()
+    css.load_from_data(
+        b"""
+        window#kvm-latency-clock { background-color: #000000; }
+        #clock-time {
+            color: #d7ff3c;
+            font-family: monospace;
+            font-size: 110px;
+            font-weight: bold;
+        }
+        #clock-ms {
+            color: #f4f7ea;
+            font-family: monospace;
+            font-size: 48px;
+        }
+        #clock-hint {
+            color: #7a8470;
+            font-family: sans-serif;
+            font-size: 18px;
+        }
+        """
+    )
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    def on_key(_widget, event) -> bool:
+        name = Gdk.keyval_name(event.keyval)
+        if name in ("Escape", "q", "Q"):
+            quit_gui()
+            return True
+        return False
+
+    window.add_events(Gdk.EventMask.KEY_PRESS_MASK)
+    window.connect("key-press-event", on_key)
+
+    def tick() -> bool:
+        stamp, unix_ms = format_now()
+        time_label.set_text(stamp)
+        ms_label.set_text(str(unix_ms))
+        write_terminal(stamp, unix_ms)
+        return True
+
+    GLib.timeout_add(max(period_ms, 8), tick)
+    window.set_keep_above(True)
+    if windowed:
+        window.set_default_size(1280, 720)
+    else:
+        window.fullscreen()
+    window.show_all()
+    window.present()
+    if not allow_lock:
+        if wake.acquire():
+            hint.set_text("SSH 终端是本机时间 · 这个窗口走 HDMI/KVM · 已禁止锁屏")
+        else:
+            hint.set_text("SSH 终端是本机时间 · 这个窗口走 HDMI/KVM · 未能禁止锁屏")
+
+    def quit_gui(*_args) -> None:
+        wake.release()
+        Gtk.main_quit()
+
+    signal.signal(signal.SIGINT, quit_gui)
+    Gtk.main()
+    wake.release()
+    sys.stdout.write("\n")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Millisecond clock on HDMI desktop and this terminal for KVM delay comparison."
+    )
+    parser.add_argument("--windowed", action="store_true", help="window instead of fullscreen")
+    parser.add_argument("--no-gui", action="store_true", help="terminal only")
+    parser.add_argument(
+        "--allow-lock",
+        action="store_true",
+        help="do not inhibit Plasma idle/lock (GUI still runs)",
+    )
+    parser.add_argument(
+        "--user",
+        default=os.environ.get("KVM_LATENCY_CLOCK_USER"),
+        help="Plasma desktop user that owns the HDMI session "
+        "(env KVM_LATENCY_CLOCK_USER; required as root, else the current user)",
+    )
+    parser.add_argument(
+        "--period-ms",
+        type=int,
+        default=16,
+        help="update interval in milliseconds (default 16)",
+    )
+    args = parser.parse_args()
+    drop_to_desktop_user(resolve_desktop_user(args.user))
+    if args.no_gui:
+        run_terminal_only(args.period_ms)
+        return 0
+    try:
+        run_gui(args.period_ms, args.windowed, args.allow_lock)
+    except (ImportError, ValueError, RuntimeError) as exc:
+        sys.stderr.write(f"GUI unavailable ({exc}); terminal only.\n")
+        run_terminal_only(args.period_ms)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,25 @@
+{
+  "name": "OneKVM distro",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+  },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
+  "workspaceMount": "source=${localWorkspaceFolder}/..,target=${localWorkspaceFolder}/..,type=bind",
+  "workspaceFolder": "${localWorkspaceFolder}",
+  "postCreateCommand": "make help",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.makefile-tools",
+        "redhat.vscode-yaml"
+      ],
+      "settings": {
+        "makefile.configureOnOpen": false
+      }
+    }
+  }
+}

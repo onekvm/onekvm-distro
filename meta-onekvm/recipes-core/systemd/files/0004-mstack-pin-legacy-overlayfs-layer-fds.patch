@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OneKVM Developers <dev@onekvm.local>
+Date: Sun, 23 Aug 2026 16:42:00 +0800
+Subject: [PATCH] mstack: pin legacy overlayfs layer fds until create
+
+The overlayfs FSCONFIG_SET_FD fallback passes layer paths through
+/proc/self/fd.  Kernels whose overlayfs still uses the legacy filesystem
+context defer parsing these strings until FSCONFIG_CMD_CREATE.  Keep duplicate
+descriptors alive until then, otherwise the paths have already disappeared and
+.mstack activation fails with ENOENT.
+
+Upstream-Status: Inappropriate [Linux 5.15 compatibility]
+---
+ src/shared/mstack.c | 27 ++++++++++++++++++++++-----
+ 1 file changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/src/shared/mstack.c b/src/shared/mstack.c
+index 84fa349bad..bd22f392a0 100644
+--- a/src/shared/mstack.c
++++ b/src/shared/mstack.c
+@@ -10,6 +10,7 @@
+ #include "dissect-image.h"
+ #include "errno-util.h"
+ #include "fd-util.h"
++#include "fdset.h"
+ #include "fs-util.h"
+ #include "log.h"
+ #include "loop-util.h"
+@@ -702,7 +703,7 @@ static int mstack_has_writable_layers(MStack *mstack, MStackFlags flags) {
+         return false;
+ }
+ 
+-static int fsconfig_add_layer(int sb_fd, const char *key, int layer_fd) {
++static int fsconfig_add_layer(int sb_fd, const char *key, int layer_fd, FDSet *fallback_fds) {
+         int r;
+ 
+         assert(sb_fd >= 0);
+@@ -719,14 +720,28 @@ static int fsconfig_add_layer(int sb_fd, const char *key, int layer_fd) {
+         if (r != -EBADF && !ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                 return r;
+ 
++        assert(fallback_fds);
++
+         /* overlayfs learnt support for FSCONFIG_SET_FD only with linux 6.13, hence provide a fallback here via /proc/self/fd/ */
+ 
+         // FIXME: This compatibility code path shall be removed once kernel 6.13
+         //        becomes the new minimal baseline
+ 
+-        const char *layer_path = FORMAT_PROC_FD_PATH(layer_fd);
++        /* Legacy filesystem contexts do not resolve FSCONFIG_SET_STRING paths
++         * until FSCONFIG_CMD_CREATE. Pin a duplicate so /proc/self/fd remains
++         * valid after the caller's scoped descriptor is closed. */
++        int pinned_fd = fdset_put_dup(fallback_fds, layer_fd);
++        if (pinned_fd < 0)
++                return pinned_fd;
++
++        const char *layer_path = FORMAT_PROC_FD_PATH(pinned_fd);
+         log_debug_errno(r, "FSCONFIG_SET_FD for layer '%s' failed, falling back to FSCONFIG_SET with '%s': %m", key, layer_path);
+-        return RET_NERRNO(fsconfig(sb_fd, FSCONFIG_SET_STRING, key, layer_path, /* aux= */ 0));
++        r = RET_NERRNO(fsconfig(sb_fd, FSCONFIG_SET_STRING, key, layer_path, /* aux= */ 0));
++        if (r < 0) {
++                assert_se(fdset_remove(fallback_fds, pinned_fd) == pinned_fd);
++                safe_close(pinned_fd);
++        }
++        return r;
+ }
+ 
+ static int mstack_make_overlayfs(
+@@ -771,6 +786,10 @@ static int mstack_make_overlayfs(
+         }
+         if (r == 0) {
+                 /* child */
++                _cleanup_fdset_free_ FDSet *fallback_fds = fdset_new();
++                if (!fallback_fds)
++                        report_errno_and_exit(errno_pipe_fds[1], -ENOMEM);
++
+ 
+                 /* Kernel expects the stack in reverse order, hence go from back to front */
+                 for (size_t i = mstack->n_mounts; i > 0; i--) {
+@@ -815,7 +834,7 @@ static int mstack_make_overlayfs(
+                                         }
+ 
+                                         /* Downgrade to regular lowerdir if read-only is requested */
+-                                        r = fsconfig_add_layer(sb_fd, "lowerdir+", data_fd);
++                                        r = fsconfig_add_layer(sb_fd, "lowerdir+", data_fd, fallback_fds);
+                                         if (r < 0) {
+                                                 log_debug_errno(r, "Failed to set mount layer lowerdir+=%s/data: %m", m->what);
+                                                 report_errno_and_exit(errno_pipe_fds[1], r);
+@@ -829,7 +848,7 @@ static int mstack_make_overlayfs(
+                                                 report_errno_and_exit(errno_pipe_fds[1], data_fd);
+                                         }
+ 
+-                                        r = fsconfig_add_layer(sb_fd, "upperdir", data_fd);
++                                        r = fsconfig_add_layer(sb_fd, "upperdir", data_fd, fallback_fds);
+                                         if (r < 0) {
+                                                 log_debug_errno(r, "Failed to set mount layer upperdir=%s/data: %m", m->what);
+                                                 report_errno_and_exit(errno_pipe_fds[1], r);
+@@ -854,7 +873,7 @@ static int mstack_make_overlayfs(
+                                         if (r < 0)
+                                                 log_debug_errno(r, "Failed to empty 'work' directory below 'rw' layer, ignoring: %m");
+ 
+-                                        r = fsconfig_add_layer(sb_fd, "workdir", work_fd);
++                                        r = fsconfig_add_layer(sb_fd, "workdir", work_fd, fallback_fds);
+                                         if (r < 0) {
+                                                 log_debug_errno(r, "Failed to set mount layer workdir=%s/work: %m", m->what);
+                                                 report_errno_and_exit(errno_pipe_fds[1], r);
+@@ -865,7 +884,7 @@ static int mstack_make_overlayfs(
+                         }
+ 
+                         case MSTACK_LAYER:
+-                                r = fsconfig_add_layer(sb_fd, "lowerdir+", temp_fd);
++                                r = fsconfig_add_layer(sb_fd, "lowerdir+", temp_fd, fallback_fds);
+                                 if (r < 0) {
+                                         log_debug_errno(r, "Failed to set mount layer lowerdir+=%s: %m", m->what);
+                                         report_errno_and_exit(errno_pipe_fds[1], r);
+-- 
+2.51.0

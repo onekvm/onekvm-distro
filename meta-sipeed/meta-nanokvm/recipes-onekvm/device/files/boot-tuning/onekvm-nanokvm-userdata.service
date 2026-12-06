@@ -1,0 +1,20 @@
+[Unit]
+Description=Enable on-demand NanoKVM userdata writes
+ConditionKernelCommandLine=|rauc.slot=A
+ConditionKernelCommandLine=|rauc.slot=B
+ConditionKernelCommandLine=overlayrootrwdev=/dev/mmcblk0p4
+ConditionKernelCommandLine=!onekvm.recovery
+ConditionKernelCommandLine=!onekvm.nfsroot=1
+ConditionPathExists=/usr/share/onekvm/userdata-write-protocol
+ConditionPathExists=/usr/share/onekvm/rauc-userdata-write-protocol
+ConditionPathExists=/usr/share/onekvm/opkg-userdata-write-protocol
+Wants=onekvm-userdata-write.socket
+After=onekvm-userdata-write.socket onekvm.service onekvm-extension-host.service
+After=onekvm-rauc-health.service onekvm-device-gpio-atx.service
+Before=onekvm-ready.target
+
+[Service]
+Type=exec
+ExecCondition=/bin/sh -c 'test "$$(cat /run/onekvm/userdata-config-client)" = "$$(systemctl show -p MainPID --value onekvm.service)"'
+ExecStart=/usr/bin/onekvm-extension-host storage-mode boot
+RemainAfterExit=yes

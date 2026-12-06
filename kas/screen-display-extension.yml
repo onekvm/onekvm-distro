@@ -1,0 +1,13 @@
+header:
+  version: 21
+
+repos:
+  onekvm-extension-screen-display:
+    url: https://github.com/onekvm/onekvm-extension-screen-display.git
+    commit: 30f408d2a09aae0e72ed26a4927804d982334d35
+    layers:
+      oe-recipes:
+
+local_conf_header:
+  onekvm-screen-display-extension: |
+    ONEKVM_COMPONENT_SRCREV:pn-onekvm-extension-screen-display = "30f408d2a09aae0e72ed26a4927804d982334d35"

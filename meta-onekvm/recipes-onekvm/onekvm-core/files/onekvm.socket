@@ -1,0 +1,16 @@
+[Unit]
+Description=OneKVM web listeners
+# systemd keeps the HTTP/HTTPS ports open while onekvm.service restarts, so
+# clients wait instead of being refused, and Core needs no privilege to bind
+# them. Core writes saved ports to onekvm.socket.d/zz-onekvm-port.conf and
+# restarts this unit, and with it Core, when the ports change.
+DefaultDependencies=no
+Before=onekvm.service shutdown.target
+Conflicts=shutdown.target
+
+[Socket]
+# IPv4 only, as Core listened before.
+ListenStream=0.0.0.0:80
+ListenStream=0.0.0.0:443
+FileDescriptorName=web
+Service=onekvm.service

@@ -1,0 +1,17 @@
+[38;2;244;247;251m    ####      [38;2;22;119;255m+++++[38;2;244;247;251m      One[38;2;22;119;255mKVM[0m
+[38;2;244;247;251m  ######    [38;2;22;119;255m++++++[38;2;154;166;178m       Remote [38;2;22;119;255mKVM[38;2;154;166;178m console[0m
+[38;2;244;247;251m########   [38;2;22;119;255m+++++[0m
+[38;2;244;247;251m    ####  [38;2;22;119;255m+++++[0m
+[38;2;244;247;251m    #### [38;2;22;119;255m+++++[0m
+[38;2;244;247;251m    ####  [38;2;22;119;255m+++++[0m
+[38;2;244;247;251m    ####   [38;2;22;119;255m++++++[0m
+[38;2;244;247;251m    ####    [38;2;22;119;255m++++++[0m
+[38;2;244;247;251m    ####      [38;2;22;119;255m+++++[0m
+
+
+[38;2;255;214;153mThis shell has root access.[0m
+[38;2;255;214;153mChanges to storage, firmware, boot, network, or services can erase data, damage this device, or make it unreachable.[0m
+
+[38;2;154;166;178m[4mBack up your data and verify commands before proceeding.[0m
+[38;2;154;166;178m[4mYou are responsible for actions taken in this SSH session.[0m
+[38;2;154;166;178m[4mOne[38;2;22;119;255m[4mKVM[38;2;154;166;178m[4m is not liable for resulting damage, data loss, or loss of access.[0m

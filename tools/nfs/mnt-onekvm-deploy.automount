@@ -1,0 +1,11 @@
+[Unit]
+Description=Automount the OneKVM NFS deployment channel
+After=network-online.target
+Wants=network-online.target
+
+[Automount]
+Where=/mnt/onekvm-deploy
+TimeoutIdleSec=300
+
+[Install]
+WantedBy=multi-user.target

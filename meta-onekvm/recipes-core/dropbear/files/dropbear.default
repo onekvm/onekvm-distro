@@ -1,0 +1,8 @@
+# SSH accepts public-key authentication only. OneKVM creates
+# /root/.ssh/authorized_keys when keys are added in the service settings drawer.
+DROPBEAR_EXTRA_ARGS="-s"
+
+# Dropbear copies LANG into the child after clearenv(). Socket-activated
+# instances read this file per connection, so SSH ash gets UTF-8 without
+# waiting for systemd PID1 to reread /etc/locale.conf.
+LANG=en_US.UTF-8

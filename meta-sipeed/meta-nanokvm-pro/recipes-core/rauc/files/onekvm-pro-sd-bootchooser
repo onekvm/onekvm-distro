@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+boot=${ONEKVM_BOOT_DIR:-/boot}
+layout=/usr/lib/onekvm/storage-layout.sh
+[ -r "$layout" ] || { echo 'Missing Pro storage layout library' >&2; exit 1; }
+. "$layout"
+onekvm_storage_select && onekvm_storage_validate || exit 1
+
+require_slot() {
+    case "$1" in A|B) ;; *) echo "Invalid Pro SD slot: $1" >&2; exit 1 ;; esac
+}
+state() {
+    require_slot "$1"
+    value=$(cat "$boot/state-$1")
+    case "$value" in good|bad) printf '%s\n' "$value" ;; *) exit 1 ;; esac
+}
+write_state() {
+    printf '%s\n' "$2" >"$boot/.state-$1.new"
+    sync
+    mv -f "$boot/.state-$1.new" "$boot/state-$1"
+    sync
+}
+primary() {
+    for candidate in A B; do
+        lower=$(printf '%s' "$candidate" | tr AB ab)
+        if cmp -s "$boot/boot.scr" "$boot/boot-$lower.scr"; then
+            printf '%s\n' "$candidate"
+            return
+        fi
+    done
+    echo 'Pro SD boot.scr does not match either slot' >&2
+    exit 1
+}
+select_slot() {
+    require_slot "$1"
+    [ "$(state "$1")" = good ] || { echo 'Cannot activate a bad slot' >&2; exit 1; }
+    lower=$(printf '%s' "$1" | tr AB ab)
+    # FAT rename is the final activation step on both SD and eMMC: OneKVM
+    # U-Boot reads boot.scr from the ONEKVMBOOT FAT partition (mmc 1:1 / 0:1).
+    # Neither this backend nor the boot scripts save U-Boot env.
+    cp "$boot/boot-$lower.scr" "$boot/.boot.scr.new"
+    sync
+    mv -f "$boot/.boot.scr.new" "$boot/boot.scr"
+    sync
+}
+case "${1:-}" in
+    get-current)
+        for arg in $(cat /proc/cmdline); do
+            case "$arg" in rauc.slot=A|rauc.slot=B) printf '%s\n' "${arg#rauc.slot=}"; exit 0 ;; esac
+        done
+        exit 1 ;;
+    get-primary) primary ;;
+    get-state) state "${2:-}" ;;
+    set-primary)
+        slot=${2:-}
+        require_slot "$slot"
+        state "$slot" >/dev/null
+        lower=$(printf '%s' "$slot" | tr AB ab)
+        [ -s "$boot/boot-$lower.scr" ]
+        # RAUC marks the target bad before writing it, then calls set-primary
+        # directly after all images/hooks succeed. Explicit activation must
+        # make that updated slot bootable; fallback selection still requires good.
+        write_state "$slot" good
+        select_slot "$slot" ;;
+    set-state)
+        slot=${2:-}
+        value=${3:-}
+        require_slot "$slot"
+        case "$value" in good|bad) ;; *) exit 1 ;; esac
+        if [ "$value" = bad ] && [ "$(primary)" = "$slot" ]; then
+            other=A
+            [ "$slot" = A ] && other=B
+            select_slot "$other"
+        fi
+        write_state "$slot" "$value" ;;
+    *) echo "usage: $0 {get-current|get-primary|get-state SLOT|set-primary SLOT|set-state SLOT good|bad}" >&2; exit 2 ;;
+esac

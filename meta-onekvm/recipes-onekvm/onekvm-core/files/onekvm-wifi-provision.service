@@ -1,0 +1,13 @@
+[Unit]
+Description=OneKVM Wi-Fi provisioning
+After=onekvm.service bluetooth.service
+PartOf=onekvm.service
+ConditionPathExists=/usr/share/dbus-1/system-services/org.bluez.service
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/onekvm/onekvm-wifi-provision
+Slice=system-onekvm.slice
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

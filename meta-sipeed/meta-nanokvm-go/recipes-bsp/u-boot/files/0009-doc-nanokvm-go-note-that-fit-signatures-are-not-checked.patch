@@ -1,0 +1,24 @@
+From dce253e69d391349018f3e8b82c428d003e2c83c Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 03:27:48 +0800
+Subject: doc: nanokvm-go: note that FIT signatures are not checked
+
+The board assumes a Go without secure-boot fuses: the slot FIT hashes
+catch damaged images, and only the SPL checks a signature.
+
+Upstream-Status: Pending
+---
+
+diff --git a/doc/board/sipeed/nanokvm-go.rst b/doc/board/sipeed/nanokvm-go.rst
+index 9ab4b0d456e..b258b9e5e47 100644
+--- a/doc/board/sipeed/nanokvm-go.rst
++++ b/doc/board/sipeed/nanokvm-go.rst
+@@ -45,3 +45,8 @@ Boot images
+ Each FIT holds one kernel (with its initramfs, loaded at ``0x40200000``)
+ and the Go DT in its default configuration. The DT must be compatible with
+ ``sipeed,nanokvm-go``; U-Boot fixes up its memory size for the Go+.
++
++The hashes only catch damaged images: U-Boot checks no FIT signatures.
++This assumes a Go without secure-boot fuses, where the SPL's check of the
++signed ``u-boot.bin`` header is the only signature check. A fused Go would
++need signed FIT configurations and the public key in the U-Boot DT.

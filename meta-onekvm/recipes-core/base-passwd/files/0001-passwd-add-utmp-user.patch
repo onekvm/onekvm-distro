@@ -1,0 +1,24 @@
+From: OneKVM <dev@onekvm.local>
+Date: Tue, 25 Aug 2026 08:45:00 +0000
+Subject: [PATCH] passwd.master: add utmp user for utmps daemons
+
+Debian already ships group utmp (gid 43). The utmps daemons run as
+User=utmp. Putting the user in base-passwd avoids inherit useradd on
+the utmps recipe, which would cycle with shadow linking libutmps.
+
+Upstream-Status: Inappropriate [configuration]
+
+Signed-off-by: OneKVM <dev@onekvm.local>
+---
+ passwd.master | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/passwd.master b/passwd.master
+--- a/passwd.master
++++ b/passwd.master
+@@ -16,3 +16,4 @@
+ irc:*:39:39:ircd:/run/ircd:/usr/sbin/nologin
+ _apt:*:42:65534::/nonexistent:/usr/sbin/nologin
++utmp:*:43:43:utmp user:/run/utmps:/usr/sbin/nologin
+ nobody:*:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+

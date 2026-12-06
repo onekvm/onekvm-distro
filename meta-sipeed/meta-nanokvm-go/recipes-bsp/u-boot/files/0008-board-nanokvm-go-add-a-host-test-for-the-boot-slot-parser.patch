@@ -1,0 +1,44 @@
+From 6edc3ec73bd415b66a5f06b332b69b0435d53eab Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 03:20:03 +0800
+Subject: board: nanokvm-go: add a host test for the boot-slot parser
+
+The OneKVM build compiles and runs it with the build machine's compiler
+before it builds U-Boot: boot-slot accepts "A" or "B" with at most one
+newline, and the other slot is the fallback.
+
+Upstream-Status: Pending
+---
+
+diff --git a/board/sipeed/nanokvm-go/boot_slot_test.c b/board/sipeed/nanokvm-go/boot_slot_test.c
+new file mode 100644
+index 00000000000..b395c9068e8
+--- /dev/null
++++ b/board/sipeed/nanokvm-go/boot_slot_test.c
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Host test for the boot-slot parser; not part of U-Boot. The OneKVM build
++ * compiles and runs it with the build machine's compiler.
++ */
++
++#include <assert.h>
++#include "boot_slot.h"
++
++int main(void)
++{
++	char slot = 0;
++
++	assert(!go_parse_boot_slot("A", 1, &slot) && slot == 'A');
++	assert(!go_parse_boot_slot("B\n", 2, &slot) && slot == 'B');
++	slot = 0;
++	assert(go_parse_boot_slot("", 0, &slot) && !slot);
++	assert(go_parse_boot_slot("a", 1, &slot) && !slot);
++	assert(go_parse_boot_slot("C", 1, &slot) && !slot);
++	assert(go_parse_boot_slot("A ", 2, &slot) && !slot);
++	assert(go_parse_boot_slot("AB", 2, &slot) && !slot);
++	assert(go_parse_boot_slot("A\n\n", 3, &slot) && !slot);
++	assert(go_other_slot('A') == 'B' && go_other_slot('B') == 'A');
++
++	return 0;
++}

@@ -1,0 +1,28 @@
+From: OneKVM <dev@onekvm.org>
+Subject: [PATCH] overlayroot: expose the immutable root at /mnt/.rofs
+
+Upstream-Status: Inappropriate [OneKVM filesystem layout]
+
+--- a/overlayroot
++++ b/overlayroot
+@@ -12,7 +12,7 @@
+ #
+ # This script is based on the overlay-etc.bbclass, which sets up
+ # an overlay on top of the /etc directory, but in this case allows
+-# accessing the original, unmodified rootfs at /rofs after boot.
++# accessing the original, unmodified rootfs at /mnt/.rofs after boot.
+ #
+ # It relies on the initramfs-module-rootfs to mount the original
+ # root filesystem, and requires 'overlayrootrwdev=<foo>' to be passed as a
+@@ -117,9 +117,9 @@
+ mkdir -p ${NEWROOT}/proc
+ mkdir -p ${NEWROOT}/dev
+ mkdir -p ${NEWROOT}/sys
+-mkdir -p ${NEWROOT}/rofs
++mkdir -p ${NEWROOT}/mnt/.rofs
+ 
+-mount -n --move ${ROMOUNT} ${NEWROOT}/rofs
++mount -n --move ${ROMOUNT} ${NEWROOT}/mnt/.rofs
+ mount -n --move /proc ${NEWROOT}/proc
+ mount -n --move /sys ${NEWROOT}/sys
+ mount -n --move /dev ${NEWROOT}/dev

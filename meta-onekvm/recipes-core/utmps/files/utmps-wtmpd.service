@@ -1,0 +1,19 @@
+[Unit]
+Description=utmps wtmp listener
+Documentation=https://skarnet.org/software/utmps/
+DefaultDependencies=no
+After=utmps-wtmpd.socket
+Requires=utmps-wtmpd.socket
+PartOf=utmps.target
+
+[Service]
+Type=exec
+User=utmp
+Group=utmp
+Slice=system-utmps.slice
+WorkingDirectory=/var/log/wtmpd
+ExecStart=@BINDIR@/utmps-wtmpd -l
+StandardError=journal
+NoNewPrivileges=yes
+TasksMax=41
+TimeoutStopSec=5

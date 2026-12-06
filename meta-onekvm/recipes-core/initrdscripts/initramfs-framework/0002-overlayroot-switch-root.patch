@@ -1,0 +1,32 @@
+From 848c368291b59ce6e928cdc973f94b34a6cdaa12 Mon Sep 17 00:00:00 2001
+From: Marcus Flyckt <marcus.flyckt@kvaser.com>
+Date: Tue, 19 May 2026 13:19:47 +0200
+Subject: [PATCH] initramfs-framework: overlayroot: switch_root instead of chroot
+
+Use a proper switch_root instead of a plain chroot when transitioning to
+the overlay root filesystem.
+
+Some Linux features, like unshare(2), check for chrooted environments and
+may return EPERM when running inside one.
+
+Upstream-Status: Backport [848c368291b59ce6e928cdc973f94b34a6cdaa12]
+Signed-off-by: Marcus Flyckt <marcus.flyckt@kvaser.com>
+Signed-off-by: Antonin Godard <antonin.godard@bootlin.com>
+Signed-off-by: Richard Purdie <richard.purdie@linuxfoundation.org>
+Signed-off-by: OneKVM <dev@onekvm.org>
+---
+ overlayroot | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/overlayroot b/overlayroot
+index 2a5f4a2..78c80a4 100644
+--- a/overlayroot
++++ b/overlayroot
+@@ -120,4 +120,4 @@ mkdir -p ${RWMOUNT}/storage ${NEWROOT}/mnt/storage
+ mount -n --bind ${RWMOUNT}/storage ${NEWROOT}/mnt/storage || \
+     exit_gracefully "initramfs-overlayroot: Binding persistent storage failed"
+ 
+-exec chroot ${NEWROOT}/ ${bootparam_init:-/sbin/init} || exit_gracefully "Couldn't chroot into overlay"
++exec switch_root ${NEWROOT}/ ${bootparam_init:-/sbin/init} || exit_gracefully "Couldn't switch_root into overlay"
+-- 
+2.50.1

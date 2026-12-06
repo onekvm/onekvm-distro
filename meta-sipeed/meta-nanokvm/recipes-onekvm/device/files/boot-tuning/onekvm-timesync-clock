@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+runtime=/run/onekvm-timesync-clock
+persistent=/var/lib/systemd/timesync/clock
+case "$1" in
+    prepare)
+        install -d -m0755 -o systemd-timesync -g systemd-timesync "$runtime"
+        if [ -f "$persistent" ]; then
+            cp -p "$persistent" "$runtime/clock"
+            chown systemd-timesync:systemd-timesync "$runtime/clock"
+        fi
+        ;;
+    save)
+        [ -f "$runtime/clock" ] || exit 0
+        [ "$runtime/clock" -nt "$persistent" ] || exit 0
+        if [ -e /usr/share/onekvm/userdata-write-protocol ]; then
+            exec /usr/bin/onekvm-extension-host storage-with-write "$0" save-window
+        fi
+        exec "$0" save-window
+        ;;
+    save-window)
+        if [ "$runtime/clock" -nt "$persistent" ]; then
+            touch -r "$runtime/clock" "$persistent"
+            sync -f "$persistent"
+        fi
+        ;;
+    *)
+        exit 2
+        ;;
+esac

@@ -1,0 +1,12 @@
+[Unit]
+Description=Load NanoKVM audio input module
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/modprobe cv181x_cv181xadc
+ExecStart=/sbin/modprobe cv182xa_ai
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

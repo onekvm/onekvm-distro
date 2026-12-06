@@ -1,0 +1,1 @@
+/srv/nfs/onekvm/deploy @DEVICE_ADDRESS@(ro,sync,no_subtree_check,root_squash)

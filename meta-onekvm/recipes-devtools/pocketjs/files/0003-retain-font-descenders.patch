@@ -1,0 +1,83 @@
+From 6dce23c5aaaa562423b1462e778196a07f9596c8 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Wed, 21 Oct 2026 21:10:07 +0800
+Subject: [PATCH 3/5] fix(fonts): retain glyphs extending below font metrics
+
+Keep glyph outlines that extend below the nominal font descender
+when baking the screen font atlases.
+
+Origin: OneKVM PocketJS commit 6dce23c5aaaa562423b1462e778196a07f9596c8
+Upstream-Status: Pending
+
+---
+ framework/compiler/bake-font.ts | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/framework/compiler/bake-font.ts b/framework/compiler/bake-font.ts
+index 4b108ddd..99a1cfe3 100644
+--- a/framework/compiler/bake-font.ts
++++ b/framework/compiler/bake-font.ts
+@@ -298,7 +298,7 @@ export function bakeSlot(
+   const ascent = font.ascender * scale;
+   const descent = -font.descender * scale; // positive px below baseline
+   const baseline = Math.round(ascent);
+-  const cellH = Math.min(255, Math.max(1, baseline + Math.ceil(descent)));
++  const metricCellH = Math.min(255, Math.max(1, baseline + Math.ceil(descent)));
+   const hhea = (font.tables as Record<string, any>).hhea;
+   const lineGap: number = (hhea?.lineGap ?? 0) * scale;
+   const lineHeight = Math.min(255, Math.round(ascent + descent + lineGap));
+@@ -309,6 +309,7 @@ export function bakeSlot(
+     contours: Contour[];
+     advance: number;
+     maxX: number;
++    maxY: number;
+     /** Left-side-bearing shift (see spec.ts cmap byte +7): glyphs with ink
+      *  LEFT of the pen origin (negative LSB — î ï ĥ ǰ accents) are shifted
+      *  right by this many px so the cell holds all their ink; renderers place
+@@ -343,10 +344,12 @@ export function bakeSlot(
+     const metricContours = flatten(path);
+     let minX = 0;
+     let maxX = 0;
++    let maxY = 0;
+     for (const c of metricContours) {
+       for (const p of c) {
+         if (p.x > maxX) maxX = p.x;
+         if (p.x < minX) minX = p.x;
++        if (p.y > maxY) maxY = p.y;
+       }
+     }
+     const xoff = Math.min(255, Math.ceil(Math.max(0, -minX)));
+@@ -360,13 +363,19 @@ export function bakeSlot(
+         p.y *= rasterDensity;
+       }
+     }
+-    glyphs.push({ cp, contours, advance, maxX, xoff });
++    glyphs.push({ cp, contours, advance, maxX, maxY, xoff });
+   }
+ 
+   const tofuW = Math.max(4, Math.round(px * 0.55));
+   let cellW = tofuW;
+-  for (const g of glyphs) cellW = Math.max(cellW, Math.ceil(g.maxX));
++  let cellH = metricCellH;
++  for (const g of glyphs) {
++    cellW = Math.max(cellW, Math.ceil(g.maxX));
++    cellH = Math.max(cellH, Math.ceil(g.maxY) + 1);
++  }
+   cellW = Math.min(255, Math.max(1, cellW));
++  cellH = Math.min(255, Math.max(1, cellH));
++  const slotLineHeight = Math.min(255, Math.max(lineHeight, cellH));
+ 
+   // gid 0 = tofu; gid k+1 = k-th glyph (chars arrive sorted ascending)
+   const glyphCount = glyphs.length + 1;
+@@ -387,7 +396,7 @@ export function bakeSlot(
+   out[8] = cellW;
+   out[9] = cellH;
+   out[10] = baseline;
+-  out[11] = lineHeight;
++  out[11] = slotLineHeight;
+   out[12] = slot;
+   out[13] = bold ? FONT_FLAG_BOLD : 0;
+   out[14] = rasterDensity;
+-- 
+2.47.3
+

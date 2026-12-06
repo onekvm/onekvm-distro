@@ -1,0 +1,111 @@
+From ce56828709005fe34f39af3c027a6c9ebadcea9a Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 03:40:36 +0800
+Subject: board: nanokvm-go: keep U-Boot clear of the kernel's no-map regions
+
+U-Boot's page tables, heap and stack must stay outside the media
+pools reserved by the kernel device tree.
+
+Cap the usable RAM top at 0x48000000 on the Go and the Go+, and reserve
+1 MiB for the stack instead of 16 MiB, so U-Boot's region stays above the
+kernel DT's 12 KiB crash@45ffd000. The slot FIT window now ends at that
+region: a FIT read to 0x44400000 may be 29347840 bytes long.
+
+Upstream-Status: Pending
+---
+
+diff --git a/board/sipeed/nanokvm-go/boot.c b/board/sipeed/nanokvm-go/boot.c
+index 977edbaa52e..615a797d4bf 100644
+--- a/board/sipeed/nanokvm-go/boot.c
++++ b/board/sipeed/nanokvm-go/boot.c
+@@ -21,9 +21,13 @@
+ #include "boot_slot.h"
+ #include "nanokvm-go.h"
+
+-/* FIT window between U-Boot (running at 0x44000400) and the media pools. */
++/*
++ * FIT window above U-Boot (running at 0x44000400). It ends at the 12 KiB
++ * crash@45ffd000 that the kernel DT reserves; U-Boot's heap and stack sit
++ * between that region and the media pools at 0x48000000.
++ */
+ #define GO_FIT_ADDR	0x44400000UL
+-#define GO_FIT_END	0x48000000UL
++#define GO_FIT_END	0x45ffd000UL
+
+ #define GO_FAT		"1:1"
+
+diff --git a/board/sipeed/nanokvm-go/nanokvm-go.c b/board/sipeed/nanokvm-go/nanokvm-go.c
+index c349e69e674..58a24d0598c 100644
+--- a/board/sipeed/nanokvm-go/nanokvm-go.c
++++ b/board/sipeed/nanokvm-go/nanokvm-go.c
+@@ -12,6 +12,7 @@
+ #include <fdt_support.h>
+ #include <init.h>
+ #include <wdt.h>
++#include <asm/global_data.h>
+ #include <asm/io.h>
+ #include <asm/arch/misc.h>
+ #include <linux/bitops.h>
+@@ -19,12 +20,22 @@
+ #include <linux/sizes.h>
+ #include "nanokvm-go.h"
+
++DECLARE_GLOBAL_DATA_PTR;
++
+ /* Board IDs the SPL reports for the two variants. */
+ #define GO_PHY_BOARD_256M	1	/* AX620QF: NanoKVM Go */
+ #define GO_PHY_BOARD_512M	3	/* AX620QE: NanoKVM Go+ */
+
+ #define GO_WATCHDOG_MS		180000
+
++/*
++ * Linux's media pools start here on the Go and the Go+ and are no-map:
++ * U-Boot's page tables, heap, data and stack stay below them, and above
++ * the slot FIT window and crash@45ffd000 (CONFIG_STACK_SIZE keeps the
++ * stack's share small).
++ */
++#define GO_UBOOT_RAM_TOP	0x48000000
++
+ /* MIPI D-PHY TX pads need the PHY held in reset before they become GPIOs. */
+ #define GO_DPHYTX_PADS		0x0230a000
+ #define GO_DPHYTX_PADS_LEN	0x1000
+@@ -57,6 +68,11 @@ phys_size_t ax620e_dram_size(phys_size_t dt_size)
+ 	return go_is_plus() ? SZ_512M : dt_size;
+ }
+
++phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
++{
++	return min_t(phys_addr_t, gd->ram_top, GO_UBOOT_RAM_TOP);
++}
++
+ /* The factory U-Boot's pads: Linux describes only some of them. */
+ static void go_pads_init(void)
+ {
+diff --git a/configs/nanokvm_go_defconfig b/configs/nanokvm_go_defconfig
+index d25d4761d54..0df1fac8758 100644
+--- a/configs/nanokvm_go_defconfig
++++ b/configs/nanokvm_go_defconfig
+@@ -10,6 +10,7 @@ CONFIG_SYS_LOAD_ADDR=0x44400000
+ CONFIG_SKIP_RELOCATE=y
+ CONFIG_HAS_BOARD_SIZE_LIMIT=y
+ CONFIG_BOARD_SIZE_LIMIT=2096128
++CONFIG_STACK_SIZE=0x100000
+ CONFIG_FIT=y
+ CONFIG_OF_BOARD_SETUP=y
+ CONFIG_BOOTDELAY=2
+diff --git a/doc/board/sipeed/nanokvm-go.rst b/doc/board/sipeed/nanokvm-go.rst
+index b258b9e5e47..dbac39e57ba 100644
+--- a/doc/board/sipeed/nanokvm-go.rst
++++ b/doc/board/sipeed/nanokvm-go.rst
+@@ -46,6 +46,11 @@ Each FIT holds one kernel (with its initramfs, loaded at ``0x40200000``)
+ and the Go DT in its default configuration. The DT must be compatible with
+ ``sipeed,nanokvm-go``; U-Boot fixes up its memory size for the Go+.
+
++U-Boot reads a FIT to ``0x44400000``, so it must end below the 12 KiB
++``crash@45ffd000`` region of the kernel DT: at most 29347840 bytes.
++U-Boot keeps its own memory below ``0x48000000``, where the kernel DT's
++media pools start, so their no-map regions stay clear of U-Boot.
++
+ The hashes only catch damaged images: U-Boot checks no FIT signatures.
+ This assumes a Go without secure-boot fuses, where the SPL's check of the
+ signed ``u-boot.bin`` header is the only signature check. A fused Go would

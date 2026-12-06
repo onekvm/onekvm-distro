@@ -1,0 +1,60 @@
+name: Public OE package build
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-oe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nanokvm:
+    name: NanoKVM Core and UI IPKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: workspace/onekvm-distro
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      ONEKVM_DISABLE_PRIVATE_LAYER: "1"
+      ONEKVM_DISABLE_DEV_REPOS: "1"
+      ONEKVM_SEED_GIT_MIRRORS: "0"
+
+    steps:
+      - name: Check out distribution
+        uses: actions/checkout@v4
+        with:
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Free disk space for OpenEmbedded
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$PWD"
+          docker info >/dev/null
+
+      - name: Prepare public sources
+        run: make CONF= ONEKVM_MACHINE=onekvm-nanokvm workspace setup
+
+      - name: Build Core and UI packages
+        run: make CONF= ONEKVM_MACHINE=onekvm-nanokvm build package onekvm-core onekvm-ui
+
+      - name: Upload test packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nanokvm-test-ipks
+          path: |
+            workspace/onekvm-distro/.oe/build/tmp/deploy/ipk/**/onekvm-core_*.ipk
+            workspace/onekvm-distro/.oe/build/tmp/deploy/ipk/**/onekvm-cli_*.ipk
+            workspace/onekvm-distro/.oe/build/tmp/deploy/ipk/**/onekvm-ui_*.ipk
+            workspace/onekvm-distro/.oe/build/tmp/deploy/ipk/**/onekvm-l10n-*.ipk
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0

@@ -1,0 +1,446 @@
+#!/bin/sh
+# Retire image-owned upper entries before overlayfs can hide the new image.
+set -eu
+readonly_root=$1
+writable_root=$2
+upper=$3
+[ -d "$upper" ] && [ ! -L "$upper" ] || {
+    echo 'invalid image overlay upper directory' >&2; exit 1;
+}
+build=$(cat "$readonly_root/usr/share/onekvm/build-id")
+[ -n "$build" ] || exit 1
+magic=$(cat "$readonly_root/usr/share/onekvm/kernel-magic")
+marker=$upper/.onekvm-image-build-id
+pending=$writable_root/storage/onekvm/.image-refresh-pending
+previous=
+previous_magic=
+requested=
+[ ! -f "$marker" ] || previous=$(cat "$marker")
+[ ! -f "$upper/.onekvm-kernel-magic" ] || previous_magic=$(cat "$upper/.onekvm-kernel-magic")
+[ ! -f "$pending" ] || requested=$(cat "$pending")
+if [ "$previous" = "$build" ] && [ "$previous_magic" = "$magic" ] && [ "$requested" != "$build" ]; then
+    exit 0
+fi
+baseline=$readonly_root/usr/share/onekvm/opkg-baseline/info
+[ -d "$baseline" ] || { echo 'image package baseline missing' >&2; exit 1; }
+found=0
+for package_list in "$baseline"/*.list; do
+    [ -f "$package_list" ] || continue
+    found=1
+    break
+done
+[ "$found" -eq 1 ] || { echo 'image package lists missing' >&2; exit 1; }
+
+# Every slot keeps its own opkg database in this shared upper. Retiring the
+# upper copies of image-owned files returns those packages to this image, so a
+# database built on this image must name the image's versions again, or opkg
+# keeps reporting the retired versions as installed. Files that only a retired
+# version installed are removed with it. A database built on another image is
+# reset when that image boots.
+image_packages=$readonly_root/usr/share/onekvm/opkg-baseline
+slots=$upper/data/pkg-state/slots
+info_suffixes='control list conffiles preinst postinst prerm postrm md5sums'
+is_real_dir() { [ -d "$1" ] && [ ! -L "$1" ]; }
+first=
+read_first() {
+    first=
+    if [ -f "$1" ]; then IFS= read -r first <"$1" || :; fi
+}
+databases=
+if [ -f "$image_packages/status" ] && is_real_dir "$upper/data" &&
+   is_real_dir "$upper/data/pkg-state" && is_real_dir "$slots"; then
+    for database in "$slots"/*/opkg; do
+        is_real_dir "${database%/opkg}" && is_real_dir "$database" &&
+            is_real_dir "$database/info" || continue
+        [ -f "$database/status" ] && [ ! -L "$database/status" ] || continue
+        read_first "$database/.baseline-build-id"
+        [ "$first" = "$build" ] || continue
+        read_first "$database/.baseline-kernel-magic"
+        [ "$first" = "$magic" ] || continue
+        databases="$databases$database
+"
+    done
+fi
+stale_packages=
+stale_lists=
+changed_databases=
+if [ -n "$databases" ]; then
+    # Packages with at least one path the refresh below retires. Packages
+    # entirely under the excluded paths, such as kernel modules, keep theirs.
+    refreshable=$(awk '
+        FNR == 1 { name = FILENAME; sub(/^.*\//, "", name); sub(/\.list$/, "", name) }
+        !(name in seen) && $1 ~ /^\/usr\// && $1 !~ /^\/usr\/local(\/|$)/ &&
+        $1 !~ /^\/usr\/lib\/modules(\/|$)/ { seen[name] = 1; print name }
+    ' "$baseline"/*.list)
+    while IFS= read -r database; do
+        [ -n "$database" ] || continue
+        # Write the status with the image's entries for those packages and list
+        # the packages whose entries differed or were missing.
+        stale=$(REFRESHABLE=$refreshable awk -v out="$database/status.onekvm-refresh" '
+            function finish() {
+                if (entry != "") {
+                    if (part == 1) {
+                        if (package in refresh) wanted[package] = entry
+                    } else if (package in wanted) {
+                        if (entry != wanted[package]) stale[package] = 1
+                        seen[package] = 1
+                        printf "%s\n\n", wanted[package] > out
+                    } else {
+                        printf "%s\n\n", entry > out
+                    }
+                }
+                entry = ""
+                package = ""
+            }
+            BEGIN {
+                n = split(ENVIRON["REFRESHABLE"], names, "\n")
+                for (i = 1; i <= n; i++) if (names[i] != "") refresh[names[i]] = 1
+            }
+            FNR == 1 { finish(); part++ }
+            $0 == "" { finish(); next }
+            {
+                entry = (entry == "") ? $0 : (entry "\n" $0)
+                if (substr($0, 1, 9) == "Package: ") package = substr($0, 10)
+            }
+            END {
+                finish()
+                for (package in wanted) if (!(package in seen)) {
+                    stale[package] = 1
+                    printf "%s\n\n", wanted[package] > out
+                }
+                for (package in stale) print package
+            }
+        ' "$image_packages/status" "$database/status")
+        if [ -z "$stale" ]; then
+            rm -f "$database/status.onekvm-refresh"
+            continue
+        fi
+        changed_databases="$changed_databases$database
+"
+        for package in $stale; do
+            stale_packages="$stale_packages$package $database
+"
+            stale_lists="$stale_lists$database/info/$package.list
+"
+        done
+    done <<EOF
+$databases
+EOF
+fi
+# Paths only the retired versions listed: no image package and no other
+# package of any slot claims them. Most debug builds install the same paths,
+# so check the retired packages' own lists before reading every list.
+orphans=
+if [ -n "$stale_lists" ]; then
+    set --
+    while IFS=' ' read -r package database; do
+        [ -n "$package" ] || continue
+        [ ! -f "$baseline/$package.list" ] || set -- "$@" "$baseline/$package.list"
+        [ ! -f "$database/info/$package.list" ] || set -- "$@" "$database/info/$package.list"
+    done <<EOF
+$stale_packages
+EOF
+    orphan_awk='
+        BEGIN {
+            n = split(ENVIRON["STALE_LISTS"], files, "\n")
+            for (i = 1; i <= n; i++) if (files[i] != "") retired[files[i]] = 1
+        }
+        FILENAME in retired {
+            if ($1 ~ /^\/usr\// && $1 !~ /^\/usr\/local(\/|$)/ &&
+                $1 !~ /^\/usr\/lib\/modules(\/|$)/) candidate[$1] = 1
+            next
+        }
+        { claimed[$1] = 1 }
+        END { for (path in candidate) if (!(path in claimed)) print "O " path }
+    '
+    if [ "$#" -gt 0 ]; then
+        orphans=$(STALE_LISTS=$stale_lists awk "$orphan_awk" "$@")
+    fi
+    if [ -n "$orphans" ]; then
+        # Both patterns match: the retired lists are slot lists. Growing "$@"
+        # one file at a time takes seconds in busybox sh.
+        orphans=$(STALE_LISTS=$stale_lists awk "$orphan_awk" \
+            "$baseline"/*.list "$slots"/*/opkg/info/*.list)
+    fi
+fi
+# Walk only entries that exist in the upper; a fresh or lightly used upper
+# then costs almost nothing, unlike visiting every image file from the shell.
+# F marks an image-owned path, D an image directory that only needs opacity
+# cleared. find never follows an upper symlink and lists children first.
+candidates=$(
+    {
+        awk '{ print "L " $1 }' "$baseline"/*.list
+        if [ -n "$orphans" ]; then printf '%s\n' "$orphans"; fi
+        if [ -e "$upper/usr" ] || [ -L "$upper/usr" ]; then
+            find "$upper/usr" -depth | awk -v prefix="$upper" '{ print "U " substr($0, length(prefix) + 1) }'
+        fi
+    } | awk '
+        $1 == "L" {
+            path = $2
+            if (path ~ /\/\.\.\/|\/\.\.$|\/\.\/|\/\.$|\/\//) {
+                print "invalid image package path" > "/dev/stderr"
+                exit 1
+            }
+            if (path !~ /^\/usr\// || path ~ /^\/usr\/local(\/|$)/ || path ~ /^\/usr\/lib\/modules(\/|$)/)
+                next
+            owned[path] = 1
+            while (match(path, /\/[^\/]*$/) && RSTART > 1) {
+                path = substr(path, 1, RSTART - 1)
+                parents[path] = 1
+            }
+            next
+        }
+        $1 == "O" {
+            orphan[substr($0, 3)] = 1
+            next
+        }
+        $1 == "U" {
+            path = substr($0, 3)
+            if (path in owned) print "F " path
+            else if (path in parents) print "D " path
+            else if (path in orphan) print "O " path
+        }
+    '
+)
+while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    kind=${candidate%% *}
+    relative=${candidate#* }
+    immutable=$readonly_root$relative
+    target=$upper$relative
+    if [ "$kind" = O ]; then
+        if [ -d "$target" ] && [ ! -L "$target" ]; then
+            # A directory still holding other content stays.
+            rmdir "$target" 2>/dev/null || :
+        else
+            rm -f "$target"
+        fi
+    elif [ "$kind" = F ] && { [ -L "$immutable" ] || [ -f "$immutable" ]; }; then
+        if [ -d "$target" ] && [ ! -L "$target" ]; then
+            # Never recursively remove unexpected user content.
+            rmdir "$target"
+        else
+            rm -f "$target"
+        fi
+    elif [ -d "$immutable" ]; then
+        # Only directories owned by this immutable image lose overlay opacity.
+        if [ -L "$target" ] || [ ! -d "$target" ]; then
+            rm -f "$target"
+            mkdir "$target"
+        else
+            for attribute in trusted.overlay.opaque user.overlay.opaque; do
+                if getfattr -n "$attribute" "$target" >/dev/null 2>&1; then
+                    setfattr -x "$attribute" "$target"
+                fi
+            done
+        fi
+    fi
+done <<EOF
+$candidates
+EOF
+# /etc in the upper also holds this device's settings. Retire only what is
+# provably the unmodified output of an image package that a slot database
+# records, so the new image's version shows again:
+# - a regular file the package lists: for a conffile, its content still has
+#   the md5 opkg recorded; otherwise its inode has not changed since that
+#   install (opkg rewrites the file, then stamps Installed-Time);
+# - a symbolic link the package lists with the same target;
+# - a whiteout, or a link not to /dev/null whose target the script also
+#   names, at a path the package's maintainer script names as "$D/etc/...",
+#   made no later than ten minutes after that install and no later than
+#   opkg last wrote that database;
+# - a copy identical to what this image's package ships at that path.
+# Links systemctl made (enable, disable, mask), files no package lists and
+# paths a package outside this image lists stay. This runs before the
+# databases return to the image below, and a failure only keeps the copies.
+retire_etc_copies() {
+    is_real_dir "$upper/etc" || return 0
+    entries=$(find "$upper/etc" ! -type d) || return 1
+    [ -n "$entries" ] || return 0
+    records=
+    if is_real_dir "$upper/data" && is_real_dir "$upper/data/pkg-state" && is_real_dir "$slots"; then
+        for database in "$slots"/*/opkg; do
+            slot=${database%/opkg}
+            case "${slot##*/}" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+            is_real_dir "$slot" && is_real_dir "$database" && is_real_dir "$database/info" || continue
+            [ -f "$database/status" ] && [ ! -L "$database/status" ] || continue
+            records="$records $database/status"
+            # An unmatched pattern would stay literal and stop awk.
+            for suffix in list preinst postinst prerm postrm; do
+                for file in "$database"/info/*."$suffix"; do
+                    [ ! -f "$file" ] || records="$records $database/info/*.$suffix"
+                    break
+                done
+            done
+        done
+    fi
+    # The slot names are checked above, so the patterns split and expand here.
+    # shellcheck disable=SC2086
+    candidates=$(IMAGE_STATUS=$image_packages/status BASELINE=$baseline UPPER=$upper awk '
+        function kind(mode) {
+            if (substr(mode, 1, 4) == "0100") return "f"
+            if (substr(mode, 1, 4) == "0120") return "l"
+            return ""
+        }
+        BEGIN { image_status = ENVIRON["IMAGE_STATUS"]; prefix = ENVIRON["UPPER"] "/etc/" }
+        FNR == 1 {
+            source = ""; database = ""; package = ""; conffiles = 0
+            if (FILENAME == image_status) source = "image"
+            else if (FILENAME == "-") source = "upper"
+            else if (index(FILENAME, ENVIRON["BASELINE"] "/") == 1) source = "baseline"
+            else if (substr(FILENAME, length(FILENAME) - 6) == "/status") {
+                source = "status"; database = substr(FILENAME, 1, length(FILENAME) - 7)
+            } else if ((at = index(FILENAME, "/opkg/info/")) > 0) {
+                database = substr(FILENAME, 1, at + 4)
+                package = substr(FILENAME, at + 11)
+                source = (package ~ /\.list$/) ? "list" : "script"
+                sub(/\.[a-z]+$/, "", package)
+            }
+        }
+        source == "image" { if ($1 == "Package:") image[$2] = 1; next }
+        source == "baseline" {
+            if (index($1, "/etc/") != 1) next
+            type = kind($2)
+            if (type != "") shipped[$1] = type
+            if (type == "l" && $3 != "") targets[$1] = targets[$1] "\n" $3
+            next
+        }
+        source == "status" {
+            if ($0 == "") { package = ""; conffiles = 0; next }
+            if ($1 == "Package:") { package = $2; conffiles = 0; next }
+            if ($1 == "Installed-Time:") { installed[database, package] = $2 + 0; next }
+            if ($1 == "Conffiles:") { conffiles = 1; next }
+            if (conffiles && substr($0, 1, 1) == " ") {
+                if (index($1, "/etc/") != 1) next
+                if (!(package in image)) foreign[$1] = 1
+                else { conffile[$1] = 1; sums[$1] = sums[$1] "," $2 }
+                next
+            }
+            conffiles = 0
+            next
+        }
+        source == "list" {
+            if (index($1, "/etc/") != 1) next
+            if (!(package in image)) { foreign[$1] = 1; next }
+            type = kind($2)
+            time = installed[database, package] + 0
+            if (type == "f") { if (!($1 in written) || time > written[$1]) written[$1] = time }
+            else if (type == "l" && $3 != "") targets[$1] = targets[$1] "\n" $3
+            next
+        }
+        source == "script" {
+            if (!(package in image) || !((database, package) in installed)) next
+            line = $0
+            while ((at = index(line, "/etc/")) > 0) {
+                if ((at > 2 && substr(line, at - 2, 2) == "$D") ||
+                    (at > 4 && substr(line, at - 4, 4) == "${D}")) {
+                    path = substr(line, at)
+                    end = 1
+                    while (end <= length(path) && index(" \t\"\047;|&)<>`", substr(path, end, 1)) == 0) end++
+                    path = substr(path, 1, end - 1)
+                    if (index(path, "$") == 0 && index(path, "*") == 0 && index(path, "?") == 0 &&
+                        index(path, "[") == 0 && index(path, "{") == 0 && index(path, "\\") == 0)
+                        named[path] = named[path] "\n" installed[database, package] " " FILENAME
+                }
+                line = substr(line, at + 5)
+            }
+            next
+        }
+        source == "upper" {
+            if (index($0, prefix) != 1) next
+            path = substr($0, length(prefix) - 4)
+            if (path ~ /[ \t]/ || path in foreign) next
+            if (path in written || path in conffile || shipped[path] == "f")
+                printf "F %s %d %d %s %s\n", path, written[path], (path in conffile),
+                    (path in sums) ? substr(sums[path], 2) : "-", (shipped[path] == "f") ? "f" : "-"
+            n = split(targets[path], list, "\n")
+            for (i = 2; i <= n; i++) printf "L %s %s\n", path, list[i]
+            n = split(named[path], list, "\n")
+            for (i = 2; i <= n; i++) printf "S %s %s\n", path, list[i]
+        }
+    ' "$image_packages/status" "$baseline"/*.list $records - <<EOF
+$entries
+EOF
+) || return 1
+    while read -r kind relative first second third fourth; do
+        [ -n "$kind" ] || continue
+        target=$upper$relative
+        retire=
+        case "$kind" in
+            F)
+                [ -f "$target" ] && [ ! -L "$target" ] || continue
+                state=$(stat -c '%Z %a %u %g' "$target") || continue
+                if [ "$second" = 1 ]; then
+                    if [ "$third" != - ]; then
+                        sum=$(md5sum "$target") || continue
+                        case ",$third," in *",${sum%% *},"*) retire=1 ;; esac
+                    fi
+                elif [ "${state%% *}" -le "$first" ]; then
+                    retire=1
+                fi
+                immutable=$readonly_root$relative
+                if [ -z "$retire" ] && [ "$fourth" = f ] && [ -f "$immutable" ] &&
+                   [ ! -L "$immutable" ] && cmp -s "$immutable" "$target" &&
+                   [ "$(stat -c '%a %u %g' "$immutable")" = "${state#* }" ]; then
+                    retire=1
+                fi
+                ;;
+            L)
+                [ -L "$target" ] && [ "$(readlink "$target")" = "$first" ] && retire=1
+                ;;
+            S)
+                # opkg writes the database after a run's maintainer scripts,
+                # so nothing they made is newer than its status.
+                latest=$((first + 600))
+                written=$(stat -c '%Z' "${second%/info/*}/status") || continue
+                [ "$written" -ge "$latest" ] || latest=$written
+                if [ -L "$target" ]; then
+                    link=$(readlink "$target") || continue
+                    [ -n "$link" ] && [ "$link" != /dev/null ] || continue
+                    changed=$(stat -c '%Z' "$target") || continue
+                    [ "$changed" -le "$latest" ] &&
+                        grep -qF -- "$link" "$second" && retire=1
+                elif [ -c "$target" ]; then
+                    state=$(stat -c '%Z %t:%T' "$target") || continue
+                    [ "${state#* }" = 0:0 ] && [ "${state%% *}" -le "$latest" ] && retire=1
+                fi
+                ;;
+        esac
+        if [ -n "$retire" ] && rm -f "$target"; then
+            echo "OneKVM: retired package copy $relative"
+        fi
+    done <<EOF
+$candidates
+EOF
+}
+retire_etc_copies || echo 'OneKVM: kept /etc package copies; their records could not be read' >&2
+if [ -n "$changed_databases" ]; then
+    while IFS=' ' read -r package database; do
+        [ -n "$package" ] || continue
+        # One process each: every fork costs milliseconds on these cores.
+        set --
+        for suffix in $info_suffixes; do set -- "$@" "$database/info/$package.$suffix"; done
+        rm -f "$@"
+        set --
+        for suffix in $info_suffixes; do
+            [ ! -f "$baseline/$package.$suffix" ] || set -- "$@" "$baseline/$package.$suffix"
+        done
+        [ "$#" -eq 0 ] || cp -p "$@" "$database/info/"
+    done <<EOF
+$stale_packages
+EOF
+    # The rename must not reach disk before the new status data.
+    sync
+    while IFS= read -r database; do
+        [ -z "$database" ] || mv -f "$database/status.onekvm-refresh" "$database/status"
+    done <<EOF
+$changed_databases
+EOF
+    # Record the databases before the marker that ends the refresh.
+    sync
+fi
+printf '%s\n' "$build" >"$marker.tmp"
+mv -f "$marker.tmp" "$marker"
+sync
+if [ "$requested" = "$build" ]; then rm -f "$pending"; fi
+echo 'OneKVM: refreshed image-owned application overlay'

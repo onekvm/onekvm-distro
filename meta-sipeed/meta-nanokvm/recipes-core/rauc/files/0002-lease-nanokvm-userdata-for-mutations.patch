@@ -1,0 +1,212 @@
+Keep NanoKVM's RAUC history open only during the append. Use the
+system write lease for the complete install and boot mark transactions.
+
+Upstream-Status: Inappropriate [OneKVM-specific userdata write service]
+
+--- a/src/event_log.c
++++ b/src/event_log.c
+@@ -1,3 +1,4 @@
++#include "userdata_write.h"
+ #include <errno.h>
+ #include <glib.h>
+ #include <gio/gio.h>
+@@ -300,7 +301,7 @@
+ 	return TRUE;
+ }
+ 
+-static void event_log_writer_file(REventLogger* logger, const GLogField *fields, gsize n_fields)
++static void event_log_write_open_stream(REventLogger* logger, const GLogField *fields, gsize n_fields)
+ {
+ 	g_autoptr(GError) ierror = NULL;
+ 	g_autofree gchar *formatted = NULL;
+@@ -357,6 +358,37 @@
+ 	logger->filesize += written;
+ }
+ 
++/* Open the append stream only while writing the event. Idle RAUC must
++ * not pin the F2FS superblock writable. */
++static void event_log_writer_file(REventLogger *logger, const GLogField *fields, gsize n_fields)
++{
++	g_auto(RUserdataWrite) lease = NULL;
++	g_autoptr(GError) error = NULL;
++	g_autoptr(GFile) logfile = NULL;
++
++	if (logger->broken)
++		return;
++	if (!r_userdata_write_begin(&lease, &error)) {
++		g_warning("Cannot save RAUC history: %s", error->message);
++		return;
++	}
++
++	logfile = g_file_new_for_path(logger->filename);
++	logger->logstream = g_file_append_to(logfile, G_FILE_CREATE_NONE, NULL, &error);
++	if (!logger->logstream) {
++		g_warning("Cannot open RAUC history: %s", error->message);
++		return;
++	}
++	logger->filesize = g_seekable_tell(G_SEEKABLE(logger->logstream));
++	event_log_write_open_stream(logger, fields, n_fields);
++	if (logger->logstream) {
++		g_clear_error(&error);
++		if (!g_output_stream_close(G_OUTPUT_STREAM(logger->logstream), NULL, &error))
++			g_warning("Close RAUC history: %s", error->message);
++		g_clear_object(&logger->logstream);
++	}
++}
++
+ GLogWriterOutput r_event_log_writer(GLogLevelFlags log_level, const GLogField *fields, gsize n_fields, gpointer user_data)
+ {
+ 	const gchar *log_domain = NULL;
+@@ -407,9 +439,6 @@
+ 
+ void r_event_log_setup_logger(REventLogger *logger)
+ {
+-	g_autoptr(GFile) logfile = NULL;
+-	g_autoptr(GError) ierror = NULL;
+-
+ 	g_return_if_fail(logger);
+ 
+ 	if (logger->configured) {
+@@ -421,16 +450,6 @@
+ 
+ 	logger->writer = &event_log_writer_file;
+ 
+-	logfile = g_file_new_for_path(logger->filename);
+-	logger->logstream = g_file_append_to(logfile, G_FILE_CREATE_NONE, NULL, &ierror);
+-	if (!logger->logstream) {
+-		g_warning("Failed to open log file for appending: %s", ierror->message);
+-		g_warning("Deactivating broken logger '%s'", logger->name);
+-		logger->broken = TRUE;
+-		return;
+-	}
+-
+-	logger->filesize = g_seekable_tell(G_SEEKABLE(logger->logstream));
+ 
+ 	logger->configured = TRUE;
+ 
+--- a/src/install.c
++++ b/src/install.c
+@@ -1,3 +1,4 @@
++#include "userdata_write.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <gio/gfiledescriptorbased.h>
+@@ -1542,6 +1543,11 @@
+ 	g_autoptr(GHashTable) target_group = NULL;
+ 	g_auto(GStrv) handler_env = NULL;
+ 
++	g_auto(RUserdataWrite) lease = NULL;
++
++	if (!r_userdata_write_begin(&lease, error))
++		return FALSE;
++
+ 	g_assert_nonnull(bundlefile);
+ 	g_assert_null(r_context()->install_info->mounted_bundle);
+ 	g_assert_true(r_context()->config->slot_states_determined);
+@@ -1685,6 +1691,9 @@
+ out:
+ 	log_event_installation_done(args, bundle ? bundle->manifest : NULL, error ? *error : NULL);
+ 
++	if (res && !r_userdata_write_finish(&lease, error))
++		res = FALSE;
++
+ 	r_context_end_step("do_install_bundle", res);
+ 
+ 	return res;
+--- a/src/mark.c
++++ b/src/mark.c
+@@ -1,3 +1,4 @@
++#include "userdata_write.h"
+ #include "bootchooser.h"
+ #include "event_log.h"
+ #include "context.h"
+@@ -209,11 +210,18 @@
+ 	g_autoptr(GList) slots = NULL;
+ 	g_autoptr(GError) ierror = NULL;
+ 
++	g_auto(RUserdataWrite) lease = NULL;
++
+ 	g_return_val_if_fail(state != NULL, FALSE);
+ 	g_return_val_if_fail(slot_identifier != NULL, FALSE);
+ 	g_return_val_if_fail(slot_name == NULL || *slot_name == NULL, FALSE);
+ 	g_return_val_if_fail(message != NULL && *message == NULL, FALSE);
+ 
++	if (!r_userdata_write_begin(&lease, &ierror)) {
++		*message = g_strdup(ierror->message);
++		return FALSE;
++	}
++
+ 	slots = get_slots_by_identifier(slot_identifier, &ierror);
+ 	if (ierror) {
+ 		*message = g_strdup(ierror->message);
+@@ -275,6 +283,11 @@
+ 	if (slot_names->len > 1)
+ 		g_string_truncate(slot_names, slot_names->len - 1);
+ 
++	if (!r_userdata_write_finish(&lease, &ierror)) {
++		*message = g_strdup(ierror->message);
++		return FALSE;
++	}
++
+ 	*message = g_strdup_printf("marked slot(s) %s as %s", slot_names->str, state);
+ 	if (slot_name)
+ 		*slot_name = g_strdup(slot_names->str);
+--- /dev/null
++++ b/src/userdata_write.h
+@@ -0,0 +1,56 @@
++#pragma once
++
++#include <gio/gio.h>
++#include <unistd.h>
++#include <string.h>
++
++typedef GSubprocess *RUserdataWrite;
++
++static inline gboolean r_userdata_write_begin(RUserdataWrite *lease, GError **error)
++{
++	static const gchar helper[] = "/usr/bin/onekvm-extension-host";
++	gchar reply[3];
++	gsize read = 0;
++
++	if (access("/usr/share/onekvm/userdata-write-protocol", F_OK) != 0)
++		return TRUE;
++
++	*lease = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
++			error, helper, "storage-write-lease", NULL);
++	if (!*lease)
++		return FALSE;
++
++	if (!g_input_stream_read_all(g_subprocess_get_stdout_pipe(*lease),
++			reply, sizeof(reply), &read, NULL, error))
++		return FALSE;
++	if (read != sizeof(reply) || memcmp(reply, "ok\n", sizeof(reply))) {
++		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
++				"Cannot acquire the userdata write lease");
++		return FALSE;
++	}
++	return TRUE;
++}
++
++static inline gboolean r_userdata_write_finish(RUserdataWrite *lease, GError **error)
++{
++	g_autoptr(GSubprocess) child = g_steal_pointer(lease);
++	gboolean closed;
++
++	if (!child)
++		return TRUE;
++
++	closed = g_output_stream_close(g_subprocess_get_stdin_pipe(child), NULL, error);
++	if (!closed)
++		return FALSE;
++	return g_subprocess_wait_check(child, NULL, error);
++}
++
++static inline void r_userdata_write_clear(RUserdataWrite *lease)
++{
++	g_autoptr(GError) error = NULL;
++
++	if (!r_userdata_write_finish(lease, &error))
++		g_warning("Close userdata write lease: %s", error->message);
++}
++
++G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(RUserdataWrite, r_userdata_write_clear)

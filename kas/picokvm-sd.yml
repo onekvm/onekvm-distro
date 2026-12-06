@@ -1,0 +1,12 @@
+header:
+  version: 21
+  includes:
+    - kas/picokvm-system.yml
+
+target:
+  - onekvm-picokvm-sd
+  - onekvm-picokvm-bundle
+
+local_conf_header:
+  picokvm-sd: |
+    HOSTTOOLS += "unzip"

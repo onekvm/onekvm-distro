@@ -1,0 +1,49 @@
+From: OneKVM
+Subject: [PATCH] usb: dwc2: gadget: report missed isochronous IN descriptors
+
+Descriptor DMA completed flushed or failed isochronous IN descriptors with
+status 0, so function drivers could not tell the data was never sent. f_uvc
+then sent the rest of the frame, and the host received a picture with a piece
+missing. Complete them with -EXDEV, which f_uvc treats as a missed transfer
+and drops the incomplete frame.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index 7b062d9..990267f 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -2323,6 +2323,7 @@ static void dwc2_gadget_complete_isoc_request_ddma(struct dwc2_hsotg_ep *hs_ep)
+ 	struct usb_request *ureq;
+ 	u32 desc_sts;
+ 	u32 mask;
++	int status;
+ 
+ 	desc_sts = hs_ep->desc_list[hs_ep->compl_desc].status;
+ 
+@@ -2336,6 +2337,7 @@ static void dwc2_gadget_complete_isoc_request_ddma(struct dwc2_hsotg_ep *hs_ep)
+ 			return;
+ 		}
+ 		ureq = &hs_req->req;
++		status = 0;
+ 
+ 		/* Check completion status */
+ 		if ((desc_sts & DEV_DMA_STS_MASK) >> DEV_DMA_STS_SHIFT ==
+@@ -2383,9 +2385,16 @@ static void dwc2_gadget_complete_isoc_request_ddma(struct dwc2_hsotg_ep *hs_ep)
+ 						 ureq->actual);
+ 				}
+ 			}
++		} else if (hs_ep->dir_in) {
++			/*
++			 * A flushed or failed IN descriptor sent nothing. Report
++			 * a missed transfer so f_uvc drops the frame instead of
++			 * sending it without this part.
++			 */
++			status = -EXDEV;
+ 		}
+ 
+-		dwc2_hsotg_complete_request(hsotg, hs_ep, hs_req, 0);
++		dwc2_hsotg_complete_request(hsotg, hs_ep, hs_req, status);
+ 
+ 		hs_ep->compl_desc++;
+ 		if (hs_ep->compl_desc > (MAX_DMA_DESC_NUM_HS_ISOC - 1))

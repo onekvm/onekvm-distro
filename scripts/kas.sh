@@ -1,0 +1,1114 @@
+#!/bin/sh
+
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+WORKSPACE_DIR=$("$SCRIPT_DIR/build-config.sh" workspace)
+# Make resolves build.conf and exports every setting, even empty ones. A direct
+# kas.sh call fills only the settings its environment leaves unset.
+ONEKVM_BUILD_CONF=${ONEKVM_BUILD_CONF-$REPO_DIR/build.conf}
+if [ -z "${ONEKVM_MACHINE:-}" ]; then
+    ONEKVM_MACHINE=$("$SCRIPT_DIR/build-config.sh" machine "$ONEKVM_BUILD_CONF")
+fi
+ONEKVM_MACHINE=${ONEKVM_MACHINE:-onekvm-nanokvm}
+case "$ONEKVM_MACHINE" in
+    *[!A-Za-z0-9._-]*|'')
+        echo "ONEKVM_MACHINE contains invalid characters: $ONEKVM_MACHINE" >&2
+        exit 2
+        ;;
+esac
+build_conf_values=$("$SCRIPT_DIR/build-config.sh" values "$ONEKVM_BUILD_CONF" "$ONEKVM_MACHINE")
+for build_conf_value in $build_conf_values; do
+    case "$build_conf_value" in
+        edition=*) [ -n "${ONEKVM_EDITION+set}" ] || ONEKVM_EDITION=${build_conf_value#*=} ;;
+        release_channel=*) [ -n "${ONEKVM_RELEASE_CHANNEL+set}" ] || ONEKVM_RELEASE_CHANNEL=${build_conf_value#*=} ;;
+        component_local_mirror=*) [ -n "${ONEKVM_COMPONENT_LOCAL_MIRROR+set}" ] || ONEKVM_COMPONENT_LOCAL_MIRROR=${build_conf_value#*=} ;;
+    esac
+done
+
+# Each machine gets its own generated kas and signing state. The traditional
+# KAS work directory remains shared: its build subdirectories, downloads and
+# sstate are already separated or concurrency-safe.
+KAS_STATE_REL=${ONEKVM_KAS_STATE_REL:-.oe/$ONEKVM_MACHINE}
+case "$KAS_STATE_REL" in
+    .oe/*) ;;
+    *) echo "ONEKVM_KAS_STATE_REL must be inside .oe/" >&2; exit 2 ;;
+esac
+case "/$KAS_STATE_REL/" in
+    *[!A-Za-z0-9._/-]*|*/../*|*/./*)
+        echo "invalid ONEKVM_KAS_STATE_REL: $KAS_STATE_REL" >&2; exit 2 ;;
+esac
+KAS_STATE_DIR=$REPO_DIR/$KAS_STATE_REL
+# A linked worktree shares the main checkout's downloads, sstate and build
+# dirs. Its own .oe stays a real directory: kas rejects fragments whose git
+# root differs from the kas file, and a symlink into the main tree does that.
+WORKTREE_MAIN_REPO=
+if [ -f "$REPO_DIR/.git" ]; then
+    common_gitdir=$(git -C "$REPO_DIR" rev-parse --git-common-dir)
+    main_repo=$(dirname -- "$common_gitdir")
+    if [ "$main_repo" != "$REPO_DIR" ] && [ -d "$main_repo/.oe" ]; then
+        WORKTREE_MAIN_REPO=$main_repo
+        if [ -L "$REPO_DIR/.oe" ]; then
+            echo "$REPO_DIR/.oe is a symlink. Use a real directory so kas state stays in this worktree." >&2
+            exit 2
+        fi
+        KAS_WORK_DIR=${KAS_WORK_DIR:-$main_repo/.oe}
+        mkdir -p "$REPO_DIR/.oe"
+        if [ ! -e "$REPO_DIR/.oe/locks" ] && [ -d "$main_repo/.oe/locks" ]; then
+            # -n: when a concurrent start made the link first, replace it
+            # instead of following it and linking inside the main locks.
+            ln -sfn "$main_repo/.oe/locks" "$REPO_DIR/.oe/locks"
+        fi
+    fi
+fi
+KAS_WORK_DIR=${KAS_WORK_DIR:-$REPO_DIR/.oe}
+KAS_BUILD_DIR=${KAS_BUILD_DIR:-/work/build}
+KAS_IMAGE=${KAS_IMAGE:-ghcr.io/siemens/kas/kas:5.2}
+ONEKVM_EDITION=${ONEKVM_EDITION:-standard}
+ONEKVM_RELEASE_CHANNEL=${ONEKVM_RELEASE_CHANNEL:-preview}
+ONEKVM_DEBUG_WORKTREES=${ONEKVM_DEBUG_WORKTREES:-}
+ONEKVM_COMPONENT_LOCAL_MIRROR=${ONEKVM_COMPONENT_LOCAL_MIRROR:-}
+ONEKVM_DISABLE_COMPONENTS=${ONEKVM_DISABLE_COMPONENTS:-}
+ONEKVM_DISABLE_DEV_REPOS=${ONEKVM_DISABLE_DEV_REPOS:-}
+ONEKVM_DEV_REPO_HOST_PATH=${ONEKVM_DEV_REPO_HOST_PATH:-}
+ONEKVM_PARSE_CACHE_DAYS=${ONEKVM_PARSE_CACHE_DAYS:-7}
+ONEKVM_BUILDSTATS_DAYS=${ONEKVM_BUILDSTATS_DAYS:-7}
+ONEKVM_SSTATE_DAYS=${ONEKVM_SSTATE_DAYS:-30}
+for days in ONEKVM_PARSE_CACHE_DAYS ONEKVM_BUILDSTATS_DAYS ONEKVM_SSTATE_DAYS; do
+    eval "value=\$$days"
+    case "$value" in
+        ''|*[!0-9]*) echo "$days must be a number of days (0 keeps all)" >&2; exit 2 ;;
+    esac
+done
+ONEKVM_SEED_GIT_MIRRORS=${ONEKVM_SEED_GIT_MIRRORS:-1}
+case "$ONEKVM_SEED_GIT_MIRRORS" in
+	0|1) ;;
+	*) echo "ONEKVM_SEED_GIT_MIRRORS must be 0 or 1" >&2; exit 2 ;;
+esac
+# Official prebuilt Rust, Go and Node.js releases, or OE's own compiled
+# toolchains (source). The per-language variables default to ONEKVM_TOOLCHAIN.
+ONEKVM_TOOLCHAIN=${ONEKVM_TOOLCHAIN:-prebuilt}
+ONEKVM_RUST_TOOLCHAIN=${ONEKVM_RUST_TOOLCHAIN:-$ONEKVM_TOOLCHAIN}
+ONEKVM_GO_TOOLCHAIN=${ONEKVM_GO_TOOLCHAIN:-$ONEKVM_TOOLCHAIN}
+ONEKVM_NODE_TOOLCHAIN=${ONEKVM_NODE_TOOLCHAIN:-$ONEKVM_TOOLCHAIN}
+for toolchain in ONEKVM_TOOLCHAIN ONEKVM_RUST_TOOLCHAIN ONEKVM_GO_TOOLCHAIN ONEKVM_NODE_TOOLCHAIN; do
+	eval "value=\$$toolchain"
+	case "$value" in
+		prebuilt|source) ;;
+		*) echo "$toolchain must be prebuilt or source" >&2; exit 2 ;;
+	esac
+done
+case "$ONEKVM_EDITION" in
+	standard|pro) ;;
+	*) echo "ONEKVM_EDITION must be standard or pro" >&2; exit 2 ;;
+esac
+case "$ONEKVM_RELEASE_CHANNEL" in
+	preview|stable) ;;
+	*) echo "ONEKVM_RELEASE_CHANNEL must be preview or stable" >&2; exit 2 ;;
+esac
+
+# The workspace repositories this machine reads (scripts/workspace-repos).
+# Components come from GitHub at their pinned commits, unless the local
+# component mirror is selected, which reads every one from the workspace.
+workspace_repos=$("$SCRIPT_DIR/workspace-repos.sh" "$ONEKVM_MACHINE") || exit 2
+for entry in $workspace_repos; do
+    source_repo=${entry%%|*}
+    if [ ! -d "$WORKSPACE_DIR/$source_repo/.git" ]; then
+        echo "missing source repository: $WORKSPACE_DIR/$source_repo (run make workspace setup)" >&2
+        exit 1
+    fi
+    for branch in $(printf '%s' "${entry##*|}" | tr ',' ' '); do
+        if ! git -C "$WORKSPACE_DIR/$source_repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+            echo "missing branch $branch in $WORKSPACE_DIR/$source_repo (run make workspace setup)" >&2
+            exit 1
+        fi
+    done
+done
+# meta-onekvm-private builds Core from source and replaces the prebuilt Core
+# recipe of meta-onekvm. ONEKVM_DISABLE_PRIVATE_LAYER=1 builds with the
+# prebuilt Core even when the layer is present.
+ONEKVM_DISABLE_PRIVATE_LAYER=${ONEKVM_DISABLE_PRIVATE_LAYER:-}
+PRIVATE_LAYER=
+if [ -z "$ONEKVM_DISABLE_PRIVATE_LAYER" ] && [ -f "$WORKSPACE_DIR/meta-onekvm-private/conf/layer.conf" ]; then
+    PRIVATE_LAYER=/sources/meta-onekvm-private
+    if [ ! -d "$WORKSPACE_DIR/onekvm-core/.git" ]; then
+        echo "missing source repository: $WORKSPACE_DIR/onekvm-core (meta-onekvm-private builds Core from it)" >&2
+        exit 1
+    fi
+fi
+if [ "$ONEKVM_EDITION" = pro ] && [ -z "$PRIVATE_LAYER" ]; then
+    echo "the Pro edition needs meta-onekvm-private in the workspace" >&2
+    exit 1
+fi
+
+mkdir -p "$KAS_WORK_DIR" "$KAS_STATE_DIR"
+LOCK_KEY=$(printf '%s' "$KAS_BUILD_DIR" | sed 's/[^A-Za-z0-9._-]/_/g')
+STATE_LOCK_DEFAULT=$REPO_DIR/.oe/locks/onekvm-state-$ONEKVM_MACHINE.lock
+if [ "$KAS_STATE_REL" != ".oe/$ONEKVM_MACHINE" ]; then
+    STATE_LOCK_DEFAULT=$KAS_STATE_DIR/state.lock
+fi
+STATE_LOCK=${ONEKVM_STATE_LOCK:-$STATE_LOCK_DEFAULT}
+BUILD_LOCK=${ONEKVM_BUILD_LOCK:-$REPO_DIR/.oe/locks/onekvm-build-$LOCK_KEY.lock}
+mkdir -p "$(dirname -- "$STATE_LOCK")" "$(dirname -- "$BUILD_LOCK")"
+exec 8>"$STATE_LOCK"
+printf 'waiting for %s state lock: %s\n' "$ONEKVM_MACHINE" "$STATE_LOCK" >&2
+flock -x 8
+printf 'acquired %s state lock: %s\n' "$ONEKVM_MACHINE" "$STATE_LOCK" >&2
+exec 9>"$BUILD_LOCK"
+printf 'waiting for %s build lock: %s\n' "$ONEKVM_MACHINE" "$BUILD_LOCK" >&2
+flock -x 9
+printf 'acquired %s build lock: %s\n' "$ONEKVM_MACHINE" "$BUILD_LOCK" >&2
+
+if [ "${1:-}" = "--host-command" ]; then
+    shift
+    [ "$#" -gt 0 ] || {
+        echo "--host-command requires a command" >&2
+        exit 2
+    }
+    exec "$@"
+fi
+
+# Debug sources from build.conf and ONEKVM_DEBUG_WORKTREES, one
+# "repository|spec|path" line each. Resolve them under the locks: a configured
+# branch may need a new worktree.
+DEBUG_SOURCES=$("$SCRIPT_DIR/build-config.sh" debug "$ONEKVM_BUILD_CONF" "$ONEKVM_MACHINE" \
+    "$REPO_DIR/.oe/worktrees" "$ONEKVM_DEBUG_WORKTREES")
+DEBUG_SOURCES=$(printf '%s\n' "$DEBUG_SOURCES" | sed \
+    -e 's/^onekvm-firmware-lt6911uxc|/onekvm-capture-firmware|/' \
+    -e 's/^onekvm-nanokvm-recovery|/onekvm-recovery|/' \
+    -e 's/^onekvm-generic-v4l2|/onekvm-video-v4l2|/' \
+    -e 's/^onekvm-extension-plugin-market|/onekvm-extension-plugin-marketplace|/')
+DEBUG_REPOS=$(printf '%s\n' "$DEBUG_SOURCES" | awk -F '|' 'NF { printf "%s%s", separator, $1; separator = "," }')
+is_debug_repo() {
+    case ",$DEBUG_REPOS," in
+        *",$1,"*) return 0 ;;
+    esac
+    return 1
+}
+
+COMPONENT_LOCK=$REPO_DIR/kas/components.lock
+MACHINE_COMPONENT_LOCK=$REPO_DIR/kas/components-machines.lock
+EXTENSION_COMPONENT_LOCK=$REPO_DIR/kas/components-extensions.lock
+PRIVATE_COMPONENT_LOCK=$WORKSPACE_DIR/meta-onekvm-private/conf/components.lock
+DEBUG_COMPONENT_LOCK=/dev/null
+if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
+    # The fixed base layers are shared by the machine configurations. Match
+    # the other layers by machine, requested recipes, providers or debug repos.
+    component_machine=$ONEKVM_MACHINE
+    # These standalone configurations do not include the system userspace.
+    case "${2:-}" in
+        *-kernel.yml|*/nanokvm-pro-firmware.yml|*/picokvm-firmware.yml) component_machine= ;;
+    esac
+    if [ -r "$PRIVATE_COMPONENT_LOCK" ]; then
+        selected_private_lock=$PRIVATE_COMPONENT_LOCK
+    else
+        selected_private_lock=/dev/null
+    fi
+    selected_components=$(awk -F '|' -v OFS='|' -v targets="${ONEKVM_COMPONENT_TARGETS:-}" \
+        -v debug="$DEBUG_REPOS" -v machine="$component_machine" '
+        BEGIN {
+            count = split(targets, requested, /[[:space:]]+/)
+            for (i = 1; i <= count; ++i)
+                if (requested[i] != "")
+                    wanted[requested[i]] = 1
+            count = split(debug, worktrees, ",")
+            for (i = 1; i <= count; ++i)
+                debug_repos[worktrees[i]] = 1
+        }
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            selected = $2 in debug_repos
+            if (machine != "" && index("," $9 ",", "," machine ","))
+                selected = 1
+            count = split($6 "," $8, recipes, ",")
+            for (i = 1; !selected && i <= count; ++i)
+                selected = recipes[i] in wanted
+            if (selected) {
+                NF = 7
+                print
+            }
+        }
+    ' "$MACHINE_COMPONENT_LOCK" "$EXTENSION_COMPONENT_LOCK" "$selected_private_lock")
+    if [ -n "$selected_components" ]; then
+        COMPONENT_LOCK=$KAS_STATE_DIR/components.lock
+        cat "$REPO_DIR/kas/components.lock" >"$COMPONENT_LOCK"
+        printf '%s\n' "$selected_components" >>"$COMPONENT_LOCK"
+    fi
+    local_components=$(awk -F '|' -v mirror="$ONEKVM_COMPONENT_LOCAL_MIRROR" '
+        /^[[:space:]]*(#|$)/ { next }
+        mirror != "" || $3 == "file:///sources/" $2 { print $2 }
+    ' "$COMPONENT_LOCK")
+    for source_repo in $local_components; do
+        if ! is_debug_repo "$source_repo" && [ ! -d "$WORKSPACE_DIR/$source_repo/.git" ]; then
+            echo "missing source repository: $WORKSPACE_DIR/$source_repo (required by the component lock)" >&2
+            exit 1
+        fi
+    done
+else
+    # Debug overrides still need the recipe mapping when layer loading is off.
+    DEBUG_COMPONENT_LOCK=$EXTENSION_COMPONENT_LOCK
+fi
+
+{
+	printf 'ONEKVM_EDITION = "%s"\n' "$ONEKVM_EDITION"
+	printf 'ONEKVM_RELEASE_CHANNEL = "%s"\n' "$ONEKVM_RELEASE_CHANNEL"
+	printf 'ONEKVM_RUST_TOOLCHAIN = "%s"\n' "$ONEKVM_RUST_TOOLCHAIN"
+	printf 'ONEKVM_GO_TOOLCHAIN = "%s"\n' "$ONEKVM_GO_TOOLCHAIN"
+	printf 'ONEKVM_NODE_TOOLCHAIN = "%s"\n' "$ONEKVM_NODE_TOOLCHAIN"
+} >"$KAS_STATE_DIR/onekvm-edition.conf"
+
+# Web UI dist is produced by the onekvm-ui recipe (npm), not here.
+# bitbake only builds it when something depends on onekvm-ui.
+
+SIGNING_DIR="$KAS_STATE_DIR/signing"
+# Reuse the main checkout's development keys. Generating a new keyring here
+# needs a working gpg-agent, and a second key would not match the feed.
+if [ -n "$WORKTREE_MAIN_REPO" ] && [ ! -d "$SIGNING_DIR/gnupg-p256/private-keys-v1.d" ]; then
+    main_signing=$WORKTREE_MAIN_REPO/.oe/$ONEKVM_MACHINE/signing
+    if [ -d "$main_signing/gnupg-p256/private-keys-v1.d" ]; then
+        rm -rf "$SIGNING_DIR"
+        mkdir -p "$SIGNING_DIR"
+        tar -C "$main_signing" --exclude='S.*' -cf - . | tar -C "$SIGNING_DIR" -xf -
+    fi
+fi
+"$SCRIPT_DIR/prepare-verification-keys.sh" "$SIGNING_DIR" "$KAS_WORK_DIR/signing"
+
+# Persistent development repositories are recorded in the ignored .env file.
+# Turn those mappings into an ignored kas fragment for this invocation; the
+# checked-in kas configurations remain pinned and reproducible.
+EXTRA_KAS_CONFIGS=
+DEV_REPO_MOUNTS=
+DEV_REPO_CONFIG="$KAS_STATE_DIR/onekvm-dev-repos.yml"
+DEV_REPO_MOUNTS_FILE="$KAS_STATE_DIR/onekvm-dev-repos.mounts"
+: >"$DEV_REPO_MOUNTS_FILE"
+
+# Values that change with a source tree, such as the PR build number, stay out
+# of local.conf: any change there makes BitBake parse every recipe again and
+# store another full parse cache. onekvm-debug-revision.bbclass reads them
+# from one file per recipe, and a changed file reparses only that recipe. The
+# file is rewritten only when its content changes, as BitBake compares mtimes.
+#   write_revision <kas fragment> <recipe> <KEY=VALUE lines>
+REVISION_DIR="$KAS_STATE_DIR/revisions"
+write_revision() {
+    revision_file="$REVISION_DIR/$2"
+    mkdir -p "$REVISION_DIR"
+    if [ ! -f "$revision_file" ] || [ "$(cat "$revision_file")" != "$3" ]; then
+        printf '%s\n' "$3" >"$revision_file.tmp.$$"
+        mv "$revision_file.tmp.$$" "$revision_file"
+    fi
+    printf '    ONEKVM_DEBUG_REVISION_FILE:pn-%s = "/repo/%s/revisions/%s"\n' \
+        "$2" "$KAS_STATE_REL" "$2" >>"$1"
+}
+
+if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
+    COMPONENT_CONFIG="$KAS_STATE_DIR/onekvm-components.yml"
+    "$SCRIPT_DIR/generate-component-kas.sh" \
+        "$COMPONENT_LOCK" "$COMPONENT_CONFIG" \
+        "$ONEKVM_COMPONENT_LOCAL_MIRROR" "$DEBUG_REPOS"
+    EXTRA_KAS_CONFIGS="$EXTRA_KAS_CONFIGS:/repo/$KAS_STATE_REL/onekvm-components.yml"
+fi
+
+PRIVATE_LAYER_CONFIG="$KAS_STATE_DIR/onekvm-private-layer.yml"
+if [ -n "$PRIVATE_LAYER" ]; then
+    printf '%s\n' \
+        'header:' \
+        '  version: 21' \
+        '' \
+        'bblayers_conf_header:' \
+        '  onekvm-private-layer: |' \
+        "    BBLAYERS:append = \" $PRIVATE_LAYER\"" \
+        >"$PRIVATE_LAYER_CONFIG"
+    EXTRA_KAS_CONFIGS="$EXTRA_KAS_CONFIGS:/repo/$KAS_STATE_REL/onekvm-private-layer.yml"
+else
+    rm -f "$PRIVATE_LAYER_CONFIG"
+fi
+
+if [ -z "$ONEKVM_DISABLE_DEV_REPOS" ] && [ -r "$REPO_DIR/.env" ]; then
+    printf '%s\n' \
+        'header:' \
+        '  version: 21' \
+        '' \
+        'local_conf_header:' \
+        '  onekvm-dev-repos: |' \
+        '    INHERIT += "externalsrc onekvm-debug-revision"' \
+        >"$DEV_REPO_CONFIG"
+
+    dev_repo_count=0
+    dev_repo_seen=' '
+    while IFS= read -r mapping; do
+        case "$mapping" in
+            ONEKVM_DEV_REPO_[A-Za-z0-9_]*=*) ;;
+            *) continue ;;
+        esac
+        key=${mapping%%=*}
+        key=${key#ONEKVM_DEV_REPO_}
+        payload=${mapping#*=}
+        recipe=${payload%%|*}
+        remainder=${payload#*|}
+        requested=${remainder%%|*}
+        source_dir=${remainder#*|}
+        if [ "$recipe" = "$payload" ] || [ "$source_dir" = "$remainder" ]; then
+            echo "invalid development repository mapping: $mapping" >&2
+            exit 2
+        fi
+        case "$recipe" in
+            *[!A-Za-z0-9+_.-]*|'')
+                echo "invalid recipe in development repository mapping: $recipe" >&2
+                exit 2
+                ;;
+        esac
+        case "$source_dir" in
+            /*) ;;
+            *) echo "development repository path must be absolute: $source_dir" >&2; exit 2 ;;
+        esac
+        [ -d "$source_dir" ] || {
+            echo "mapped development repository does not exist: $source_dir" >&2
+            echo "disable it with: make dev repo reset RECIPE=$recipe" >&2
+            exit 1
+        }
+        case "$dev_repo_seen" in
+            *" $recipe "*) echo "duplicate development repository mapping for $recipe" >&2; exit 2 ;;
+        esac
+        dev_repo_seen="$dev_repo_seen$recipe "
+
+        # kas writes local_conf_header in key order, so onekvm-dev-repos
+        # would replace an explicit ONEKVM_DEBUG_WORKTREES EXTERNALSRC.
+        case ",${DEBUG_REPOS}," in
+            *",${recipe},"*|*,"${requested}",*)
+                printf 'development repository %s skipped; debug worktree overrides it\n' \
+                    "$recipe" >&2
+                continue
+                ;;
+        esac
+
+        container_dir=/dev-sources/$key
+        state_dir="$KAS_STATE_DIR/dev-repos"
+        state_file="$state_dir/$key.state"
+        mkdir -p "$state_dir"
+        if git -C "$source_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            dev_index=$(mktemp "$KAS_STATE_DIR/onekvm-dev-index.XXXXXX")
+            rm -f "$dev_index"
+            tree_id=$(
+                export GIT_INDEX_FILE="$dev_index"
+                git -C "$source_dir" read-tree HEAD
+                git -C "$source_dir" add -A -- .
+                git -C "$source_dir" write-tree
+            )
+            rm -f "$dev_index"
+        else
+            echo "mapped development repository is not a Git worktree: $source_dir" >&2
+            exit 1
+        fi
+
+        old_tree_id=
+        old_build_id=
+        if [ -r "$state_file" ]; then
+            read -r old_tree_id old_build_id <"$state_file" || true
+        fi
+        if [ "$tree_id" = "$old_tree_id" ] && [ -n "$old_build_id" ]; then
+            build_id=$old_build_id
+        else
+            build_id=$(date -u +%Y%m%d%H%M%S)
+            case "$old_build_id" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if [ "$build_id" -le "$old_build_id" ]; then
+                        build_id=$((old_build_id + 1))
+                    fi
+                    ;;
+            esac
+            state_tmp="$state_file.tmp.$$"
+            printf '%s %s\n' "$tree_id" "$build_id" >"$state_tmp"
+            mv "$state_tmp" "$state_file"
+        fi
+
+        printf '    EXTERNALSRC:pn-%s = "%s"\n' \
+            "$recipe" "$container_dir" >>"$DEV_REPO_CONFIG"
+        printf '    EXTERNALSRC_BUILD:pn-%s = "${WORKDIR}/onekvm-dev-build/%s"\n' \
+            "$recipe" "$recipe" >>"$DEV_REPO_CONFIG"
+        printf '    EXTERNALSRC_SYMLINKS:pn-%s = ""\n' \
+            "$recipe" >>"$DEV_REPO_CONFIG"
+        write_revision "$DEV_REPO_CONFIG" "$recipe" "PR_SUFFIX=.dev$build_id"
+        printf '%s|%s\n' "$source_dir" "$container_dir" >>"$DEV_REPO_MOUNTS_FILE"
+        printf 'development repository: %s (%s) -> %s (tree %s, build %s)\n' \
+            "$recipe" "$requested" "$source_dir" "$tree_id" "$build_id" >&2
+        dev_repo_count=$((dev_repo_count + 1))
+    done <"$REPO_DIR/.env"
+
+    if [ "$dev_repo_count" -gt 0 ]; then
+        EXTRA_KAS_CONFIGS="$EXTRA_KAS_CONFIGS:/repo/$KAS_STATE_REL/onekvm-dev-repos.yml"
+    else
+        rm -f "$DEV_REPO_CONFIG"
+    fi
+fi
+
+# A debug build may consume selected working trees directly, including
+# uncommitted files. Keep the generated kas fragment and its monotonically
+# increasing package revision under .oe so release metadata remains pinned and
+# reproducible.
+DEBUG_RW_MOUNTS=
+if [ -n "$DEBUG_SOURCES" ]; then
+    # kas requires concatenated configs to share one Git repository. .oe is
+    # ignored, but remains inside the onekvm-distro worktree for that check.
+    DEBUG_CONFIG="$KAS_STATE_DIR/onekvm-debug-worktrees.yml"
+    DEBUG_STATE_DIR="$KAS_STATE_DIR/debug-worktrees"
+    mkdir -p "$REPO_DIR/.oe" "$DEBUG_STATE_DIR"
+
+    printf '%s\n' \
+        'header:' \
+        '  version: 21' \
+        '' \
+        'local_conf_header:' \
+        '  z-onekvm-debug-worktrees: |' \
+        '    INHERIT += "externalsrc onekvm-debug-revision"' \
+        >"$DEBUG_CONFIG"
+
+    # Git resolves a repository's alternate object directories
+    # (objects/info/alternates) before reading objects, and fails on objects
+    # it cannot reach. Mount each one read-only at its host path, following
+    # chains. A linked worktree's Git directory is mounted at its host path,
+    # so its relative entries resolve there; a repository mounted under
+    # /sources resolves relative entries inside the workspace, and only its
+    # absolute entries need a mount.
+    #   mount_debug_alternates <objects dir> <mount relative entries: yes|no>
+    mount_debug_alternates() {
+        pending_objects=$1
+        relative_alternates=$2
+        while [ -n "$pending_objects" ]; do
+            objects=${pending_objects%%|*}
+            case "$pending_objects" in
+                *'|'*) pending_objects=${pending_objects#*|} ;;
+                *) pending_objects= ;;
+            esac
+            if [ -r "$objects/info/alternates" ]; then
+                while IFS= read -r alternate; do
+                    case "$alternate" in
+                        ''|'#'*) continue ;;
+                        /*) ;;
+                        *)
+                            [ "$relative_alternates" = yes ] || continue
+                            alternate=$objects/$alternate
+                            ;;
+                    esac
+                    # Git reports a missing directory itself.
+                    alternate=$(CDPATH= cd -- "$alternate" 2>/dev/null && pwd) || continue
+                    case "$alternate" in
+                        *[[:space:]]*|*'|'*)
+                            echo "Git alternate object path must not contain whitespace or |: $alternate" >&2
+                            exit 2
+                            ;;
+                    esac
+                    case "$DEBUG_GIT_DIRS" in
+                        *" $alternate "*) ;;
+                        *)
+                            DEBUG_GIT_DIRS="$DEBUG_GIT_DIRS$alternate "
+                            DEBUG_RW_MOUNTS="$DEBUG_RW_MOUNTS -v $alternate:$alternate:ro"
+                            pending_objects=${pending_objects:+$pending_objects|}$alternate
+                            ;;
+                    esac
+                done <"$objects/info/alternates"
+            fi
+            # Mounted alternates sit at their host paths.
+            relative_alternates=yes
+        done
+    }
+
+    DEBUG_SEEN=' '
+    DEBUG_GIT_DIRS=' '
+    # Paths were checked for whitespace and glob characters.
+    for debug_source in $DEBUG_SOURCES; do
+        source_repo=${debug_source%%|*}
+        source_spec=${debug_source#*|}
+        source_dir=${source_spec#*|}
+        source_spec=${source_spec%%|*}
+        component_recipe_list=$(awk -F '|' -v requested="$source_repo" '
+            /^[[:space:]]*(#|$)/ { next }
+            $2 == requested {
+                if (found++)
+                    exit 2
+                print $6
+            }
+        ' "$COMPONENT_LOCK" "$DEBUG_COMPONENT_LOCK") || {
+            echo "duplicate component repository in $COMPONENT_LOCK: $source_repo" >&2
+            exit 2
+        }
+        kernel_revision=
+        if [ "$source_repo" = linux-6.18-ax620e ]; then
+            # The release carries the worktree HEAD (and whether it is dirty).
+            # Only the kernel recipe reads it while parsing; module recipes
+            # take the release from the built kernel. So it goes to the
+            # kernel's revision file, and a new commit does not change
+            # local.conf.
+            kernel_rev=$(git -c safe.directory='*' -C "$source_dir" rev-parse HEAD) || exit 2
+            kernel_rev=$(printf '%s' "$kernel_rev" | cut -c1-7)
+            if [ -n "$(git -c safe.directory='*' -C "$source_dir" status --porcelain --untracked-files=no)" ]; then
+                kernel_rev=$kernel_rev-dirty
+            fi
+            kernel_revision="AX620E_KERNEL_REV=$kernel_rev
+"
+        fi
+        if [ -n "$component_recipe_list" ]; then
+            recipe_list=$(printf '%s' "$component_recipe_list" | tr ',' ' ')
+        else
+            case "$source_repo" in
+                onekvm-core)
+                    recipe_list=onekvm-core
+                    ;;
+                onekvm-ui)
+                    recipe_list=onekvm-ui
+                    ;;
+                onekvm-virtual-target|onekvm-qemu-sim)
+                    recipe_list="onekvm-qemu-sim onekvm-sim-session"
+                    ;;
+                onekvm-system-lifecycle)
+                    recipe_list="onekvm-watchdog onekvm-persistence onekvm-adb-debug onekvm-rauc-health onekvm-storage-layout onekvm-capture-chip-init onekvm-boot-splash-data"
+                    ;;
+                onekvm-nanokvm-machine)
+                    recipe_list="onekvm-machine-nanokvm onekvm-nanokvm-firstboot"
+                    ;;
+                onekvm-nanokvm-pro-machine)
+                    recipe_list="onekvm-machine-nanokvm-pro onekvm-nanokvm-pro-boot-splash"
+                    ;;
+                onekvm-nanokvm-go-machine)
+                    recipe_list="onekvm-machine-nanokvm-go onekvm-nanokvm-go-boot onekvm-nanokvm-go-init"
+                    ;;
+                onekvm-picokvm-machine)
+                    recipe_list="onekvm-machine-picokvm onekvm-picokvm-init onekvm-picokvm-sd"
+                    ;;
+                onekvm-recovery)
+                    recipe_list=onekvm-recovery
+                    ;;
+                onekvm-video-v4l2)
+                    recipe_list=onekvm-generic-v4l2
+                    ;;
+                onekvm-video-ax630c)
+                    recipe_list=onekvm-video-ax630c
+                    ;;
+                onekvm-video-rk-mpp)
+                    recipe_list=onekvm-video-rk-mpp
+                    ;;
+                onekvm-screen-display)
+                    recipe_list="onekvm-device-screen-display onekvm-screen-ui-native"
+                    ;;
+                onekvm-extension-screen-display)
+                    recipe_list=onekvm-extension-screen-display
+                    ;;
+                osdrv-sg200x)
+                    recipe_list=onekvm-video-soph-mmf-modules
+                    ;;
+                osdrv-ax620e)
+                    recipe_list="onekvm-npu-kernel-module-ax630c onekvm-ax620e-media-modules"
+                    ;;
+                linux-6.18-sg200x)
+                    recipe_list=linux-sophgo
+                    ;;
+                linux-6.18-ax620e)
+                    recipe_list=linux-ax620e
+                    ;;
+                linux-6.18-rv1106)
+                    recipe_list=linux-rv1106
+                    ;;
+                ax620e_sdk)
+                    recipe_list="ax620e-spl onekvm-go-spl onekvm-go-atf"
+                    ;;
+                onekvm-u-boot)
+                    case "$ONEKVM_MACHINE" in
+                        onekvm-picokvm) recipe_list=onekvm-picokvm-uboot ;;
+                        onekvm-nanokvm-pro) recipe_list=ax620e-uboot ;;
+                        *) recipe_list=onekvm-go-uboot ;;
+                    esac
+                    ;;
+                onekvm-lazy-cma)
+                    recipe_list=onekvm-device-nanokvm-kernel-module-lazy-cma
+                    ;;
+                onekvm-npu)
+                    recipe_list="onekvm-npu onekvm-extension-npu-runtime"
+                    ;;
+                linux-sg2002-cryptodma)
+                    recipe_list=onekvm-device-nanokvm-kernel-module-spacc-offload
+                    ;;
+                onekvm-extension-cloud)
+                    recipe_list=onekvm-extension-cloud
+                    ;;
+                onekvm-extension-hid-macro)
+                    recipe_list=onekvm-extension-hid-macro
+                    ;;
+                onekvm-extension-terminal)
+                    recipe_list=onekvm-extension-terminal
+                    ;;
+                onekvm-extension-ocr)
+                    recipe_list=onekvm-extension-ocr
+                    ;;
+                onekvm-extension-hdmi-loopout)
+                    recipe_list=onekvm-extension-nanokvm-pro-hdmi-loopout
+                    ;;
+                onekvm-extension-carplay)
+                    recipe_list=onekvm-extension-carplay
+                    ;;
+                onekvm-extension-example)
+                    recipe_list="onekvm-extension-example-runtime-image onekvm-extension-example-toolbox"
+                    ;;
+                onekvm-extension-recall)
+                    recipe_list=onekvm-extension-recall
+                    ;;
+                onekvm-extension-screen-elements)
+                    recipe_list=onekvm-extension-screen-elements
+                    ;;
+                onekvm-extension-mqtt)
+                    recipe_list=onekvm-extension-mqtt
+                    ;;
+                onekvm-extension-screen-diff)
+                    recipe_list=onekvm-extension-screen-diff
+                    ;;
+                screenFetch)
+                    recipe_list=screenfetch
+                    ;;
+                *)
+                    echo "unsupported ONEKVM_DEBUG_WORKTREES entry: $source_repo" >&2
+                    echo "supported entries: repositories in kas/components.lock, onekvm-core, onekvm-ui, onekvm-virtual-target, onekvm-recovery, onekvm-video-v4l2, onekvm-system-lifecycle, onekvm-nanokvm-machine, onekvm-nanokvm-pro-machine, onekvm-nanokvm-go-machine, onekvm-picokvm-machine, onekvm-video-ax630c, onekvm-video-rk-mpp, onekvm-screen-display, onekvm-extension-screen-display, osdrv-sg200x, linux-6.18-sg200x, linux-6.18-ax620e, linux-6.18-rv1106, ax620e_sdk, onekvm-u-boot, linux-sg2002-cryptodma, onekvm-lazy-cma, onekvm-npu, osdrv-ax620e, onekvm-extension-cloud, onekvm-extension-hid-macro, onekvm-extension-terminal, onekvm-extension-hdmi-loopout, onekvm-extension-carplay, onekvm-extension-example, onekvm-extension-recall, onekvm-extension-screen-elements, onekvm-extension-screen-diff, onekvm-extension-mqtt, screenFetch" >&2
+                    exit 2
+                    ;;
+            esac
+        fi
+        if [ "$source_repo" = onekvm-extension-terminal ]; then
+            # Terminal and the fixed-user Codex launcher share the PTY source.
+            # Also expose the new recipe while the published component pin
+            # still predates the Codex payload.
+            case " $recipe_list " in
+                *" onekvm-extension-codex "*) ;;
+                *) recipe_list="$recipe_list onekvm-extension-codex" ;;
+            esac
+        fi
+        case "$DEBUG_SEEN" in
+            *" $source_repo "*) continue ;;
+        esac
+        DEBUG_SEEN="$DEBUG_SEEN$source_repo "
+
+        [ -d "$source_dir" ] || {
+            echo "debug worktree does not exist: $source_dir" >&2
+            exit 1
+        }
+        tree_id=$(
+            debug_index=$(mktemp "$KAS_STATE_DIR/onekvm-debug-index.XXXXXX")
+            trap 'rm -f "$debug_index"' EXIT HUP INT TERM
+            rm -f "$debug_index"
+            export GIT_INDEX_FILE="$debug_index"
+            if [ -e "$source_dir/.git" ]; then
+                git -C "$source_dir" read-tree HEAD
+                git -C "$source_dir" add -A -- .
+                git -C "$source_dir" write-tree
+            else
+                debug_git=$(mktemp -d "$KAS_STATE_DIR/onekvm-debug-git.XXXXXX")
+                trap 'rm -rf "$debug_git"; rm -f "$debug_index"' EXIT HUP INT TERM
+                git init -q "$debug_git"
+                git -C "$debug_git" --work-tree="$source_dir" add -A -- .
+                git -C "$debug_git" write-tree
+            fi
+        )
+
+        primary_recipe=${recipe_list%% *}
+        state_file="$DEBUG_STATE_DIR/$primary_recipe.state"
+        old_tree_id=
+        old_build_id=
+        if [ -r "$state_file" ]; then
+            read -r old_tree_id old_build_id <"$state_file" || true
+        fi
+        if [ "$tree_id" = "$old_tree_id" ] && [ -n "$old_build_id" ]; then
+            build_id=$old_build_id
+        else
+            build_id=$(date -u +%Y%m%d%H%M%S)
+            case "$old_build_id" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if [ "$build_id" -le "$old_build_id" ]; then
+                        build_id=$((old_build_id + 1))
+                    fi
+                    ;;
+            esac
+            state_tmp="$state_file.tmp.$$"
+            printf '%s %s\n' "$tree_id" "$build_id" >"$state_tmp"
+            mv "$state_tmp" "$state_file"
+        fi
+
+        for recipe in $recipe_list; do
+            case "$recipe" in
+                *[!A-Za-z0-9+_.-]*|'')
+                    echo "invalid recipe for debug worktree $source_repo: $recipe" >&2
+                    exit 2
+                    ;;
+            esac
+            revision=$kernel_revision
+            case "$recipe" in
+                onekvm-extension-easytier|onekvm-extension-rathole|onekvm-extension-vnt|onekvm-extension-netbird|onekvm-extension-zerotier|onekvm-extension-cloud-jetkvm)
+                    # Keep fetching upstream runtimes and Go modules when
+                    # the OneKVM extension is built from this worktree.
+                    printf '    ONEKVM_EXTENSION_SOURCE:pn-%s = "/sources/%s"\n' \
+                        "$recipe" "$source_repo" >>"$DEBUG_CONFIG"
+                    revision="${revision}EXTENSION_SOURCE_REV=$tree_id
+"
+                    ;;
+                *)
+                    printf '    EXTERNALSRC:pn-%s = "/sources/%s"\n' \
+                        "$recipe" "$source_repo" >>"$DEBUG_CONFIG"
+                    printf '    EXTERNALSRC_BUILD:pn-%s = "${WORKDIR}/onekvm-debug-build/%s"\n' \
+                        "$recipe" "$recipe" >>"$DEBUG_CONFIG"
+                    printf '    EXTERNALSRC_SYMLINKS:pn-%s = ""\n' \
+                        "$recipe" >>"$DEBUG_CONFIG"
+                    ;;
+            esac
+            if [ "$source_repo" = onekvm-extension-hid-macro ]; then
+                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
+                    "$recipe" >>"$DEBUG_CONFIG"
+            fi
+            if [ "$source_repo" = onekvm-extension-terminal ]; then
+                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
+                    "$recipe" >>"$DEBUG_CONFIG"
+                if [ "$recipe" = onekvm-extension-codex ]; then
+                    # The target devices already have these runtimes. Build
+                    # only the launcher IPK, preserving its install dependencies.
+                    printf '    ASSUME_PROVIDED += "onekvm-core onekvm-ui onekvm-extension-host onekvm-extension-mcp openai-codex"\n' >>"$DEBUG_CONFIG"
+                    printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
+                        "$recipe" >>"$DEBUG_CONFIG"
+                fi
+            fi
+            if [ "$source_repo" = onekvm-extension-example ] || [ "$source_repo" = onekvm-extension-screen-diff ] || [ "$source_repo" = onekvm-extension-mqtt ]; then
+                # Unpublished local components have no release pin yet. The
+                # debug source is already selected through EXTERNALSRC.
+                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
+                    "$recipe" >>"$DEBUG_CONFIG"
+            fi
+            if [ "$source_repo" = onekvm-extension-cloud ]; then
+                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
+                    "$recipe" >>"$DEBUG_CONFIG"
+                # Debug IPK only: do not rebuild onekvm-core or the extension host.
+                # The test device already has both. The host pin is often local-only, and
+                # fetching it from GitHub fails before this package compiles.
+                printf '    ASSUME_PROVIDED += "onekvm-core onekvm-extension-host"\n' >>"$DEBUG_CONFIG"
+                printf '    RDEPENDS:%s:pn-%s = "onekvm-extension-host"\n' \
+                    "$recipe" "$recipe" >>"$DEBUG_CONFIG"
+                printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
+                    "$recipe" >>"$DEBUG_CONFIG"
+            fi
+            if [ "$source_repo" = onekvm-extension-screen-elements ]; then
+                # Recall and its model package are not in components.lock yet.
+                # The device already has both. Keep the IPK dependency, but do
+                # not rebuild Recall for this debug package.
+                printf '    ASSUME_PROVIDED += "onekvm-extension-recall onekvm-recall-models"\n' \
+                    >>"$DEBUG_CONFIG"
+                printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
+                    "$recipe" >>"$DEBUG_CONFIG"
+            fi
+            if [ "$source_repo" = linux-6.18-sg200x ]; then
+                printf '%s\n' \
+                    '    SOPHGO_KERNEL_SOURCE:pn-linux-sophgo = "${S}"' \
+                    >>"$DEBUG_CONFIG"
+            else
+                revision="${revision}PR_SUFFIX=.debug$build_id"
+            fi
+            revision=${revision%
+}
+            [ -z "$revision" ] || write_revision "$DEBUG_CONFIG" "$recipe" "$revision"
+        done
+        DEBUG_RW_MOUNTS="$DEBUG_RW_MOUNTS -v $source_dir:/sources/$source_repo:rw"
+        if [ -f "$source_dir/.git" ]; then
+            # A linked worktree points at its repository's Git directory by
+            # absolute path; kas clones and externalsrc read it there.
+            common_dir=$(git -C "$source_dir" rev-parse --path-format=absolute --git-common-dir)
+            case "$common_dir" in
+                *[[:space:]]*) echo "Git directory path must not contain spaces: $common_dir" >&2; exit 2 ;;
+            esac
+            case "$DEBUG_GIT_DIRS" in
+                *" $common_dir "*) ;;
+                *)
+                    DEBUG_GIT_DIRS="$DEBUG_GIT_DIRS$common_dir "
+                    DEBUG_RW_MOUNTS="$DEBUG_RW_MOUNTS -v $common_dir:$common_dir:rw"
+                    mount_debug_alternates "$common_dir/objects" yes
+                    ;;
+            esac
+        elif [ -d "$source_dir/.git" ]; then
+            mount_debug_alternates "$source_dir/.git/objects" no
+        fi
+        if [ "$source_spec" = current ]; then
+            printf 'debug worktree: %s -> %s (tree %s, build %s)\n' \
+                "$source_repo" "$recipe_list" "$tree_id" "$build_id" >&2
+        else
+            printf 'debug worktree: %s (%s: %s) -> %s (tree %s, build %s)\n' \
+                "$source_repo" "$source_spec" "$source_dir" "$recipe_list" "$tree_id" "$build_id" >&2
+        fi
+    done
+    # Unlocked component layers are not generated from components.lock. Add them
+    # only for this debug worktree. A release lock must not duplicate them.
+    unlocked_layers=
+    for unlocked in onekvm-extension-carplay onekvm-extension-example onekvm-extension-recall onekvm-extension-screen-elements onekvm-extension-screen-diff onekvm-extension-mqtt; do
+        case "$DEBUG_SEEN" in
+            *" $unlocked "*) unlocked_layers="$unlocked_layers $unlocked" ;;
+        esac
+    done
+    if [ -n "$unlocked_layers" ]; then
+        printf '\nbblayers_conf_header:\n' >>"$DEBUG_CONFIG"
+        for unlocked in $unlocked_layers; do
+            printf '  z-onekvm-debug-%s: |\n    BBLAYERS:append = " /sources/%s/oe-recipes"\n' \
+                "${unlocked#onekvm-extension-}" "$unlocked" >>"$DEBUG_CONFIG"
+        done
+    fi
+
+    # Component debug worktrees already get their layer from
+    # generate-component-kas.sh. Appending the same oe-recipes path here makes
+    # BitBake reject the duplicated BBFILE_COLLECTIONS entry.
+    EXTRA_KAS_CONFIGS="$EXTRA_KAS_CONFIGS:/repo/$KAS_STATE_REL/onekvm-debug-worktrees.yml"
+fi
+
+if [ -n "$EXTRA_KAS_CONFIGS" ]; then
+    case "${1:-}" in
+        build|checkout|clean|cleansstate|cleanall|purge|diff|dump|for-all-repos|lock|menu|shell)
+            kas_command=$1
+            shift
+            ;;
+        *)
+            echo "development worktrees require an explicit kas subcommand" >&2
+            exit 2
+            ;;
+    esac
+    [ "$#" -gt 0 ] || {
+        echo "$kas_command requires a kas configuration" >&2
+        exit 2
+    }
+    kas_config=$1
+    shift
+    set -- "$kas_command" "$kas_config$EXTRA_KAS_CONFIGS" "$@"
+fi
+
+KVM_DEVICE=
+if [ -e /dev/kvm ]; then
+    KVM_DEVICE=--device=/dev/kvm
+fi
+
+DOCKER_TTY=
+if [ -t 0 ] && [ -t 1 ]; then
+    DOCKER_TTY=-it
+fi
+
+# Workspace is mounted read-only at /sources. Kernel trees that OE compiles
+# via externalsrc need a writable .git (oe-devtool-tree-sha1). Overlay those
+# directories as read-write without opening the rest of the workspace.
+KERNEL_RW_MOUNTS=
+for kernel_tree in linux-6.18.y linux-6.18-sg200x linux-6.18-rv1106 linux-6.18-ax620e; do
+    if ! is_debug_repo "$kernel_tree" && [ -d "$WORKSPACE_DIR/$kernel_tree/.git" ]; then
+        KERNEL_RW_MOUNTS="$KERNEL_RW_MOUNTS -v $WORKSPACE_DIR/$kernel_tree:/sources/$kernel_tree:rw"
+    fi
+done
+
+# externalsrc records its source hash in Git metadata; keep source files read-only.
+SOURCE_GIT_RW_MOUNTS=
+source_tree=onekvm-extension-screen-display
+if ! is_debug_repo "$source_tree" && [ -d "$WORKSPACE_DIR/$source_tree/.git" ]; then
+    SOURCE_GIT_RW_MOUNTS="-v $WORKSPACE_DIR/$source_tree/.git:/sources/$source_tree/.git:rw"
+fi
+
+# Every kas run sets the remote URL, fetches, checks out and patches each
+# layer repository in the shared KAS_WORK_DIR. Machines hold different
+# locks, so two starting together failed on the same .git/config. Prepare the
+# repositories with `kas checkout` under one lock for the work directory, then
+# build or open the shell without those steps. Other kas commands hold the lock
+# for their whole run.
+REPOS_LOCK=${ONEKVM_REPOS_LOCK:-$KAS_WORK_DIR/locks/onekvm-kas-repos.lock}
+KAS_CHECKOUT_CONFIG=
+case "${1:-}:${2:-}" in
+    build:|shell:|build:-*|shell:-*) ;;
+    build:*|shell:*)
+        KAS_CHECKOUT_CONFIG=$2
+        kas_command=$1
+        shift
+        set -- "$kas_command" --skip finish_setup_repos --skip repos_checkout \
+            --skip repos_apply_patches "$@"
+        ;;
+esac
+
+set -- "$KAS_IMAGE" "$@"
+if [ -n "$ONEKVM_DEV_REPO_HOST_PATH" ]; then
+    case "$ONEKVM_DEV_REPO_HOST_PATH" in
+        /*) ;;
+        *) echo "ONEKVM_DEV_REPO_HOST_PATH must be absolute" >&2; exit 2 ;;
+    esac
+    set -- -v "$ONEKVM_DEV_REPO_HOST_PATH:/dev-repo:rw" "$@"
+fi
+if [ -s "$DEV_REPO_MOUNTS_FILE" ]; then
+    while IFS='|' read -r source_dir container_dir; do
+        set -- -v "$source_dir:$container_dir:rw" "$@"
+    done <"$DEV_REPO_MOUNTS_FILE"
+fi
+# A linked worktree's git dir lives outside the tree. kas resolves includes
+# from `git rev-parse --show-toplevel`, which needs that absolute path.
+if [ -f "$REPO_DIR/.git" ]; then
+    common_gitdir=$(git -C "$REPO_DIR" rev-parse --git-common-dir)
+    case "$common_gitdir" in
+        /*) ;;
+        *) echo "worktree common git dir must be absolute: $common_gitdir" >&2; exit 2 ;;
+    esac
+    set -- -v "$common_gitdir:$common_gitdir:ro" "$@"
+fi
+
+# BitBake keeps one parse cache (bb_cache*.dat.<hash>, about 1 GiB) for each
+# configuration hash and never removes the old ones. After the container exits,
+# still under the build lock, mark the caches of the hash this run used and
+# remove the others that no run has used for ONEKVM_PARSE_CACHE_DAYS days.
+# BitBake rewrites a cache only when it reparses, so without the mark a cache
+# in daily use would look as old as its last reparse.
+prune_parse_caches() {
+    [ "$ONEKVM_PARSE_CACHE_DAYS" -gt 0 ] || return 0
+    case "$KAS_BUILD_DIR" in
+        /work/*) cache_dir=$KAS_WORK_DIR/${KAS_BUILD_DIR#/work/}/tmp/cache ;;
+        *) return 0 ;;
+    esac
+    [ -d "$cache_dir" ] || return 0
+    keep=
+    if [ -L "$cache_dir/bb_cache.dat" ]; then
+        current=$(readlink "$cache_dir/bb_cache.dat") || return 1
+        current_hash=${current#bb_cache.dat.}
+        case "$current_hash" in
+            ''|*[!0-9a-f]*) return 0 ;;
+        esac
+        find "$cache_dir" -maxdepth 1 -type f -name "bb_cache*.dat.$current_hash" \
+            -exec touch -- {} + || return 1
+        keep="*.$current_hash"
+    fi
+    removed=$(find "$cache_dir" -maxdepth 1 -type f -name 'bb_cache*.dat.*' \
+        ! -name "${keep:-bb_cache.dat}" -mmin "+$((ONEKVM_PARSE_CACHE_DAYS * 1440))" \
+        -print -delete) || return 1
+    [ -z "$removed" ] || printf 'removed %s BitBake parse caches unused for %s days from %s\n' \
+        "$(printf '%s\n' "$removed" | wc -l)" "$ONEKVM_PARSE_CACHE_DAYS" "$cache_dir" >&2
+}
+
+# BuildStats writes one directory per BitBake run and nothing removes them.
+prune_buildstats() {
+    [ "$ONEKVM_BUILDSTATS_DAYS" -gt 0 ] || return 0
+    case "$KAS_BUILD_DIR" in
+        /work/*) stats_dir=$KAS_WORK_DIR/${KAS_BUILD_DIR#/work/}/tmp/buildstats ;;
+        *) return 0 ;;
+    esac
+    [ -d "$stats_dir" ] || return 0
+    removed=$(find "$stats_dir" -mindepth 1 -maxdepth 1 -type d \
+        -mmin "+$((ONEKVM_BUILDSTATS_DAYS * 1440))" -print -exec rm -rf -- {} +) || return 1
+    [ -z "$removed" ] || printf 'removed %s buildstats runs older than %s days from %s\n' \
+        "$(printf '%s\n' "$removed" | wc -l)" "$ONEKVM_BUILDSTATS_DAYS" "$stats_dir" >&2
+}
+
+# The shared sstate cache keeps every object ever written. Remove those no
+# build of any machine has read for ONEKVM_SSTATE_DAYS days, with their
+# signature files. The scan takes seconds, so it runs at most once a day; a
+# build that still wants a removed object reruns the task.
+prune_sstate() {
+    [ "$ONEKVM_SSTATE_DAYS" -gt 0 ] || return 0
+    sstate_dir=$KAS_WORK_DIR/sstate-cache
+    stamp=$sstate_dir/.onekvm-pruned
+    [ -d "$sstate_dir" ] || return 0
+    [ -z "$(find "$stamp" -mmin -1440 2>/dev/null)" ] || return 0
+    touch "$stamp" || return 1
+    removed=$(find "$sstate_dir" -type f -name '*.tar.zst' \
+        -atime "+$ONEKVM_SSTATE_DAYS" -print \
+        -exec sh -c 'for object; do rm -f -- "$object" "$object.siginfo" "$object.sig"; done' sh {} +) ||
+        return 1
+    [ -z "$removed" ] || printf 'removed %s sstate objects unread for %s days from %s\n' \
+        "$(printf '%s\n' "$removed" | wc -l)" "$ONEKVM_SSTATE_DAYS" "$sstate_dir" >&2
+}
+
+if [ "$ONEKVM_SEED_GIT_MIRRORS" = 1 ]; then
+    "$SCRIPT_DIR/seed-git-mirrors.sh" "$KAS_WORK_DIR/downloads/git2" "$WORKSPACE_DIR" \
+        "$COMPONENT_LOCK"
+fi
+
+# docker or podman. Unset: docker when its daemon answers, otherwise podman.
+# Rootless podman keeps the caller's UID in the container, so the build owns
+# the files it writes.
+if [ -z "${ONEKVM_CONTAINER_ENGINE:-}" ]; then
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        ONEKVM_CONTAINER_ENGINE=docker
+    elif command -v podman >/dev/null 2>&1; then
+        ONEKVM_CONTAINER_ENGINE=podman
+    else
+        ONEKVM_CONTAINER_ENGINE=docker
+    fi
+fi
+CONTAINER_USERNS=
+CONTAINER_GROUPS=
+container_user=root
+container_user_id=$(id -u)
+case "$ONEKVM_CONTAINER_ENGINE" in
+    docker) ;;
+    podman)
+        if [ "$container_user_id" -ne 0 ]; then
+            CONTAINER_USERNS=--userns=keep-id
+            if [ "$ONEKVM_MACHINE" = onekvm-qemux86-64 ] && [ -n "$KVM_DEVICE" ]; then
+                # Start as the kas image's builder without gosu, which would
+                # discard the host supplementary group needed by /dev/kvm.
+                CONTAINER_USERNS=--userns=keep-id:uid=30000,gid=30000
+                CONTAINER_GROUPS=--group-add=keep-groups
+                container_user=30000:30000
+                container_user_id=0  # Skip the kas entrypoint's user remapping.
+            fi
+        fi
+        ;;
+    *)
+        echo "ONEKVM_CONTAINER_ENGINE must be docker or podman: $ONEKVM_CONTAINER_ENGINE" >&2
+        exit 2
+        ;;
+esac
+
+# kas_checkout set: the entrypoint runs `kas checkout` of that configuration
+# instead of the requested command.
+kas_checkout=
+run_container() {
+    "$ONEKVM_CONTAINER_ENGINE" run \
+        --rm \
+        --init \
+        $CONTAINER_USERNS \
+        $CONTAINER_GROUPS \
+        $DOCKER_TTY \
+        --user "$container_user" \
+        --entrypoint /repo/scripts/kas-entrypoint.sh \
+        $KVM_DEVICE \
+        -e USER_ID="$container_user_id" \
+        -e GROUP_ID="$(id -g)" \
+        -e KAS_WORK_DIR=/work \
+        -e KAS_BUILD_DIR="$KAS_BUILD_DIR" \
+        -e DL_DIR=/work/downloads \
+        -e SSTATE_DIR=/work/sstate-cache \
+        -e ONEKVM_EDITION="$ONEKVM_EDITION" \
+        -e ONEKVM_KAS_CHECKOUT="$kas_checkout" \
+        -e TERM="${TERM:-xterm-256color}" \
+        -v "$REPO_DIR:/repo:rw" \
+        -v "$WORKSPACE_DIR:/sources:ro" \
+        $KERNEL_RW_MOUNTS \
+        $SOURCE_GIT_RW_MOUNTS \
+        $DEBUG_RW_MOUNTS \
+        -v "$KAS_WORK_DIR:/work:rw" \
+        -v "$SIGNING_DIR:/work/signing:rw" \
+        -v "$KAS_STATE_DIR/onekvm-edition.conf:/work/onekvm-edition.conf:ro" \
+        --workdir /repo \
+        "$@"
+}
+
+mkdir -p "$(dirname -- "$REPOS_LOCK")"
+exec 7>"$REPOS_LOCK"
+printf 'waiting for kas repository lock: %s\n' "$REPOS_LOCK" >&2
+flock -x 7
+printf 'acquired kas repository lock: %s\n' "$REPOS_LOCK" >&2
+container_status=0
+if [ -n "$KAS_CHECKOUT_CONFIG" ]; then
+    kas_checkout=$KAS_CHECKOUT_CONFIG
+    run_container "$@" || container_status=$?
+    kas_checkout=
+    flock -u 7
+    printf 'released kas repository lock: %s\n' "$REPOS_LOCK" >&2
+    if [ "$container_status" -eq 0 ]; then
+        run_container "$@" || container_status=$?
+    fi
+else
+    run_container "$@" || container_status=$?
+fi
+exec 7>&-
+prune_parse_caches || echo "warning: could not prune BitBake parse caches of $KAS_BUILD_DIR" >&2
+prune_buildstats || echo "warning: could not prune buildstats of $KAS_BUILD_DIR" >&2
+prune_sstate || echo "warning: could not prune the sstate cache" >&2
+exit "$container_status"

@@ -1,0 +1,103 @@
+Subject: [PATCH] riscv: describe NanoKVM PCIe optional SDIO power sequencing
+
+Upstream-Status: Inappropriate [NanoKVM shared-image board selection]
+
+Cube Lite/Full use LicheeRV Nano E. PCIe offers optional Wi-Fi; leave the
+shared node disabled until the early board fixup identifies PCIe. A module
+may be absent, and no card-detect signal is routed, so use broken-cd rather
+than non-removable. GPIOA26 supplies the active-low module reset.
+Map the six SD1 pads and reset pad as two exact register windows so
+pinctrl debug reads cannot touch reserved MMIO. Hold the host functional
+clock through devres while the controller is bound.
+
+Official matrix: https://wiki.sipeed.com/hardware/en/kvm/NanoKVM_PCIe/introduction.html
+Schematic: https://dl.sipeed.com/fileList/KVM/KVM_PCIE/HDK/01_Schematic/SCH_nanoKVM_PCIE_3105D_2025-12-19.pdf
+
+--- a/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
++++ b/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
+@@ -250,8 +250,53 @@
+ 	};
+ 	*/
+ 
++        /* Map only the seven real pads; never expose reserved MMIO. */
++        wifi_sdio_mux: pinctrl@30010d0 {
++                compatible = "pinctrl-single";
++                reg = <0x0 0x030010d0 0x0 0x18>;
++                #pinctrl-cells = <1>;
++                pinctrl-single,register-width = <32>;
++                pinctrl-single,function-mask = <0x7>;
++
++                wifi_sdio_pins: wifi-sdio-pins {
++                        pinctrl-single,pins = <
++                                0x00 0x0 /* SD1_D3 */
++                                0x04 0x0 /* SD1_D2 */
++                                0x08 0x0 /* SD1_D1 */
++                                0x0c 0x0 /* SD1_D0 */
++                                0x10 0x0 /* SD1_CMD */
++                                0x14 0x0 /* SD1_CLK */
++                        >;
++                };
++        };
++
++        wifi_reset_mux: pinctrl@300104c {
++                compatible = "pinctrl-single";
++                reg = <0x0 0x0300104c 0x0 0x4>;
++                #pinctrl-cells = <1>;
++                pinctrl-single,register-width = <32>;
++                pinctrl-single,function-mask = <0x7>;
++
++                wifi_reset_pin: wifi-reset-pin {
++                        pinctrl-single,pins = <0x0 0x3>; /* GPIOA26 */
++                };
++        };
++
++        /* GPIOA26 is WL_REG_ON/WL_PWR on the optional PCIe module. */
++        wifi_pwrseq: wifi-pwrseq {
++                compatible = "mmc-pwrseq-simple";
++                pinctrl-names = "default";
++                pinctrl-0 = <&wifi_reset_pin>;
++                reset-gpios = <&porta 26 GPIO_ACTIVE_LOW>;
++                post-power-on-delay-ms = <200>;
++                power-off-delay-us = <50000>;
++                status = "disabled";
++        };
++
+         wifisd:wifi-sd@4320000 {
+                 compatible = "cvitek,cv181x-sdio";
++                pinctrl-names = "default";
++                pinctrl-0 = <&wifi_sdio_pins>;
+                 bus-width = <4>;
+                 reg = <0x0 0x4320000 0x0 0x1000>;
+                 reg_names = "core_mem";
+@@ -270,12 +315,17 @@
+                 //max-frequency = <5000000>; // 5Mhz
+                 64_addressing;
+                 reset_tx_rx_phy;
+-                non-removable;
++                /* PCIe Wi-Fi is optional and has no card-detect line. */
++                broken-cd;
++                cap-sdio-irq;
++                mmc-pwrseq = <&wifi_pwrseq>;
++                clocks = <&clk CV181X_CLK_SD1>;
+                 pll_index = <0x7>;
+                 pll_reg = <0x300207C>;
+                 no-mmc;
+                 no-sd;
+-                status = "okay";
++                /* Enabled by the early PCIe board fixup only. */
++                status = "disabled";
+                 interrupts = <38 IRQ_TYPE_LEVEL_HIGH>;
+                 interrupt-parent = <&plic0>;
+         };
+diff --git a/drivers/mmc/host/cvitek/sdhci-cv181x.c b/drivers/mmc/host/cvitek/sdhci-cv181x.c
+--- a/drivers/mmc/host/cvitek/sdhci-cv181x.c
++++ b/drivers/mmc/host/cvitek/sdhci-cv181x.c
+@@ -1279,7 +1279,7 @@ static int sdhci_cvi_probe(struct platform_device *pdev)
+ 	cvi_host->host = host;
+ 	cvi_host->mmc = host->mmc;
+ 	cvi_host->pdev = pdev;
+-	cvi_host->clk = devm_clk_get_optional(&pdev->dev, NULL);
++	cvi_host->clk = devm_clk_get_optional_enabled(&pdev->dev, NULL);
+ 	if (IS_ERR(cvi_host->clk)) {
+ 		ret = dev_err_probe(&pdev->dev, PTR_ERR(cvi_host->clk),
+ 				    "failed to get SD/MMC input clock\n");

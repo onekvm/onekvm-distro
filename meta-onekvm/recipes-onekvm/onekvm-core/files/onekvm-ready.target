@@ -1,0 +1,7 @@
+[Unit]
+Description=OneKVM fully started
+Requires=onekvm.target
+After=onekvm.target
+
+[Install]
+WantedBy=multi-user.target

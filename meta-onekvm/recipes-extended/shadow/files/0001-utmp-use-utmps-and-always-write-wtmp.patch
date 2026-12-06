@@ -1,0 +1,50 @@
+From: OneKVM <dev@onekvm.local>
+Date: Tue, 25 Aug 2026 08:40:00 +0000
+Subject: [PATCH] utmp: talk to utmps and always write wtmp
+
+musl stubs _PATH_UTMP/_PATH_WTMP to /dev/null/*. With PAM, shadow
+skips updwtmpx() and expects pam_lastlog, which this image does not
+install. Serial console login then never appears in w/last.
+
+When compiled against utmps, remap the stub paths and always call
+updwtmpx() so ttyS0 logins hit utmpd/wtmpd.
+
+Upstream-Status: Inappropriate [musl + utmps]
+
+Signed-off-by: OneKVM <dev@onekvm.local>
+---
+ lib/utmp.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/lib/utmp.c b/lib/utmp.c
+--- a/lib/utmp.c
++++ b/lib/utmp.c
+@@ -39,6 +39,13 @@
+ #include "string/strdup/strdup.h"
+ #include "string/strdup/strndup.h"
+ 
++#ifdef UTMPS_UTMPX_H
++# undef _PATH_UTMP
++# define _PATH_UTMP UTMPX_FILE
++# undef _PATH_WTMP
++# define _PATH_WTMP WTMPX_FILE
++#endif
++
+ #ident "$Id$"
+ 
+ 
+@@ -371,10 +378,10 @@ setutmp(struct utmpx *ut)
+ 	}
+ 	endutxent();
+ 
+-#if !defined(USE_PAM)
+-	/* This is done by pam_lastlog */
++#if defined(UTMPS_UTMPX_H) || !defined(USE_PAM)
++	/* No pam_lastlog on this image; utmps still needs the wtmp record. */
+ 	updwtmpx(_PATH_WTMP, ut);
+ #endif
+ 
+ 	return err;
+ }
+-- 
+2.47.0

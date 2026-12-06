@@ -1,0 +1,36 @@
+From: OneKVM <dev@onekvm.org>
+Subject: [PATCH] overlayroot: optionally isolate A/B uppers and share app data
+
+Upstream-Status: Inappropriate [OneKVM Pro SD persistent layout]
+
+Pro SD opts in explicitly. Existing machines keep their current layout.
+
+--- a/overlayroot
++++ b/overlayroot
+@@ -39,6 +39,15 @@
+ UPPER_DIR="${RWMOUNT}/upper"
+ WORK_DIR="${RWMOUNT}/work"
+ 
++case "${bootparam_overlayrootisolated}" in
++    A|B)
++        UPPER_DIR="${RWMOUNT}/slots/${bootparam_overlayrootisolated}/upper"
++        WORK_DIR="${RWMOUNT}/slots/${bootparam_overlayrootisolated}/work"
++        ;;
++    '') ;;
++    *) fatal "Invalid isolated overlay slot" ;;
++esac
++
+ MODULES_DIR=/init.d
+ 
+ # Something went wrong, make sure / is mounted as read only anyway.
+@@ -119,4 +128,10 @@
+ mount -n --bind ${RWMOUNT}/storage ${NEWROOT}/mnt/storage || \
+     exit_gracefully "initramfs-overlayroot: Binding persistent storage failed"
+ 
++if [ -n "${bootparam_overlayrootisolated}" ]; then
++    mkdir -p ${RWMOUNT}/shared-data ${NEWROOT}/data
++    mount -n --bind ${RWMOUNT}/shared-data ${NEWROOT}/data || \
++        exit_gracefully "initramfs-overlayroot: Binding shared data failed"
++fi
++
+ exec switch_root ${NEWROOT}/ ${bootparam_init:-/sbin/init} || exit_gracefully "Couldn't switch_root into overlay"

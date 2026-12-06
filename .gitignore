@@ -1,0 +1,14 @@
+# 本机状态与构建产物
+__pycache__/
+/.oe/
+/.env
+/build.conf
+/build.*.conf
+bitbake-cookerdaemon.log
+*.img
+*.img.xz
+*.tar.zst
+*.tar.gz
+
+# 本地调试 kas 覆盖（kas/ 之外的根目录 yml）
+/*.yml

@@ -1,0 +1,124 @@
+From: OneKVM
+Subject: [PATCH] usb: dwc2: gadget: restart DDMA non-isoc IN request after BNA
+
+A BNA on a descriptor-DMA interrupt IN endpoint disables the endpoint while
+the request stays queued; nothing restarts it and USB HID writes time out.
+Restart the request when the core consumed none of its descriptors, at most
+three times in a row so a persistent BNA cannot keep the hard IRQ busy.
+ddma_bna_recover (default Y) allows A/B; counters expose events/restarts/giveups.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/usb/dwc2/core.h b/drivers/usb/dwc2/core.h
+index 86bc85888570e..853b37fe8065e 100644
+--- a/drivers/usb/dwc2/core.h
++++ b/drivers/usb/dwc2/core.h
+@@ -152,6 +152,7 @@ struct dwc2_hsotg_ep {
+ 	dma_addr_t		desc_list_dma;
+ 	struct dwc2_dma_desc	*desc_list;
+ 	u8			desc_count;
++	u8			bna_retries;
+ 
+ 	unsigned int		next_desc;
+ 	unsigned int		compl_desc;
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index 1281cd52deb65..ddc6cf20eef49 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -34,6 +34,30 @@
+ #include "core.h"
+ #include "hw.h"
+ 
++/*
++ * Descriptor DMA: a BNA on a non-isochronous IN endpoint disables it while
++ * the queued request is still owned by the driver.  Nothing else restarts
++ * that request, so the endpoint stays idle until the function is reset.
++ */
++static bool ddma_bna_recover = true;
++module_param(ddma_bna_recover, bool, 0644);
++MODULE_PARM_DESC(ddma_bna_recover,
++		 "Restart an unprocessed non-isochronous IN request after BNA");
++
++static unsigned int ddma_bna_events;
++module_param(ddma_bna_events, uint, 0444);
++MODULE_PARM_DESC(ddma_bna_events, "Non-isochronous BNA interrupts seen");
++
++static unsigned int ddma_bna_restarts;
++module_param(ddma_bna_restarts, uint, 0444);
++MODULE_PARM_DESC(ddma_bna_restarts, "Non-isochronous IN requests restarted after BNA");
++
++/* Consecutive restarts of one request; bounds work done in the hard IRQ. */
++#define DDMA_BNA_MAX_RETRIES	3
++static unsigned int ddma_bna_giveups;
++module_param(ddma_bna_giveups, uint, 0444);
++MODULE_PARM_DESC(ddma_bna_giveups, "BNA restarts skipped after repeated BNA on one request");
++
+ /* conversion functions */
+ static inline struct dwc2_hsotg_req *our_req(struct usb_request *req)
+ {
+@@ -2157,6 +2181,7 @@ static void dwc2_hsotg_complete_request(struct dwc2_hsotg *hsotg,
+ 	dwc2_hsotg_handle_unaligned_buf_complete(hsotg, hs_ep, hs_req);
+ 
+ 	hs_ep->req = NULL;
++	hs_ep->bna_retries = 0;
+ 	list_del_init(&hs_req->queue);
+ 
+ 	/*
+@@ -3380,6 +3405,48 @@ static void dwc2_gadget_handle_nak(struct dwc2_hsotg_ep *hs_ep)
+ 		dwc2_gadget_start_next_request(hs_ep);
+ }
+ 
++/**
++ * dwc2_gadget_handle_nonisoc_bna - recover a DDMA non-ISOC IN endpoint
++ * @hs_ep: The endpoint which reported BNA.
++ *
++ * The core disables the endpoint on BNA.  Restart the current request only
++ * when the core consumed nothing: DMA still points at the chain head and
++ * every descriptor is host-ready, so no byte is sent twice.
++ */
++static void dwc2_gadget_handle_nonisoc_bna(struct dwc2_hsotg_ep *hs_ep)
++{
++	struct dwc2_hsotg *hsotg = hs_ep->parent;
++	struct dwc2_hsotg_req *hs_req = hs_ep->req;
++	unsigned int idx = hs_ep->index;
++	u32 ctrl, dma;
++	int i;
++
++	ddma_bna_events++;
++	if (!ddma_bna_recover || !idx || !hs_ep->dir_in || !hs_req)
++		return;
++
++	ctrl = dwc2_readl(hsotg, DIEPCTL(idx));
++	dma = dwc2_readl(hsotg, DIEPDMA(idx));
++	if (ctrl & (DXEPCTL_EPENA | DXEPCTL_STALL) ||
++	    dma != (u32)hs_ep->desc_list_dma || !hs_ep->desc_count)
++		return;
++
++	for (i = 0; i < hs_ep->desc_count; i++)
++		if ((hs_ep->desc_list[i].status & DEV_DMA_BUFF_STS_MASK) !=
++		    (DEV_DMA_BUFF_STS_HREADY << DEV_DMA_BUFF_STS_SHIFT))
++			return;
++
++	if (hs_ep->bna_retries >= DDMA_BNA_MAX_RETRIES) {
++		ddma_bna_giveups++;
++		return;
++	}
++	hs_ep->bna_retries++;
++	ddma_bna_restarts++;
++	dev_dbg(hsotg->dev, "%s: BNA, restarting request (DIEPCTL=0x%08x)\n",
++		hs_ep->name, ctrl);
++	dwc2_hsotg_start_req(hsotg, hs_ep, hs_req, true);
++}
++
+ /**
+  * dwc2_hsotg_epint - handle an in/out endpoint interrupt
+  * @hsotg: The driver state
+@@ -3522,6 +3589,8 @@ static void dwc2_hsotg_epint(struct dwc2_hsotg *hsotg, unsigned int idx,
+ 			dwc2_gadget_isoc_out_restart(hs_ep);
+ 		else if (hs_ep->isochronous)
+ 			dwc2_gadget_handle_isoc_bna(hs_ep);
++		else if (using_desc_dma(hsotg))
++			dwc2_gadget_handle_nonisoc_bna(hs_ep);
+ 	}
+ 
+ 	if (dir_in && !hs_ep->isochronous) {

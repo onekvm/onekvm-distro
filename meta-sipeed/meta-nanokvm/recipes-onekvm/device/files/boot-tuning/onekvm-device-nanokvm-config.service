@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare NanoKVM persistent configuration
+DefaultDependencies=no
+Requires=onekvm-device-nanokvm-storage.service
+After=onekvm-device-nanokvm-storage.service
+Before=onekvm-network-config-prepare.service onekvm-persistence.service network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/onekvm/prepare-device-nanokvm-config
+RemainAfterExit=yes

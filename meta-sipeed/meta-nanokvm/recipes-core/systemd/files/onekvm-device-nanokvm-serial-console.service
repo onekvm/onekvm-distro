@@ -1,0 +1,30 @@
+[Unit]
+Description=NanoKVM serial console on ttyS0
+# The single core is fully busy until OneKVM is up; the login can wait.
+After=systemd-user-sessions.service getty-pre.target onekvm-ready.target
+Before=getty.target rescue.service
+Conflicts=rescue.service
+IgnoreOnIsolate=yes
+
+[Service]
+ExecStart=-/sbin/agetty -o '-- \\u' --noreset --noclear --keep-baud 115200,57600,38400,9600 - vt100
+Type=idle
+# During boot only use CPU time that Core and the first Web login leave idle.
+StartupCPUWeight=idle
+Restart=always
+UtmpIdentifier=ttyS0
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/ttyS0
+# Fixed terminal type and size: otherwise systemd queries the line on every
+# start and stop and waits for replies that a serial line rarely sends.
+Environment=TERM=vt100
+TTYRows=24
+TTYColumns=80
+TTYReset=yes
+TTYVHangup=yes
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+
+[Install]
+WantedBy=getty.target

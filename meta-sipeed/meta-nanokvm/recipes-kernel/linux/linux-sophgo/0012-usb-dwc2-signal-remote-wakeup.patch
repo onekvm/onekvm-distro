@@ -1,0 +1,77 @@
+From: OneKVM
+Subject: [PATCH] usb: dwc2: gadget: signal remote wakeup
+
+DWC2 had no usb_gadget_ops.wakeup, so usb_gadget_wakeup() and writes to the
+UDC srp attribute returned -EOPNOTSUPP. A keyboard gadget on SG2002 could not
+wake a host that had suspended the bus, for example a sleeping Mac.
+
+Signal resume when the host allowed remote wakeup and the bus is in L2, with
+or without clock gating, and drive it for 2 ms as USB 2.0 7.1.7.7 requires.
+Partial power down and hibernation restore registers on exit and stay
+unsupported.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index ddc6cf20eef49..9c1f2fce94947 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -5224,8 +5224,58 @@ static void dwc2_gadget_set_speed(struct usb_gadget *g, enum usb_device_speed sp
+ 	spin_unlock_irqrestore(&hsotg->lock, flags);
+ }
+ 
++/**
++ * dwc2_hsotg_wakeup - signal remote wakeup to a host that suspended the bus
++ * @gadget: The usb gadget state
++ *
++ * Without this operation usb_gadget_wakeup() returns -EOPNOTSUPP, so a
++ * keyboard gadget cannot wake a sleeping host. Suspend with or without
++ * clock gating is handled. Partial power down and hibernation restore
++ * registers on exit and are left unsupported.
++ */
++static int dwc2_hsotg_wakeup(struct usb_gadget *gadget)
++{
++	struct dwc2_hsotg *hsotg = to_hsotg(gadget);
++	unsigned long flags;
++	int ret = 0;
++
++	spin_lock_irqsave(&hsotg->lock, flags);
++	if (!hsotg->remote_wakeup_allowed || hsotg->lx_state != DWC2_L2) {
++		ret = -EINVAL;
++		goto unlock;
++	}
++	if (hsotg->in_ppd || hsotg->hibernated) {
++		ret = -EOPNOTSUPP;
++		goto unlock;
++	}
++
++	dev_dbg(hsotg->dev, "signalling remote wakeup\n");
++	if (hsotg->bus_suspended) {
++		/* Restarts the clocks and sets DCTL.RmtWkUpSig. */
++		dwc2_gadget_exit_clock_gating(hsotg, 1);
++	} else {
++		dwc2_set_bit(hsotg, DCTL, DCTL_RMTWKUPSIG);
++		hsotg->lx_state = DWC2_L0;
++		call_gadget(hsotg, resume);
++	}
++	spin_unlock_irqrestore(&hsotg->lock, flags);
++
++	/*
++	 * USB 2.0 section 7.1.7.7 requires the device to drive resume signaling
++	 * for 1 to 15 ms. The host then continues it and resumes the bus.
++	 */
++	mdelay(2);
++
++	spin_lock_irqsave(&hsotg->lock, flags);
++	dwc2_clear_bit(hsotg, DCTL, DCTL_RMTWKUPSIG);
++unlock:
++	spin_unlock_irqrestore(&hsotg->lock, flags);
++	return ret;
++}
++
+ static const struct usb_gadget_ops dwc2_hsotg_gadget_ops = {
+ 	.get_frame	= dwc2_hsotg_gadget_getframe,
++	.wakeup			= dwc2_hsotg_wakeup,
+ 	.set_selfpowered	= dwc2_hsotg_set_selfpowered,
+ 	.udc_start		= dwc2_hsotg_udc_start,
+ 	.udc_stop		= dwc2_hsotg_udc_stop,

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Run before mounting the root overlay, while its upperdir is still offline.
+set -eu
+readonly_root=$1
+writable_root=$2
+upper=$3
+slot=${4:-shared}
+case "$slot" in A|B|shared|'') ;; *) echo 'invalid module overlay slot' >&2; exit 1 ;; esac
+slot=${slot:-shared}
+
+metadata=$readonly_root/usr/share/onekvm/kernel-magic
+[ -f "$metadata" ] || exit 0
+magic=$(cat "$metadata")
+hash=${magic#sha256:}
+case "$hash" in ''|*[!0-9a-f]*) echo 'invalid image kernel magic' >&2; exit 1 ;; esac
+[ "$magic" = "sha256:$hash" ] && [ "${#hash}" -eq 64 ] || {
+    echo 'invalid image kernel magic' >&2; exit 1;
+}
+marker=$upper/.onekvm-kernel-magic
+previous=
+if [ -f "$marker" ]; then previous=$(cat "$marker"); fi
+# Refresh image-owned application overrides before mounting the upper. This
+# cannot depend on the target slot's opkg marker: that slot may have been used
+# before while a different image last changed the shared writable files.
+if [ -f "$readonly_root/usr/share/onekvm/build-id" ]; then
+    /usr/lib/onekvm/initramfs-image-overlay "$readonly_root" "$writable_root" "$upper"
+fi
+[ "$previous" != "$magic" ] || exit 0
+
+# Kernel modules and their indexes may have been installed outside updates/.
+# Preserve that old upper subtree for diagnostics, but never auto-import it
+# into another kernel build. Configuration and application data stay intact.
+if [ -e "$upper/usr/lib/modules" ]; then
+    previous_hash=${previous#sha256:}
+    case "$previous_hash" in ''|*[!0-9a-f]*) previous_hash=unknown ;; esac
+    [ "${#previous_hash}" -eq 64 ] || previous_hash=unknown
+    archive=$writable_root/onekvm-kernel-module-overlays/$slot/$previous_hash
+    suffix=0
+    while [ -e "$archive.$suffix" ]; do suffix=$((suffix + 1)); done
+    archive=$archive.$suffix
+    mkdir -p "$archive"
+    mv "$upper/usr/lib/modules" "$archive/modules"
+    # The new marker must never reach disk before the old tree is isolated.
+    sync
+    echo "OneKVM: isolated previous kernel module overlay in $archive"
+fi
+mkdir -p "$upper"
+printf '%s\n' "$magic" >"$marker.tmp"
+mv -f "$marker.tmp" "$marker"

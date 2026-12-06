@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OneKVM Project <dev@onekvm.local>
+Date: Mon, 16 Nov 2026 19:00:03 +0800
+Subject: [PATCH] opkg.py: hash each package once
+
+opkg-make-index --checksum md5 --checksum sha256 read every package
+twice, 1 KiB at a time, once for each checksum. OpenEmbedded indexes a
+fresh feed of every package an image depends on in each do_rootfs, so
+the reads add up to gigabytes per image. Compute both checksums in one
+pass with 1 MiB reads.
+
+Upstream-Status: Pending
+---
+ opkg.py | 40 +++++++++++++++-------------------------
+ 1 file changed, 15 insertions(+), 25 deletions(-)
+
+diff --git a/opkg.py b/opkg.py
+index e5a65dd..e905534 100644
+--- a/opkg.py
++++ b/opkg.py
+@@ -217,43 +217,33 @@ class Package(object):
+ 
+     def __getattr__(self, name):
+         if name == "md5":
+-            self._computeFileMD5()
++            self._computeFileHashes()
+             return self.md5
+         elif name == "sha256":
+-            self._computeFileSHA256()
++            self._computeFileHashes()
+             return self.sha256
+         elif name == 'size':
+             return self._get_file_size()
+         else:
+             raise AttributeError(name)
+ 
+-    def _computeFileMD5(self):
+-        # compute the MD5.
++    def _computeFileHashes(self):
++        # Compute the MD5 and SHA256 together, so a package index that lists
++        # both reads each package once.
+         if not self.fn:
+             self.md5 = 'Unknown'
+-        else:
+-            f = open(self.fn, "rb")
+-            sum = hashlib.md5()
+-            while True:
+-               data = f.read(1024)
+-               if not data: break
+-               sum.update(data)
+-            f.close()
+-            self.md5 = sum.hexdigest()
+-
+-    def _computeFileSHA256(self):
+-        # compute the SHA256.
+-        if not self.fn:
+             self.sha256 = 'Unknown'
+         else:
+-            f = open(self.fn, "rb")
+-            sum = hashlib.sha256()
+-            while True:
+-               data = f.read(1024)
+-               if not data: break
+-               sum.update(data)
+-            f.close()
+-            self.sha256 = sum.hexdigest()
++            md5 = hashlib.md5()
++            sha256 = hashlib.sha256()
++            with open(self.fn, "rb") as f:
++                while True:
++                    data = f.read(1024 * 1024)
++                    if not data: break
++                    md5.update(data)
++                    sha256.update(data)
++            self.md5 = md5.hexdigest()
++            self.sha256 = sha256.hexdigest()
+ 
+     def _get_file_size(self):
+         if not self.fn:

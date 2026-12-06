@@ -1,0 +1,15 @@
+header:
+  version: 21
+  includes:
+    - kas/base.yml
+
+repos:
+  onekvm-distro:
+    layers:
+      meta-sipeed:
+      meta-sipeed/meta-nanokvm-go:
+
+machine: onekvm-nanokvm-go
+distro: onekvm
+target:
+  - virtual/kernel

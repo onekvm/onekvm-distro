@@ -1,0 +1,1 @@
+KERNEL=="onekvm-oled", GROUP="onekvm-extension", MODE="0660", TAG+="systemd"

@@ -1,0 +1,69 @@
+#!/bin/sh
+
+partlabel_enabled() {
+    case "${bootparam_root} ${bootparam_overlayrootrwdev}" in
+        *PARTLABEL=*|*PARTUUID=*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+partlabel_find() {
+    label=${1#PARTLABEL=}
+
+    for sysdev in /sys/class/block/*; do
+        device=/dev/${sysdev##*/}
+        [ -b "$device" ] || continue
+        if grep -F -x -q "PARTNAME=$label" "$sysdev/uevent"; then
+            printf '%s\n' "$device"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+partlabel_resolve() {
+    case "$1" in
+        PARTLABEL=*) partlabel_find "$1" ;;
+        PARTUUID=*)
+            # initramfs has devtmpfs, but no udev to create by-partuuid links.
+            # Pass the real device to both rootfs and overlayroot modules.
+            device=$(blkid -t "$1" -o device 2>/dev/null) || return 1
+            case "$device" in
+                /dev/*)
+                    [ "$(printf '%s\n' "$device" | wc -l)" -eq 1 ] || return 1
+                    [ -b "$device" ] || return 1
+                    printf '%s\n' "$device" ;;
+                *) return 1 ;;
+            esac ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+partlabel_run() {
+    delay=${bootparam_rootdelay:-1}
+    timeout=${bootparam_roottimeout:-5}
+    elapsed=0
+
+    while :; do
+        pending=false
+
+        if resolved=$(partlabel_resolve "$bootparam_root"); then
+            bootparam_root=$resolved
+        else
+            pending=true
+        fi
+
+        if resolved=$(partlabel_resolve "$bootparam_overlayrootrwdev"); then
+            bootparam_overlayrootrwdev=$resolved
+        else
+            pending=true
+        fi
+
+        [ "$pending" = false ] && return 0
+        [ "$elapsed" -ge "$timeout" ] && return 0
+
+        sleep "$delay"
+        elapsed=$((elapsed + delay))
+    done
+}

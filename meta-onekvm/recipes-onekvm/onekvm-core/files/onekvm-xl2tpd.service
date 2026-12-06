@@ -1,0 +1,26 @@
+[Unit]
+Description=OneKVM L2TP clients
+# onekvm.service writes one xl2tpd configuration for all L2TP clients, then
+# enables and starts this unit, or disables and stops it. Outside Core's
+# sandbox, pppd gets the privileges it needs, and the tunnels survive a Core
+# restart. xl2tpd dials every client at start and redials dropped links.
+ConditionPathExists=/etc/onekvm/vpn/l2tp/xl2tpd.conf
+ConditionFileIsExecutable=/usr/sbin/xl2tpd
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/xl2tpd -D -c /etc/onekvm/vpn/l2tp/xl2tpd.conf -p /run/xl2tpd/xl2tpd.pid -C /run/xl2tpd/l2tp-control
+RuntimeDirectory=xl2tpd
+# On SIGTERM xl2tpd skips StopCCN unless it uses kernel L2TP; SIGINT closes
+# every tunnel. It exits with 1 after either signal, and also when a server
+# name does not resolve yet at boot, so 1 counts as success for a stop and
+# still restarts an unexpected exit.
+KillSignal=SIGINT
+SuccessExitStatus=1
+Restart=on-failure
+RestartForceExitStatus=1
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

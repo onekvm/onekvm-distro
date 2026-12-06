@@ -1,0 +1,84 @@
+name: OE x86_64 acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "oe-x86-*"
+
+concurrency:
+  group: oe-x86-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    name: Build and full QEMU acceptance
+    # Only maintainers start this job (manual dispatch or a release tag). The
+    # runner holds private sources, so it serves this repository alone and
+    # fork pull request workflows need approval (README.md, GitHub Actions).
+    if: github.repository == 'onekvm/onekvm-distro'
+    runs-on: [self-hosted, Linux, X64, onekvm-oe-x86]
+    timeout-minutes: 720
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out distribution
+        uses: actions/checkout@v4
+        with:
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Verify runner prerequisites
+        working-directory: workspace/onekvm-distro
+        env:
+          ONEKVM_WORKSPACE_DIR: ${{ vars.ONEKVM_CI_WORKSPACE }}
+        run: |
+          test -c /dev/kvm
+          test -w /dev/kvm
+          docker info >/dev/null 2>&1 || podman info >/dev/null
+          available_kib=$(df -Pk . | awk 'NR == 2 { print $4 }')
+          test "$available_kib" -ge 83886080
+          test -n "$ONEKVM_WORKSPACE_DIR" || {
+            echo "Set ONEKVM_CI_WORKSPACE to the runner's OneKVM source workspace."
+            exit 1
+          }
+          test -r "$ONEKVM_WORKSPACE_DIR/meta-onekvm-private/conf/layer.conf"
+          for repo in onekvm-core onekvm-ui onekvm-virtual-target onekvm-system-lifecycle; do
+            git -C "$ONEKVM_WORKSPACE_DIR/$repo" rev-parse --git-dir >/dev/null
+          done
+          while IFS='|' read -r key repo url commit rest; do
+            case "$key" in ''|'#'*) continue ;; esac
+            if ! git -C "$ONEKVM_WORKSPACE_DIR/$repo" cat-file -e "$commit^{commit}"; then
+              echo "Required component commit is missing: $repo $commit"
+              exit 1
+            fi
+          done < kas/components.lock
+
+      - name: Build and run complete acceptance matrix
+        working-directory: workspace/onekvm-distro
+        env:
+          ONEKVM_RELEASE_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          ONEKVM_WORKSPACE_DIR: ${{ vars.ONEKVM_CI_WORKSPACE }}
+          ONEKVM_COMPONENT_LOCAL_MIRROR: "1"
+          ONEKVM_DISABLE_DEV_REPOS: "1"
+        run: make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 all
+
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: onekvm-oe-x86-${{ github.run_id }}-${{ github.run_attempt }}
+          path: workspace/onekvm-distro/.oe/release/ci-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onekvm-oe-x86-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            workspace/onekvm-distro/.oe/test-results/
+            !workspace/onekvm-distro/.oe/test-results/**/*.qcow2
+            !workspace/onekvm-distro/.oe/test-results/**/*.raucb
+          if-no-files-found: ignore

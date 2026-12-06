@@ -1,0 +1,4 @@
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-go-kernel.yml

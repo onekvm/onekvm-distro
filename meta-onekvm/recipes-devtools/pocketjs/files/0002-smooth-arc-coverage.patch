@@ -1,0 +1,56 @@
+From e98d3624c0d045c4421886c09a0641b3314b1729 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Wed, 21 Oct 2026 21:10:07 +0800
+Subject: [PATCH 2/5] fix(render): smooth arc coverage with 4x4 sampling
+
+Improve coverage at the edges of small arcs used in the screen UI.
+
+Origin: OneKVM PocketJS commit e98d3624c0d045c4421886c09a0641b3314b1729
+Upstream-Status: Pending
+
+---
+ engine/core/src/draw.rs | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/engine/core/src/draw.rs b/engine/core/src/draw.rs
+index 84cf0de2..52252602 100644
+--- a/engine/core/src/draw.rs
++++ b/engine/core/src/draw.rs
+@@ -1508,7 +1508,7 @@ impl<'a> Walker<'a> {
+     }
+ 
+     /// Rasterize an annular sector ("stroke arc" with round caps) as
+-    /// alpha-covered RECT runs — deterministic 2x2 supersampled coverage.
++    /// alpha-covered RECT runs — deterministic 4x4 supersampled coverage.
+     /// Axis-aligned worlds only; rotation belongs in arcStart.
+     fn emit_arc(
+         &self,
+@@ -1612,7 +1612,7 @@ impl<'a> Walker<'a> {
+                 if cov == 0 || end <= start {
+                     return;
+                 }
+-                let c = scale_alpha(color, cov as f32 / 4.0);
++                let c = scale_alpha(color, cov as f32 / 16.0);
+                 if alpha(c) == 0 {
+                     return;
+                 }
+@@ -1634,9 +1634,13 @@ impl<'a> Walker<'a> {
+                     continue;
+                 }
+                 let mut cov = 0u32;
+-                for (ox, oy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+-                    if covered(col as f32 + ox, row as f32 + oy) {
+-                        cov += 1;
++                for iy in 0..4 {
++                    for ix in 0..4 {
++                        let ox = (ix as f32 + 0.5) / 4.0;
++                        let oy = (iy as f32 + 0.5) / 4.0;
++                        if covered(col as f32 + ox, row as f32 + oy) {
++                            cov += 1;
++                        }
+                     }
+                 }
+                 if cov != run_cov {
+-- 
+2.47.3
+

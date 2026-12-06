@@ -1,0 +1,64 @@
+#!/bin/sh
+
+prosd_enabled() {
+    case "${bootparam_root}" in
+        PARTUUID=4f4b5650-02|PARTUUID=4f4b5650-03) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+prosd_run() {
+    # Resolve the whole SD by partition identity and require the exact layout.
+    # Never pick an MMC device by enumeration order or format an unknown disk.
+    data=
+    count=0
+    while [ -z "$data" ] && [ "$count" -lt 100 ]; do
+        data=$(blkid -t PARTUUID=4f4b5650-04 -o device 2>/dev/null)
+        [ -n "$data" ] && break
+        sleep 0.1
+        count=$((count + 1))
+    done
+    case "$data" in
+        /dev/mmcblk[0-9]p4) ;;
+        *) fatal "Pro SD userdata partition missing or ambiguous" ;;
+    esac
+    disk=${data%p4}
+    name=${disk#/dev/}
+    [ "$(cat /sys/class/block/$name/device/type)" = SD ] ||
+        fatal "Pro SD layout is not on an SD card"
+    for spec in '1 2048 262144' '2 264192 262144' '3 526336 262144'; do
+        set -- $spec
+        [ "$(cat /sys/class/block/${name}p$1/start)" = "$2" ] &&
+        [ "$(cat /sys/class/block/${name}p$1/size)" = "$3" ] ||
+            fatal "Unexpected Pro SD partition $1 layout"
+    done
+    start=788480
+    [ "$(cat /sys/class/block/${name}p4/start)" = "$start" ] ||
+        fatal "Unexpected Pro SD userdata offset"
+    [ "$(blkid -p -s TYPE -o value "$data")" = ext4 ] ||
+        fatal "Pro SD userdata is not ext4; refusing to format"
+    sectors=$(cat /sys/class/block/$name/size)
+    target=$((sectors - start))
+    current=$(cat /sys/class/block/${name}p4/size)
+    [ "$target" -ge "$current" ] && [ "$current" -ge 131072 ] ||
+        fatal "Invalid Pro SD userdata size"
+    if [ "$current" -lt "$target" ]; then
+        printf 'start=%s, size=%s, type=83\n' "$start" "$target" |
+            sfdisk --no-reread --no-tell-kernel -N 4 "$disk" ||
+            fatal "Pro SD userdata partition expansion failed"
+        partx -u --nr 4 "$disk" || fatal "Pro SD partition refresh failed"
+    fi
+    # Repeat after an interrupted first boot; never assume partition and
+    # filesystem growth completed together.
+    e2fsck -pf "$data"
+    result=$?
+    [ "$result" -le 1 ] || fatal "Pro SD userdata filesystem check failed"
+    # This board has no initialized wall clock before switch_root. Even a
+    # successful fsck may have lastcheck < the previous mount timestamp.
+    # Force resize only after the full, successful offline fsck above.
+    resize2fs -f "$data" || fatal "Pro SD userdata filesystem expansion failed"
+    root=$(blkid -t "$bootparam_root" -o device)
+    [ -b "$root" ] || fatal "Pro SD root partition not found"
+    bootparam_root=$root
+    bootparam_overlayrootrwdev=$data
+}

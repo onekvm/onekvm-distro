@@ -1,0 +1,13 @@
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-sd.yml
+
+# Images predating built-in device-mapper support cannot mount a verity bundle.
+# Build a signed plain bundle once to bootstrap them onto a verity-capable kernel.
+target:
+  - onekvm-nanokvm-bundle
+
+local_conf_header:
+  nanokvm-bootstrap-plain: |
+    RAUC_BUNDLE_FORMAT:pn-onekvm-nanokvm-bundle = "plain"

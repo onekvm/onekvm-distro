@@ -1,0 +1,51 @@
+From 3d8147c46888a95d45f17e65975a9e2197b4970b Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 04:20:39 +0800
+Subject: board: nanokvm-go: boot without delay, recover from the prompt
+
+A 2 s autoboot delay made every reboot slower. With bootdelay 0 U-Boot
+still checks the serial console once, so a key sent from power-on stops
+it at the prompt.
+
+Enable FAT write support: fatwrite can put back uboot.bin or a slot image
+from a copy on the card, without taking the card out. loady was already
+built in for serial uploads.
+
+Upstream-Status: Pending
+---
+
+diff --git a/configs/nanokvm_go_defconfig b/configs/nanokvm_go_defconfig
+index 3af063c3a87..b5f44f3d399 100644
+--- a/configs/nanokvm_go_defconfig
++++ b/configs/nanokvm_go_defconfig
+@@ -13,7 +13,7 @@ CONFIG_BOARD_SIZE_LIMIT=2096128
+ CONFIG_STACK_SIZE=0x100000
+ CONFIG_FIT=y
+ CONFIG_OF_BOARD_SETUP=y
+-CONFIG_BOOTDELAY=2
++CONFIG_BOOTDELAY=0
+ CONFIG_USE_BOOTARGS=y
+ CONFIG_BOOTARGS="console=ttyS3,115200n8 earlycon=uart8250,mmio32,0x06080000"
+ CONFIG_USE_BOOTCOMMAND=y
+@@ -56,3 +56,4 @@ CONFIG_LZ4=y
+ # CONFIG_WATCHDOG_AUTOSTART is not set
+ CONFIG_WDT=y
+ CONFIG_WDT_AXERA=y
++CONFIG_FAT_WRITE=y
+diff --git a/doc/board/sipeed/nanokvm-go.rst b/doc/board/sipeed/nanokvm-go.rst
+index 96c6e9afc5e..4d2f8072e3a 100644
+--- a/doc/board/sipeed/nanokvm-go.rst
++++ b/doc/board/sipeed/nanokvm-go.rst
+@@ -28,6 +28,12 @@ service it in the background: an idle prompt resets the board after
+    => wdt dev watchdog@4840000
+    => wdt stop
+
++``bootdelay`` is 0: U-Boot looks for a key on the serial console once and
++boots straight away without one, so keep sending a key from power-on to
++reach the prompt. There ``fatwrite`` replaces a file on the FAT partition,
++for example ``uboot.bin`` with a copy kept on the card, and ``loady``
++receives a file over the serial line.
++
+ The ST7789P3 panel shows the OneKVM logo and a boot bar. Linux keeps the
+ logo: U-Boot adds ``onekvm,boot-logo`` to the kernel's panel node.
+

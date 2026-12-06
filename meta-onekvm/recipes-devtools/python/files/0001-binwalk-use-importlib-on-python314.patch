@@ -1,0 +1,80 @@
+From 7d6b89cc2ce4c225b7f88f4a5c56b5c6a0e5a5c2 Mon Sep 17 00:00:00 2001
+From: OneKVM <dev@onekvm.local>
+Date: Thu, 15 Oct 2026 10:40:00 +0800
+Subject: [PATCH] binwalk: replace removed imp module
+
+Python 3.14 removed the deprecated imp module. Binwalk uses
+imp.load_source() for user modules and plugins, so use the supported
+importlib loader API instead.
+
+Upstream-Status: Pending
+---
+ src/binwalk/core/module.py | 11 ++++++++---
+ src/binwalk/core/plugin.py | 12 +++++++++---
+ 2 files changed, 17 insertions(+), 6 deletions(-)
+
+--- a/src/binwalk/core/module.py
++++ b/src/binwalk/core/module.py
+@@ -12,6 +12,7 @@
+ import traceback
+ from copy import copy
+ import binwalk
++import importlib.util
+ import binwalk.core.statuserver
+ import binwalk.core.common
+ import binwalk.core.settings
+@@ -704,14 +705,16 @@
+                 modules[module] = module.PRIORITY
+ 
+         # user-defined modules
+-        import imp
+         user_modules = binwalk.core.settings.Settings().user.modules
+         for file_name in os.listdir(user_modules):
+             if not file_name.endswith('.py'):
+                 continue
+             module_name = file_name[:-3]
+             try:
+-                user_module = imp.load_source(module_name, os.path.join(user_modules, file_name))
++                module_path = os.path.join(user_modules, file_name)
++                module_spec = importlib.util.spec_from_file_location(module_name, module_path)
++                user_module = importlib.util.module_from_spec(module_spec)
++                module_spec.loader.exec_module(user_module)
+             except KeyboardInterrupt as e:
+                 raise e
+             except Exception as e:
+--- a/src/binwalk/core/plugin.py
++++ b/src/binwalk/core/plugin.py
+@@ -1,7 +1,7 @@
+ # Core code for supporting and managing plugins.
+ 
+ import os
+-import imp
++import importlib.util
+ import inspect
+ import binwalk.core.common
+ import binwalk.core.settings
+@@ -180,7 +180,10 @@
+                         module = file_name[:-len(self.MODULE_EXTENSION)]
+ 
+                         try:
+-                            plugin = imp.load_source(module, os.path.join(plugins[key]['path'], file_name))
++                            plugin_path = os.path.join(plugins[key]['path'], file_name)
++                            plugin_spec = importlib.util.spec_from_file_location(module, plugin_path)
++                            plugin = importlib.util.module_from_spec(plugin_spec)
++                            plugin_spec.loader.exec_module(plugin)
+                             plugin_class = self._find_plugin_class(plugin)
+ 
+                             plugins[key]['enabled'][module] = True
+@@ -222,7 +225,9 @@
+                 continue
+ 
+             try:
+-                plugin = imp.load_source(module, file_path)
++                plugin_spec = importlib.util.spec_from_file_location(module, file_path)
++                plugin = importlib.util.module_from_spec(plugin_spec)
++                plugin_spec.loader.exec_module(plugin)
+                 plugin_class = self._find_plugin_class(plugin)
+ 
+                 class_instance = plugin_class(self.parent)
+-- 
+2.39.5

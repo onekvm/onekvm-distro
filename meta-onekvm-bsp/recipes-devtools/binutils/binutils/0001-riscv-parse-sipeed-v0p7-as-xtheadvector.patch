@@ -1,0 +1,69 @@
+From: OneKVM <dev@onekvm.local>
+Date: Wed, 16 Sep 2026 00:25:00 +0800
+Subject: [PATCH] RISC-V: parse Sipeed v0p7 as xtheadvector, not standard V
+
+Sipeed GCC 10 stamps ELF Tag_RISCV_arch as
+rv64i2p0_..._v0p7_zvamo0p7_zvlsseg0p7_xtheadc2p0.  That is T-Head 0.7
+vector (th. encoding), not RVV 1.0.  Upstream parse treats a
+single-letter `v` plus 0.7 as standard `v`, implies zve64d/zve32x, and
+then refuses to merge with objects built as xtheadvector.
+
+Map the old names at parse time so ld/as agree with the hardware:
+
+  v0p7      -> xtheadvector
+  zvamo0p7  -> xtheadzvamo
+  zvlsseg0p7 -> drop (already part of xtheadvector)
+  xtheadc   -> drop (umbrella; scalar xthead is already split)
+
+Standard `v` / `v1p0` is unchanged.
+
+Upstream-Status: Inappropriate [OE-specific: Sipeed C906 vendor objects]
+---
+--- a/bfd/elfxx-riscv.c	2026-09-16 00:27:11.100378411 +0800
++++ b/bfd/elfxx-riscv.c	2026-09-16 00:27:11.108378099 +0800
+@@ -2146,6 +2146,36 @@
+ 	  return NULL;
+ 	}
+ 
++      /* Sipeed GCC 10 recorded T-Head 0.7 as v0p7 / zvamo0p7 / zvlsseg0p7 /
++	 xtheadc, not RVV 1.0.  A single-letter `v` at 0.7 would imply
++	 zve64d/zve32x and then conflict with xtheadvector.  */
++      int consumed = end_of_version - subset;
++      if (strcmp (subset, "v") == 0
++	  && major_version == 0 && minor_version == 7)
++	{
++	  free (subset);
++	  subset = xstrdup ("xtheadvector");
++	  major_version = 1;
++	  minor_version = 0;
++	  class = riscv_get_prefix_class (subset);
++	}
++      else if (strcmp (subset, "zvamo") == 0
++	       && major_version == 0 && minor_version == 7)
++	{
++	  free (subset);
++	  subset = xstrdup ("xtheadzvamo");
++	  major_version = 1;
++	  minor_version = 0;
++	}
++      else if ((strcmp (subset, "zvlsseg") == 0
++		&& major_version == 0 && minor_version == 7)
++	       || strcmp (subset, "xtheadc") == 0)
++	{
++	  p += consumed;
++	  free (subset);
++	  continue;
++	}
++
+       /* Check if the prefixed extension name is well-formed.  */
+       if (class != RV_ISA_CLASS_SINGLE
+ 	  && rps->check_unknown_prefixed_ext
+@@ -2169,7 +2199,7 @@
+       riscv_parse_add_subset (rps, subset,
+ 			      major_version,
+ 			      minor_version, implicit);
+-      p += end_of_version - subset;
++      p += consumed;
+       free (subset);
+ 
+       if (class != RV_ISA_CLASS_SINGLE

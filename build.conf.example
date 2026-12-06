@@ -1,0 +1,40 @@
+# 本机构建配置示例。复制为 build.conf（不进 Git）后按需修改：
+#
+#   cp build.conf.example build.conf
+#   make config show
+#
+# [common] 对所有机型生效；[<机型>] 逐项覆盖 [common]。
+# 优先级：make 命令行 > 环境变量 > [<机型>] > [common] > .env > 默认值。
+# 换用其他文件：make CONF=build.go.conf ...（相对 make 执行目录；
+#   build.<名字>.conf 同样不进 Git）
+# 本次不读任何文件：make CONF= ...
+#
+# 可用设置：
+#   machine = <机型>                       对应 ONEKVM_MACHINE，只能写在 [common]
+#   edition = standard | pro               对应 ONEKVM_EDITION
+#   release_channel = preview | stable     对应 ONEKVM_RELEASE_CHANNEL
+#   component_local_mirror = yes | no      对应 ONEKVM_COMPONENT_LOCAL_MIRROR
+#   debug.<仓库> = <来源>                  调试源码，仓库名同 ONEKVM_DEBUG_WORKTREES
+#
+# 调试源码的来源：
+#   current      工作区中的仓库当前内容（含未提交改动）
+#   <分支>       仓库的本地分支；已有工作树检出该分支时直接使用，否则构建时
+#                在 .oe/worktrees/<仓库>/<分支> 创建工作树
+#   /绝对路径    任意目录
+#   off          在机型段关闭 [common] 中的同名设置
+#
+# 单次命令仍可用 ONEKVM_DEBUG_WORKTREES 追加或覆盖，例如
+#   ONEKVM_DEBUG_WORKTREES=onekvm-ui=feat/x,onekvm-core make build package onekvm-ui
+# 不带 = 的仓库等同 current，=off 关闭配置中的仓库。
+
+[common]
+# machine = onekvm-nanokvm-go
+# component_local_mirror = yes
+
+[onekvm-nanokvm]
+# debug.onekvm-core = current
+
+[onekvm-nanokvm-go]
+# debug.linux-6.18-ax620e = current
+# debug.onekvm-recovery = feat/go-recovery
+# debug.onekvm-ui = feat/go-recovery

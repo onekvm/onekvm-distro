@@ -1,0 +1,11 @@
+[Unit]
+Description=Load NanoKVM touchscreen module
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/modprobe hynitron_touch_new
+ExecStop=/sbin/modprobe -r hynitron_touch_new
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

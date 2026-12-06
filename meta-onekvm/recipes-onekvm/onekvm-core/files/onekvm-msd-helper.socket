@@ -1,0 +1,14 @@
+[Unit]
+Description=OneKVM virtual media helper socket
+# onekvm.service connects here to format and mount drive images and to run
+# the browser ISO NBD device. Each connection starts one short-lived helper.
+Before=onekvm.service
+
+[Socket]
+ListenSequentialPacket=/run/onekvm-msd-helper.sock
+Accept=yes
+SocketMode=0600
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

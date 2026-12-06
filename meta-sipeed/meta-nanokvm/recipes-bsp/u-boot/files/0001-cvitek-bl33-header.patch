@@ -1,0 +1,38 @@
+Upstream-Status: Inappropriate [SG2002 FSBL requires a BL33 header]
+
+FSBL's fiptool rejects a second-stage loader whose header magic is
+not BL33. Prepend that header on the LicheeRV Nano / SG2002 build.
+
+--- a/arch/riscv/cpu/start.S
++++ b/arch/riscv/cpu/start.S
+@@ -39,6 +39,10 @@ secondary_harts_relocation_error:
+ .section .text
+ .globl _start
+ _start:
++#ifdef CONFIG_TARGET_LICHEERV_NANO
++#include <asm/boot0.h>
++_start_real:
++#endif
+ #if CONFIG_IS_ENABLED(RISCV_MMODE)
+ 	csrr	a0, CSR_MHARTID
+ #endif
+--- /dev/null
++++ b/arch/riscv/include/asm/boot0.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __BOOT0_H__
++#define __BOOT0_H__
++
++	j	boot0_skip
++	.balign	4
++	.word	0x33334c42		/* BL33 */
++	.word	0			/* checksum, filled by fiptool */
++	.word	0			/* size, filled by fiptool */
++	.quad	CONFIG_TEXT_BASE
++	.word	0
++	.word	0
++	.balign	4
++boot0_skip:
++
++#endif

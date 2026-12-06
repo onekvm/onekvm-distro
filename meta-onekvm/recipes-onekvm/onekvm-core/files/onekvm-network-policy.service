@@ -1,0 +1,17 @@
+[Unit]
+Description=Apply OneKVM installed network policy
+DefaultDependencies=no
+Requires=onekvm-persistence.service onekvm-firstboot.service
+After=onekvm-persistence.service onekvm-firstboot.service
+Before=onekvm-network-config-prepare.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service onekvm.service network-pre.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/etc/onekvm/network-policy.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/onekvm-cli request system config apply network-policy --prepare
+RemainAfterExit=yes
+UMask=0022
+
+[Install]
+WantedBy=onekvm-pre.target

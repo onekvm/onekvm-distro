@@ -1,0 +1,33 @@
+[Unit]
+Description=OneKVM LAN discovery reporter
+After=network.target onekvm-pre.target onekvm.service
+Wants=onekvm-discovery.timer
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/onekvm-discovery-monitor --state /run/onekvm-discovery/schedule
+RuntimeDirectory=onekvm-discovery
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=15
+User=onekvm-discovery
+Group=onekvm-discovery
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+Also=onekvm-discovery.timer

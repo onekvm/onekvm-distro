@@ -1,0 +1,95 @@
+From 2ae2945fffc26e1a285887739c81ef51d3a06a4e Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 15:13:39 +0800
+Subject: doc: sipeed: describe the NanoKVM Pro
+
+How the Pro boots from either medium, the eMMC regions, the watchdog, the logo and the memory U-Boot and the boot scripts use.
+
+Upstream-Status: Pending
+---
+
+diff --git a/doc/board/sipeed/index.rst b/doc/board/sipeed/index.rst
+index 3518e2d8f4d..f9966322391 100644
+--- a/doc/board/sipeed/index.rst
++++ b/doc/board/sipeed/index.rst
+@@ -7,3 +7,4 @@ Sipeed
+    :maxdepth: 2
+ 
+    maix
++   nanokvm-pro
+diff --git a/doc/board/sipeed/nanokvm-pro.rst b/doc/board/sipeed/nanokvm-pro.rst
+new file mode 100644
+index 00000000000..c9880adb4ec
+--- /dev/null
++++ b/doc/board/sipeed/nanokvm-pro.rst
+@@ -0,0 +1,70 @@
++.. SPDX-License-Identifier: GPL-2.0+
++
++NanoKVM Pro
++===========
++
++The Sipeed NanoKVM Pro Desk and Pro ATX are KVM-over-IP devices built on
++the Axera AX630C (Cortex-A53, 1 GiB DDR). This board runs U-Boot as BL33
++of the OneKVM boot chain, from either medium:
++
++* SD card: the OneKVM SD-first SPL on the eMMC checks ``uboot.bin`` and
++  ``atf.img`` on the card's FAT partition, loads both and has BL31 enter
++  U-Boot at EL2, so Linux can run KVM guests.
++* eMMC: the factory SPL loads U-Boot from the eMMC and BL31 enters it at
++  EL1.
++
++Either way U-Boot is loaded with its 1 KiB header at ``0x5c000000`` and
++runs in place at ``0x5c000400`` (``CONFIG_SKIP_RELOCATE``). The SPL tells
++U-Boot which medium it came from, and U-Boot runs ``onekvm_sd_boot`` or
++``onekvm_emmc_boot``: each reads ``boot.scr``, a legacy script image of at
++most 64 KiB, from the first FAT partition of the SD card (``mmc 1:1``) or
++of the eMMC (``mmc 0:1``) and runs it. The script loads the slot's legacy
++kernel, DT and initramfs images and boots them with ``bootm``, which copies
++the DT to just below the script at ``0x48000000``; Linux uses the initramfs
++where the script loaded it.
++
++The eMMC has no partition table: the Axera SPL occupies sector 0. When its
++sector 40960 holds a FAT labelled ``ONEKVMBOOT``, U-Boot sees the OneKVM
++regions as four partitions: boot (``mmc 0:1``), rootfs A and rootfs B of
++128 MiB each, and userdata.
++
++U-Boot arms the hardware watchdog for 180 seconds and restarts its
++countdown at each boot step, but does not service it in the background:
++an idle prompt resets the board after 180 seconds unless the watchdog is
++stopped. Linux adopts the running watchdog.
++
++.. code-block:: none
++
++   => wdt dev watchdog@4840000
++   => wdt stop
++
++``bootdelay`` is 0: U-Boot looks for a key on the serial console once and
++boots straight away without one, so keep sending a key from power-on to
++reach the prompt.
++
++On a Pro Desk the JD9853 panel shows the OneKVM logo; a script that sets
++``onekvm_progress`` to a percentage redraws the boot bar under it. Linux
++keeps the logo: U-Boot adds ``onekvm,boot-logo`` to the kernel's panel
++node. A Pro ATX has no panel and its kernel DT no panel node.
++
++Building
++--------
++
++.. code-block:: bash
++
++   export CROSS_COMPILE=aarch64-linux-gnu-
++   make nanokvm_pro_defconfig
++   make
++
++The SPLs accept a U-Boot of at most 2 MiB including its header;
++``CONFIG_BOARD_SIZE_LIMIT`` enforces that for ``u-boot.bin``. The OneKVM
++build compresses and signs it as ``uboot.bin`` for the SD card.
++
++Memory
++------
++
++U-Boot and Linux leave out the DDR retraining page at ``0x40000000``.
++U-Boot keeps its own memory below ``0x6d400000``, where the kernel DT's CMA
++and media pools start, so the no-map regions stay clear of U-Boot. Boot
++scripts load images below the kernel DT's OP-TEE region at ``0x44200000``
++or between it and U-Boot at ``0x5c000000``.

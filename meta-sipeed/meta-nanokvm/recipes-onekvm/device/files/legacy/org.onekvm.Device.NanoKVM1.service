@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.onekvm.Device.NanoKVM1
+Exec=/usr/libexec/onekvm/onekvm-device-nanokvm
+User=root
+SystemdService=onekvm-device-nanokvm.service

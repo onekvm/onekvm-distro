@@ -1,0 +1,31 @@
+[Unit]
+Description=Apply OneKVM firewall policy
+# Installs the confirmed policy once the firewall runtime and its modules are
+# ready, before Core starts. Core edits the policy but never runs nft;
+# onekvm-firewall-trial.service holds an unconfirmed change. Core also starts
+# this unit to reinstall the confirmed policy.
+DefaultDependencies=no
+Requires=onekvm-persistence.service
+After=onekvm-persistence.service onekvm-plugin-update.service onekvm-persistence-modules.service onekvm-firewall-modules.service onekvm-network-policy.service
+Before=onekvm-pre.target onekvm.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/etc/onekvm/firewall.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/onekvm-cli request system config apply firewall --prepare
+UMask=0077
+# nft changes the ruleset over netlink.
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=onekvm-pre.target

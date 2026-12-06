@@ -1,0 +1,159 @@
+From 9e0dc6ba2395e799861ba01746a63d140231d3d0 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 02:31:29 +0800
+Subject: gpio: add the Axera AX620E GPIO driver
+
+Each AX620E GPIO bank has one register per pin holding its output level
+and direction; input levels are read from the bank's EXT_PORTA register.
+The bank's pin count comes from "ax,ngpios", as in the Linux binding.
+
+Upstream-Status: Pending
+---
+
+diff --git a/drivers/gpio/Kconfig b/drivers/gpio/Kconfig
+index a11f3043670..327080c24ce 100644
+--- a/drivers/gpio/Kconfig
++++ b/drivers/gpio/Kconfig
+@@ -194,6 +194,13 @@ config ATMEL_PIO4
+ 	  may be dedicated as a general purpose I/O or be assigned to
+ 	  a function of an embedded peripheral.
+
++config AXERA_GPIO
++	bool "Axera AX620E GPIO driver"
++	depends on DM_GPIO && ARCH_AXERA
++	help
++	  Support the 32-pin GPIO banks of Axera AX620E SoCs, where each pin
++	  has its own data and direction register.
++
+ config ASPEED_GPIO
+ 	bool "Aspeed GPIO Driver"
+ 	help
+diff --git a/drivers/gpio/Makefile b/drivers/gpio/Makefile
+index 020e23c7252..3224ff648bc 100644
+--- a/drivers/gpio/Makefile
++++ b/drivers/gpio/Makefile
+@@ -15,6 +15,7 @@ obj-$(CONFIG_$(PHASE_)DM_PCA953X)	+= pca953x_gpio.o
+ obj-$(CONFIG_ADI_GPIO)		+= gpio-adi-adsp.o
+ obj-$(CONFIG_ASPEED_GPIO)	+= gpio-aspeed.o
+ obj-$(CONFIG_ASPEED_G7_GPIO)	+= gpio-aspeed-g7.o
++obj-$(CONFIG_AXERA_GPIO)	+= axera_gpio.o
+ obj-$(CONFIG_ASPEED_SGPIO)	+= gpio-aspeed-sgpio.o
+ obj-$(CONFIG_AT91_GPIO)	+= at91_gpio.o
+ obj-$(CONFIG_ATMEL_PIO4)	+= atmel_pio4.o
+diff --git a/drivers/gpio/axera_gpio.c b/drivers/gpio/axera_gpio.c
+new file mode 100644
+index 00000000000..7e7f756dcfe
+--- /dev/null
++++ b/drivers/gpio/axera_gpio.c
+@@ -0,0 +1,111 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Axera AX620E GPIO. Every pin has its own register: bit 0 is the output
++ * level and bit 1 the direction; input levels share one register.
++ */
++
++#include <dm.h>
++#include <asm/gpio.h>
++#include <asm/io.h>
++#include <linux/bitops.h>
++
++#define AX_GPIO_PIN(pin)	(((pin) + 1) * 4)
++#define AX_GPIO_PIN_DR		BIT(0)
++#define AX_GPIO_PIN_DDR		BIT(1)
++#define AX_GPIO_EXT_PORTA	0x8c
++
++struct axera_gpio_priv {
++	void __iomem *base;
++};
++
++static void __iomem *axera_gpio_pin(struct udevice *dev, unsigned int pin)
++{
++	struct axera_gpio_priv *priv = dev_get_priv(dev);
++
++	return priv->base + AX_GPIO_PIN(pin);
++}
++
++static int axera_gpio_direction_input(struct udevice *dev, unsigned int pin)
++{
++	clrbits_le32(axera_gpio_pin(dev, pin), AX_GPIO_PIN_DDR);
++
++	return 0;
++}
++
++static int axera_gpio_direction_output(struct udevice *dev, unsigned int pin,
++				       int value)
++{
++	void __iomem *reg = axera_gpio_pin(dev, pin);
++
++	/* Latch the level first so the pin never glitches. */
++	clrsetbits_le32(reg, AX_GPIO_PIN_DR, value ? AX_GPIO_PIN_DR : 0);
++	setbits_le32(reg, AX_GPIO_PIN_DDR);
++
++	return 0;
++}
++
++static int axera_gpio_get_value(struct udevice *dev, unsigned int pin)
++{
++	struct axera_gpio_priv *priv = dev_get_priv(dev);
++	u32 val = readl(axera_gpio_pin(dev, pin));
++
++	if (val & AX_GPIO_PIN_DDR)
++		return !!(val & AX_GPIO_PIN_DR);
++
++	return !!(readl(priv->base + AX_GPIO_EXT_PORTA) & BIT(pin));
++}
++
++static int axera_gpio_set_value(struct udevice *dev, unsigned int pin,
++				int value)
++{
++	clrsetbits_le32(axera_gpio_pin(dev, pin), AX_GPIO_PIN_DR,
++			value ? AX_GPIO_PIN_DR : 0);
++
++	return 0;
++}
++
++static int axera_gpio_get_function(struct udevice *dev, unsigned int pin)
++{
++	if (readl(axera_gpio_pin(dev, pin)) & AX_GPIO_PIN_DDR)
++		return GPIOF_OUTPUT;
++
++	return GPIOF_INPUT;
++}
++
++static const struct dm_gpio_ops axera_gpio_ops = {
++	.direction_input = axera_gpio_direction_input,
++	.direction_output = axera_gpio_direction_output,
++	.get_value = axera_gpio_get_value,
++	.set_value = axera_gpio_set_value,
++	.get_function = axera_gpio_get_function,
++};
++
++static int axera_gpio_probe(struct udevice *dev)
++{
++	struct gpio_dev_priv *uc_priv = dev_get_uclass_priv(dev);
++	struct axera_gpio_priv *priv = dev_get_priv(dev);
++
++	priv->base = dev_read_addr_ptr(dev);
++	if (!priv->base)
++		return -EINVAL;
++
++	/* Bank clocks and resets are left running by the SPL. */
++	uc_priv->gpio_count = dev_read_u32_default(dev, "ax,ngpios", 32);
++	uc_priv->bank_name = dev->name;
++
++	return 0;
++}
++
++static const struct udevice_id axera_gpio_ids[] = {
++	{ .compatible = "axera,ax-apb-gpio" },
++	{ }
++};
++
++U_BOOT_DRIVER(axera_gpio) = {
++	.name = "axera_gpio",
++	.id = UCLASS_GPIO,
++	.of_match = axera_gpio_ids,
++	.ops = &axera_gpio_ops,
++	.probe = axera_gpio_probe,
++	.priv_auto = sizeof(struct axera_gpio_priv),
++};

@@ -1,0 +1,164 @@
+From: OneKVM maintainers <dev@onekvm.org>
+Subject: [PATCH] daemons: reuse socket-activated listeners with an idle timeout
+
+Accept the systemd listening socket in -l mode and fork protocol workers
+without creating a unit/cgroup for every query. Limit each listener to 40
+workers and exit after 10 seconds without connections or workers. Each
+worker still obtains credentials directly from its connected Unix socket.
+Existing stdin protocol mode remains supported.
+
+Upstream-Status: Inappropriate [OneKVM systemd integration]
+---
+--- /dev/null
++++ b/src/utmps/utmps-socket-listener.h
+@@ -0,0 +1,103 @@
++/* ISC license. */
++#ifndef UTMPS_SOCKET_LISTENER_H
++#define UTMPS_SOCKET_LISTENER_H
++
++#include <sys/select.h>
++#include <sys/socket.h>
++#include <sys/wait.h>
++#include <signal.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* Keep the listener for a short burst of queries without creating a systemd
++ * unit per connection. Workers retain the existing protocol and SO_PEERCRED
++ * checks. The listener never opens the database, so each child has its own
++ * cursor and the existing file locks continue to serialize writes. */
++static void utmps_child_signal (int sig) { (void)sig ; }
++
++static void utmps_socket_serve (void)
++{
++  sigset_t blocked, original ;
++  struct sigaction action = { .sa_handler = utmps_child_signal } ;
++  struct sockaddr_storage address ;
++  socklen_t length = sizeof(address) ;
++  char const *pid = getenv("LISTEN_PID") ;
++  char const *fds = getenv("LISTEN_FDS") ;
++  char *end ;
++  unsigned int children = 0 ;
++  int accepting ;
++  socklen_t optlen = sizeof(accepting) ;
++
++  if (!pid || !fds || strcmp(fds, "1"))
++    strerr_diefu1x(100, "get one systemd listening socket") ;
++  if (strtol(pid, &end, 10) != (long)getpid() || *end)
++    strerr_diefu1x(100, "verify LISTEN_PID") ;
++  if (getsockname(3, (struct sockaddr *)&address, &length) < 0
++      || address.ss_family != AF_UNIX
++      || getsockopt(3, SOL_SOCKET, SO_ACCEPTCONN, &accepting, &optlen) < 0
++      || !accepting)
++    strerr_diefu1x(100, "verify Unix listening socket") ;
++  unsetenv("LISTEN_PID") ;
++  unsetenv("LISTEN_FDS") ;
++  unsetenv("LISTEN_FDNAMES") ;
++  sigemptyset(&action.sa_mask) ;
++  sigemptyset(&blocked) ;
++  sigaddset(&blocked, SIGCHLD) ;
++  if (sigaction(SIGCHLD, &action, 0) < 0
++      || sigprocmask(SIG_BLOCK, &blocked, &original) < 0)
++    strerr_diefu1sys(111, "set child signal handling") ;
++
++  for (;;)
++  {
++    struct timespec idle = { .tv_sec = 10, .tv_nsec = 0 } ;
++    fd_set ready ;
++    pid_t child ;
++    int r, connection ;
++    while ((child = waitpid(-1, 0, WNOHANG)) > 0) children-- ;
++    if (child < 0 && errno != ECHILD)
++      strerr_diefu1sys(111, "reap connection worker") ;
++    FD_ZERO(&ready) ;
++    if (children < 40) FD_SET(3, &ready) ;
++    /* Atomically unblock SIGCHLD while waiting, avoiding a lost wakeup
++     * between reaping the last child and starting the idle timer. */
++    r = pselect(4, &ready, 0, 0, &idle, &original) ;
++    if (r < 0)
++    {
++      if (errno == EINTR) continue ;
++      strerr_diefu1sys(111, "wait for a connection") ;
++    }
++    if (!r)
++    {
++      if (!children) _exit(0) ;
++      continue ;
++    }
++    connection = accept(3, 0, 0) ;
++    if (connection < 0)
++    {
++      if (errno == EINTR || errno == EAGAIN) continue ;
++      strerr_diefu1sys(111, "accept a connection") ;
++    }
++    child = fork() ;
++    if (child < 0)
++    {
++      close(connection) ;
++      strerr_diefu1sys(111, "fork a connection worker") ;
++    }
++    if (!child)
++    {
++      close(3) ;
++      if (dup2(connection, 0) < 0 || dup2(connection, 1) < 0)
++        strerr_diefu1sys(111, "attach the connection") ;
++      if (connection > 1) close(connection) ;
++      action.sa_handler = SIG_DFL ;
++      if (sigaction(SIGCHLD, &action, 0) < 0
++          || sigprocmask(SIG_SETMASK, &original, 0) < 0)
++        strerr_diefu1sys(111, "restore child signal handling") ;
++      return ;
++    }
++    children++ ;
++    close(connection) ;
++  }
++}
++
++#endif
+--- a/src/utmps/utmps-utmpd.c
++++ b/src/utmps/utmps-utmpd.c
+@@ -18,6 +18,7 @@
+ 
+ #include <utmps/utmpx.h>
+ #include "utmps-internal.h"
++#include "utmps-socket-listener.h"
+ 
+ static int fd = -1 ;
+ 
+@@ -228,11 +229,12 @@
+   answer(0) ;
+ }
+ 
+-int main (void)
++int main (int argc, char const *const *argv)
+ {
+   uid_t uid ;
+   gid_t gid ;
+   PROG = "utmps-utmpd" ;
++  if (argc > 1 && !strcmp(argv[1], "-l")) utmps_socket_serve() ;
+   if (getpeereid(0, &uid, &gid) < 0)
+     strerr_diefu1sys(111, "get peer credentials from stdin") ;
+   if (ndelay_on(0) == -1) strerr_diefu1sys(111, "set stdin non-blocking") ;
+--- a/src/utmps/utmps-wtmpd.c
++++ b/src/utmps/utmps-wtmpd.c
+@@ -18,6 +18,7 @@
+ 
+ #include <utmps/utmpx.h>
+ #include "utmps-internal.h"
++#include "utmps-socket-listener.h"
+ 
+ static void answer (int e)
+ {
+@@ -36,6 +37,12 @@
+   int fd ;
+   char buf[sizeof(struct utmpx)] ;
+   PROG = "utmps-wtmpd" ;
++  if (argc > 1 && !strcmp(argv[1], "-l"))
++  {
++    utmps_socket_serve() ;
++    argc-- ;
++    argv++ ;
++  }
+ 
+   if (getpeereid(0, &uid, &gid) < 0)
+     strerr_diefu1sys(111, "get peer credentials from stdin") ;

@@ -1,0 +1,330 @@
+#!/bin/sh
+
+set -eu
+
+frontend=${0##*/}
+opkg_command=${ONEKVM_OPKG:-/usr/bin/opkg}
+
+case "$frontend" in
+    apt|apt-get)
+        package_family=Debian/APT
+        ;;
+    dnf|yum)
+        package_family=RPM/DNF
+        ;;
+    *)
+        echo "package-manager-map must be invoked as apt, apt-get, dnf, or yum" >&2
+        exit 2
+        ;;
+esac
+
+warning_text="$frontend is mapped to opkg on OneKVM; package names, repositories, options, and behavior are not $package_family compatible."
+if [ -z "${NO_COLOR+x}" ] \
+    && { { [ "${TERM:-}" != dumb ] && [ -t 2 ]; } \
+        || [ "${CLICOLOR_FORCE:-0}" = 1 ]; }; then
+    printf '\033[1;33mWARNING:\033[0m %s\n\n' "$warning_text" >&2
+else
+    printf 'WARNING: %s\n\n' "$warning_text" >&2
+fi
+
+usage() {
+    cat >&2 <<EOF
+Usage: $frontend [options] COMMAND [arguments]
+
+This is a limited compatibility mapper. Use opkg directly for native OneKVM
+package management.
+
+Mapped commands:
+  update/makecache, install, reinstall, remove/erase, upgrade,
+  search, info/show, list, clean, download, depends, and provides
+EOF
+}
+
+unsupported() {
+    echo "$frontend: unsupported compatibility operation: $*" >&2
+    echo "Use opkg directly for operations without a safe mapping." >&2
+    exit 2
+}
+
+require_no_arguments() {
+    operation=$1
+    shift
+    [ "$#" -eq 0 ] || unsupported "$operation with additional arguments"
+}
+
+quiet=0
+download_only=0
+no_install_recommends=0
+force_reinstall=0
+autoremove=0
+list_installed=0
+list_upgradable=0
+show_help=0
+show_version=0
+
+parsed=$(getopt \
+    -o yqh \
+    -l yes,assume-yes,assumeyes,quiet,help,version,reinstall,download-only,no-install-recommends,installed,upgradable,updates \
+    -- "$@") || {
+    echo "$frontend: unsupported option; use opkg directly" >&2
+    exit 2
+}
+eval "set -- $parsed"
+
+while true; do
+    case "$1" in
+        -y|--yes|--assume-yes|--assumeyes)
+            # opkg's mapped operations are non-interactive.
+            shift
+            ;;
+        -q|--quiet)
+            quiet=1
+            shift
+            ;;
+        -h|--help)
+            show_help=1
+            shift
+            ;;
+        --version)
+            show_version=1
+            shift
+            ;;
+        --reinstall)
+            force_reinstall=1
+            shift
+            ;;
+        --download-only)
+            download_only=1
+            shift
+            ;;
+        --no-install-recommends)
+            no_install_recommends=1
+            shift
+            ;;
+        --installed)
+            list_installed=1
+            shift
+            ;;
+        --upgradable|--updates)
+            list_upgradable=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            unsupported "option parser state $1"
+            ;;
+    esac
+done
+
+if [ "$show_help" -eq 1 ]; then
+    usage
+    exit 0
+fi
+
+if [ "$show_version" -eq 1 ]; then
+    echo "$frontend (OneKVM opkg compatibility mapper) 1.0"
+    "$opkg_command" --version
+    exit 0
+fi
+
+[ "$#" -gt 0 ] || {
+    usage
+    exit 2
+}
+
+command_name=$1
+shift
+
+run_opkg() {
+    action=$1
+    shift
+    set -- "$action" "$@"
+
+    [ "$autoremove" -eq 0 ] || set -- --autoremove "$@"
+    [ "$force_reinstall" -eq 0 ] || set -- --force-reinstall "$@"
+    [ "$no_install_recommends" -eq 0 ] || set -- --no-install-recommends "$@"
+    [ "$download_only" -eq 0 ] || set -- --download-only "$@"
+    [ "$quiet" -eq 0 ] || set -- --verbosity=0 "$@"
+
+    exec "$opkg_command" "$@"
+}
+
+reject_list_filters() {
+    operation=$1
+    if [ "$list_installed" -ne 0 ] || [ "$list_upgradable" -ne 0 ]; then
+        unsupported "$operation with list filters"
+    fi
+}
+
+run_list() {
+    if [ "$list_installed" -eq 1 ] && [ "$list_upgradable" -eq 1 ]; then
+        unsupported "conflicting installed and upgradable filters"
+    elif [ "$list_installed" -eq 1 ]; then
+        run_opkg list-installed "$@"
+    elif [ "$list_upgradable" -eq 1 ]; then
+        run_opkg list-upgradable "$@"
+    else
+        run_opkg list "$@"
+    fi
+}
+
+case "$frontend" in
+    apt|apt-get)
+        case "$command_name" in
+            update)
+                reject_list_filters update
+                require_no_arguments update "$@"
+                run_opkg update
+                ;;
+            upgrade)
+                reject_list_filters upgrade
+                run_opkg upgrade "$@"
+                ;;
+            full-upgrade|dist-upgrade)
+                reject_list_filters "$command_name"
+                run_opkg dist-upgrade "$@"
+                ;;
+            install)
+                reject_list_filters install
+                run_opkg install "$@"
+                ;;
+            reinstall)
+                reject_list_filters reinstall
+                force_reinstall=1
+                run_opkg install "$@"
+                ;;
+            remove|purge)
+                reject_list_filters "$command_name"
+                run_opkg remove "$@"
+                ;;
+            autoremove)
+                reject_list_filters autoremove
+                [ "$#" -gt 0 ] || unsupported "autoremove without package names"
+                autoremove=1
+                run_opkg remove "$@"
+                ;;
+            search)
+                reject_list_filters search
+                run_opkg find "$@"
+                ;;
+            show)
+                reject_list_filters show
+                run_opkg info "$@"
+                ;;
+            list)
+                run_list "$@"
+                ;;
+            clean|autoclean)
+                reject_list_filters "$command_name"
+                require_no_arguments "$command_name" "$@"
+                run_opkg clean
+                ;;
+            download)
+                reject_list_filters download
+                download_only=0
+                run_opkg download "$@"
+                ;;
+            depends)
+                reject_list_filters depends
+                run_opkg depends "$@"
+                ;;
+            rdepends)
+                reject_list_filters rdepends
+                run_opkg whatdepends "$@"
+                ;;
+            *)
+                unsupported "$command_name"
+                ;;
+        esac
+        ;;
+    dnf|yum)
+        case "$command_name" in
+            makecache)
+                reject_list_filters makecache
+                require_no_arguments makecache "$@"
+                run_opkg update
+                ;;
+            check-update)
+                reject_list_filters check-update
+                require_no_arguments check-update "$@"
+                run_opkg list-upgradable
+                ;;
+            update|upgrade)
+                reject_list_filters "$command_name"
+                run_opkg upgrade "$@"
+                ;;
+            install)
+                reject_list_filters install
+                run_opkg install "$@"
+                ;;
+            reinstall)
+                reject_list_filters reinstall
+                force_reinstall=1
+                run_opkg install "$@"
+                ;;
+            remove|erase)
+                reject_list_filters "$command_name"
+                run_opkg remove "$@"
+                ;;
+            autoremove)
+                reject_list_filters autoremove
+                [ "$#" -gt 0 ] || unsupported "autoremove without package names"
+                autoremove=1
+                run_opkg remove "$@"
+                ;;
+            search)
+                reject_list_filters search
+                run_opkg find "$@"
+                ;;
+            info)
+                reject_list_filters info
+                run_opkg info "$@"
+                ;;
+            list)
+                if [ "$#" -gt 0 ]; then
+                    case "$1" in
+                        installed)
+                            shift
+                            list_installed=1
+                            ;;
+                        upgrades|updates)
+                            shift
+                            list_upgradable=1
+                            ;;
+                        available|all)
+                            shift
+                            ;;
+                    esac
+                fi
+                run_list "$@"
+                ;;
+            clean)
+                reject_list_filters clean
+                case "${1:-all}" in
+                    all|packages|metadata|expire-cache|dbcache) ;;
+                    *) unsupported "clean $*" ;;
+                esac
+                run_opkg clean
+                ;;
+            download)
+                reject_list_filters download
+                download_only=0
+                run_opkg download "$@"
+                ;;
+            deplist)
+                reject_list_filters deplist
+                run_opkg depends "$@"
+                ;;
+            provides|whatprovides)
+                reject_list_filters "$command_name"
+                run_opkg whatprovides "$@"
+                ;;
+            *)
+                unsupported "$command_name"
+                ;;
+        esac
+        ;;
+esac

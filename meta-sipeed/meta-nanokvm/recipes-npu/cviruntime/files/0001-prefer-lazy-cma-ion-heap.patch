@@ -1,0 +1,68 @@
+From: OneKVM
+Subject: [PATCH] Prefer the onekvm-lazy-cma ION heap
+
+The pinned runtime allocates from the first carveout heap and queries only
+ION_HEAP_TYPE_CUSTOM entries. NanoKVM lends most of its video carveout to
+Linux through onekvm-lazy-cma, whose ION heap is named "lazy-cma"; query up
+to 16 heaps and prefer that one, accepting the former lazy-dma name during
+paired module/runtime upgrades before falling back to the carveout.
+
+Upstream-Status: Inappropriate [OneKVM memory layout]
+---
+diff --git a/src/soc/common/cvi_device_mem.cpp b/src/soc/common/cvi_device_mem.cpp
+index d875ada..e64b972 100644
+--- a/src/soc/common/cvi_device_mem.cpp
++++ b/src/soc/common/cvi_device_mem.cpp
+@@ -339,13 +339,18 @@ bmerr_t CviDeviceMem::mem_free(uint8_t *vaddr, size_t size, int dma_fd)
+ 
+ bmerr_t CviDeviceMem::ion_query_heap(bmdev_t dev)
+ {
+-  unsigned int heap_id;
++  /* OneKVM: query every heap (the original stopped at ION_HEAP_TYPE_CUSTOM
++     entries) and prefer the on-demand pool registered by onekvm-lazy-cma,
++     which replaces most of the carveout; fall back to the carveout heap. */
++  enum { HEAP_QUERY_MAX = 16 };
+   struct ion_heap_query query;
+-  struct ion_heap_data heap_data[MAX_HEAP_COUNT];
++  struct ion_heap_data heap_data[HEAP_QUERY_MAX];
++  int found = -1;
+   int ret;
+ 
+   memset(&query, 0, sizeof(query));
+-  query.cnt = MAX_HEAP_COUNT;
++  memset(heap_data, 0, sizeof(heap_data));
++  query.cnt = HEAP_QUERY_MAX;
+   query.heaps = (unsigned long int)&heap_data[0];
+   ret = ioctl(dev->ion_fd, ION_IOC_HEAP_QUERY, &query);
+   if (ret != 0) {
+@@ -353,20 +358,24 @@ bmerr_t CviDeviceMem::ion_query_heap(bmdev_t dev)
+     return BM_ERR_FAILURE;
+   }
+ 
+-  heap_id = MAX_HEAP_COUNT + 1;
+-  for (unsigned int i = 0; i < query.cnt; i++) {
+-    if (heap_data[i].type == ION_HEAP_TYPE_CARVEOUT) {
+-      heap_id = heap_data[i].heap_id;
++  for (unsigned int i = 0; i < query.cnt && i < HEAP_QUERY_MAX; i++) {
++    if (strncmp(heap_data[i].name, "lazy-cma", sizeof(heap_data[i].name)) == 0 ||
++        strncmp(heap_data[i].name, "lazy-dma", sizeof(heap_data[i].name)) == 0) {
++      found = (int)i;
+       break;
+     }
+   }
++  for (unsigned int i = 0; found < 0 && i < query.cnt && i < HEAP_QUERY_MAX; i++) {
++    if (heap_data[i].type == ION_HEAP_TYPE_CARVEOUT)
++      found = (int)i;
++  }
+ 
+-  if (heap_id > MAX_HEAP_COUNT) {
++  if (found < 0) {
+     TPU_LOG_WARNING("no carveout heap found\n");
+     return BM_ERR_FAILURE;
+   }
+ 
+-  dev->ion_heap_id = heap_id;
++  dev->ion_heap_id = heap_data[found].heap_id;
+   return BM_SUCCESS;
+ }
+ 

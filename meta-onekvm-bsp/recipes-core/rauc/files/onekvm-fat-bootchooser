@@ -1,0 +1,138 @@
+#!/bin/sh
+# RAUC custom bootloader backend for the @BOARD@ A/B SD card.
+#
+# U-Boot boots the slot named in boot-slot. A newly installed slot is on
+# trial while boot-trial/tries exists: U-Boot stores one attempt fewer
+# before each boot and boots the other slot once none are left. Slot states
+# live in boot-trial/state-a and state-b; a missing file counts as good.
+set -eu
+boot=${ONEKVM_BOOT_DIR:-/boot}
+cmdline=${ONEKVM_CMDLINE:-/proc/cmdline}
+trial=$boot/boot-trial
+tries_file=$trial/tries
+TRIAL_TRIES=3
+
+require_slot() {
+    case "$1" in A|B) ;; *) echo "invalid @BOARD@ slot: $1" >&2; exit 1 ;; esac
+}
+other() {
+    if [ "$1" = A ]; then echo B; else echo A; fi
+}
+lower() {
+    printf '%s' "$1" | tr AB ab
+}
+# FAT has no atomic replace: write a temporary file, then rename it.
+write_file() {
+    printf '%s\n' "$2" >"$1.new"
+    sync
+    mv -f "$1.new" "$1"
+    sync
+}
+current() {
+    for argument in $(cat "$cmdline"); do
+        case "$argument" in
+            rauc.slot=A|rauc.slot=B) echo "${argument#rauc.slot=}"; return 0 ;;
+        esac
+    done
+    echo 'missing rauc.slot in kernel command line' >&2
+    exit 1
+}
+# U-Boot boots slot A when boot-slot is missing or invalid.
+boot_slot() {
+    value=$(cat "$boot/boot-slot" 2>/dev/null) || value=
+    case "$value" in A|B) echo "$value" ;; *) echo A ;; esac
+}
+# Attempts the slot on trial has left, or "none". U-Boot reads bad content as 0.
+tries() {
+    if [ ! -e "$tries_file" ]; then echo none; return; fi
+    value=$(cat "$tries_file" 2>/dev/null) || value=
+    case "$value" in [0-9]) echo "$value" ;; *) echo 0 ;; esac
+}
+# The slot U-Boot boots next.
+primary() {
+    slot=$(boot_slot)
+    if [ "$(tries)" = 0 ]; then other "$slot"; else echo "$slot"; fi
+}
+state() {
+    if [ "$1" = "$(boot_slot)" ] && [ "$(tries)" = 0 ]; then echo bad; return; fi
+    value=$(cat "$trial/state-$(lower "$1")" 2>/dev/null) || value=good
+    if [ "$value" = bad ]; then echo bad; else echo good; fi
+}
+write_state() {
+    file=$trial/state-$(lower "$1")
+    old=$(cat "$file" 2>/dev/null) || old=good
+    [ "$old" != "$2" ] || return 0
+    mkdir -p "$trial"
+    write_file "$file" "$2"
+}
+end_trial() {
+    [ -e "$tries_file" ] || return 0
+    rm -f "$tries_file"
+    sync
+}
+select_slot() {
+    [ "$(boot_slot)" = "$1" ] && [ -e "$boot/boot-slot" ] || write_file "$boot/boot-slot" "$1"
+}
+
+command=${1:-}
+case "$command" in
+    get-current)
+        current ;;
+    get-primary)
+        primary ;;
+    get-state)
+        slot=${2:-}
+        require_slot "$slot"
+        state "$slot" ;;
+    set-primary)
+        slot=${2:-}
+        require_slot "$slot"
+        if [ "$slot" = "$(current)" ]; then
+            # The running slot needs no trial.
+            end_trial
+            write_state "$slot" good
+            select_slot "$slot"
+            exit 0
+        fi
+        [ -s "$boot/boot-$(lower "$slot").itb" ] ||
+            { echo "slot $slot has no boot image" >&2; exit 1; }
+        # RAUC marked the slot bad before writing it and activates it only
+        # after a complete install. The trial count comes first, so an
+        # interrupted switch leaves the running slot primary.
+        write_state "$slot" good
+        mkdir -p "$trial"
+        write_file "$tries_file" "$TRIAL_TRIES"
+        write_file "$boot/boot-slot" "$slot"
+        ;;
+    set-state)
+        slot=${2:-}
+        value=${3:-}
+        require_slot "$slot"
+        case "$value" in good|bad) ;; *) echo "invalid @BOARD@ slot state: $value" >&2; exit 1 ;; esac
+        if [ "$value" = good ]; then
+            if [ "$slot" = "$(current)" ] && [ -e "$tries_file" ]; then
+                selected=$(boot_slot)
+                if [ "$slot" != "$selected" ]; then
+                    # U-Boot ran out of attempts and fell back to this slot.
+                    write_state "$selected" bad
+                    select_slot "$slot"
+                fi
+                end_trial
+            fi
+            write_state "$slot" good
+            exit 0
+        fi
+        if [ "$slot" = "$(primary)" ]; then
+            fallback=$(other "$slot")
+            [ "$(state "$fallback")" = good ] ||
+                { echo 'no good fallback slot' >&2; exit 1; }
+            write_state "$slot" bad
+            select_slot "$fallback"
+            end_trial
+            exit 0
+        fi
+        write_state "$slot" bad ;;
+    *)
+        echo "usage: $0 {get-current|get-primary|get-state SLOT|set-primary SLOT|set-state SLOT good|bad}" >&2
+        exit 2 ;;
+esac

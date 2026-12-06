@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OneKVM <dev@onekvm.local>
+Date: Thu, 20 Aug 2026 00:00:00 +0000
+Subject: [PATCH] import: map Go/OCI riscv64 architecture
+
+systemd 261's OCI pull matcher uses Go architecture IDs, but the
+table omitted RISC-V. Docker Hub alpine indexes advertise
+platform.architecture=riscv64, so importctl pull-oci skipped every
+entry and failed with "No suitable OCI image manifest found for
+local system".
+
+Upstream-Status: Pending [systemd 261 go_arch_table lacks riscv64]
+Signed-off-by: OneKVM <dev@onekvm.local>
+
+---
+ src/import/oci-util.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/import/oci-util.c b/src/import/oci-util.c
+--- a/src/import/oci-util.c
++++ b/src/import/oci-util.c
+@@ -381,6 +381,8 @@ static const char *const go_arch_table[_ARCHITECTURE_MAX] = {
+         [ARCHITECTURE_S390X]     = "s390x",
+         [ARCHITECTURE_X86]       = "386",
+         [ARCHITECTURE_X86_64]    = "amd64",
++        [ARCHITECTURE_RISCV32]   = "riscv",
++        [ARCHITECTURE_RISCV64]   = "riscv64",
+ };
+ 
+ DEFINE_STRING_TABLE_LOOKUP_FROM_STRING(go_arch, Architecture);
+--

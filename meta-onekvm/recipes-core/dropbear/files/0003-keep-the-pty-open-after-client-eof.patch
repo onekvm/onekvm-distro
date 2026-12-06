@@ -1,0 +1,32 @@
+From: OneKVM <dev@onekvm.local>
+Subject: [PATCH] Keep the PTY open after the client sends EOF
+
+A PTY session reads and writes the same master descriptor, so an EOF
+from the client closed the master and hung up the command before it
+printed anything ("ssh -tt host cmd </dev/null" exited 1 with no
+output). Write through a duplicate instead, as OpenSSH does: the EOF
+closes only the duplicate and the command keeps its terminal.
+
+Upstream-Status: Pending
+---
+--- a/src/svr-chansession.c
++++ b/src/svr-chansession.c
+@@ -945,10 +945,16 @@
+ 		addchildpid(chansess, pid);
+ 
+ 		close(chansess->slave);
+-		channel->writefd = chansess->master;
+ 		channel->readfd = chansess->master;
++		/* As OpenSSH does, write through a second descriptor: an EOF
++		 * from the client then closes only that one and the command
++		 * keeps its terminal ("ssh -tt host cmd </dev/null"). */
++		channel->writefd = fcntl(chansess->master, F_DUPFD_CLOEXEC, 0);
++		if (channel->writefd < 0) {
++			channel->writefd = chansess->master;
++		}
+ 		/* don't need to set stderr here */
+-		ses.maxfd = MAX(ses.maxfd, chansess->master);
++		ses.maxfd = MAX(ses.maxfd, MAX(chansess->master, channel->writefd));
+ 		channel->bidir_fd = 0;
+ 
+ 		setnonblocking(chansess->master);

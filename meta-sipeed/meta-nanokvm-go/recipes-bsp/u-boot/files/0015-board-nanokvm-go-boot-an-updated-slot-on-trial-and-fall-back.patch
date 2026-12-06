@@ -1,0 +1,315 @@
+From db00f290e06d05f1668a7a7ab5d41cae74a132b9 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 20:34:19 +0800
+Subject: board: nanokvm-go: boot an updated slot on trial and fall back
+
+A slot installed by an update now boots on trial while boot-trial/tries
+exists on the FAT: each boot rewrites the count one lower in place, and
+once none are left the other slot boots. Linux deletes the file when the
+slot passes its health check. An unreadable count counts as none left, and
+a failed write boots the other slot. Overwriting the 2-byte file changes
+only its data cluster and directory entry.
+
+Pass the FIT's onekvm,build-id to Linux as onekvm.build-id=, which the
+shared slot health check compares with the root. A card with neither
+boot-slot nor boot.itb now tries slot A instead of stopping.
+
+Upstream-Status: Pending
+---
+
+diff --git a/board/sipeed/nanokvm-go/boot.c b/board/sipeed/nanokvm-go/boot.c
+index 2fb32beb0dc..2e93b34f26f 100644
+--- a/board/sipeed/nanokvm-go/boot.c
++++ b/board/sipeed/nanokvm-go/boot.c
+@@ -5,7 +5,9 @@
+  * Each slot is one FIT image on the SD card's FAT partition, boot-a.itb or
+  * boot-b.itb, holding the kernel (with its initramfs) and the Go DT. A
+  * card without boot-slot boots boot.itb. Every hash in the FIT is checked
+- * before Linux starts; an invalid slot falls back to the other one.
++ * before Linux starts; an invalid slot falls back to the other one. A slot
++ * on trial (boot-trial/tries) gets that many attempts before the other
++ * slot boots instead.
+  */
+
+ #include <command.h>
+@@ -141,6 +143,69 @@ static int go_read_boot_slot(char *slot)
+ 	return 0;
+ }
+
++/* -ENOENT without the file, else 0 with *tries set; bad content counts 0. */
++static int go_read_boot_tries(int *tries)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(char, data, ARCH_DMA_MINALIGN);
++	loff_t size;
++	int ret;
++
++	ret = go_read_file(GO_BOOT_TRIES_FILE, (ulong)data,
++			   (ulong)data + GO_BOOT_TRIES_MAX, &size);
++	if (ret == -ENOENT)
++		return ret;
++	if (ret || go_parse_boot_tries(data, size, tries))
++		*tries = 0;
++
++	return 0;
++}
++
++/*
++ * Linux writes the file as one digit and a newline, so this rewrite keeps
++ * its size: FAT only overwrites the file's cluster and its directory entry.
++ */
++static int go_write_boot_tries(int tries)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(char, data, ARCH_DMA_MINALIGN);
++	loff_t actual;
++
++	data[0] = '0' + tries;
++	data[1] = '\n';
++	if (fs_set_blk_dev("mmc", GO_FAT, FS_TYPE_FAT) ||
++	    fs_write(GO_BOOT_TRIES_FILE, (ulong)data, 0, 2, &actual) ||
++	    actual != 2)
++		return -EIO;
++
++	return 0;
++}
++
++/* The slot to boot: @primary, unless its trial ran out of attempts. */
++static char go_trial_slot(char primary)
++{
++	int tries, store;
++	char slot;
++
++	if (go_read_boot_tries(&tries))
++		return primary;
++	slot = go_choose_slot(primary, tries, &store);
++	if (store < 0) {
++		printf("OneKVM Go: slot %c failed its trial; trying slot %c\n",
++		       primary, slot);
++		return slot;
++	}
++	/* An attempt that is not recorded could repeat forever. */
++	nanokvm_go_watchdog_kick();
++	if (go_write_boot_tries(store)) {
++		slot = go_other_slot(primary);
++		printf("OneKVM Go: cannot record the slot %c trial; trying slot %c\n",
++		       primary, slot);
++		return slot;
++	}
++	printf("OneKVM Go: slot %c on trial, %d more attempts\n", primary, store);
++
++	return primary;
++}
++
+ /* Load *slot's FIT, else the other slot's; *slot names the result. */
+ static int go_load_slot(char *slot)
+ {
+@@ -159,17 +224,38 @@ static int go_load_slot(char *slot)
+ 	return -ENOENT;
+ }
+
+-/* The initramfs mounts this slot's root; RAUC reads the same value. */
++/* The loaded FIT's build ID, or "" when it names none or a malformed one. */
++static const char *go_fit_build_id(void)
++{
++	const void *fit = (const void *)GO_FIT_ADDR;
++	const char *id;
++	int conf, length;
++
++	conf = fit_conf_get_node(fit, NULL);
++	if (conf < 0)
++		return "";
++	id = fdt_getprop(fit, conf, GO_BUILD_ID_PROP, &length);
++
++	return id && go_valid_build_id(id, length) ? id : "";
++}
++
++/*
++ * The initramfs mounts this slot's root; RAUC reads the same value. Slot
++ * health compares the build ID with the root's; without one it fails.
++ */
+ static int go_set_slot_bootargs(char slot)
+ {
+ 	const char *bootargs = env_get("bootargs");
++	const char *id = go_fit_build_id();
+ 	char *args;
+ 	int ret;
+
+-	args = malloc(strlen(bootargs ?: "") + sizeof(" rauc.slot=A"));
++	args = malloc(strlen(bootargs ?: "") + sizeof(" rauc.slot=A") +
++		      sizeof(" onekvm.build-id=") + strlen(id));
+ 	if (!args)
+ 		return -ENOMEM;
+-	sprintf(args, "%s rauc.slot=%c", bootargs ?: "", slot);
++	sprintf(args, "%s rauc.slot=%c%s%s", bootargs ?: "", slot,
++		*id ? " onekvm.build-id=" : "", id);
+ 	ret = env_set("bootargs", args);
+ 	free(args);
+
+@@ -186,18 +272,21 @@ static int do_onekvm_go_boot(struct cmd_tbl *cmdtp, int flag, int argc,
+ 	ret = go_read_boot_slot(&slot);
+ 	if (ret == -ENOENT) {
+ 		/* Without boot-slot keep the single-root layout. */
+-		if (go_load_fit("boot.itb"))
+-			goto failed;
++		if (!go_load_fit("boot.itb"))
++			goto boot;
++		/* An interrupted slot switch can leave an A/B card without it. */
++		puts("OneKVM Go: no boot-slot or boot.itb; trying slot A first\n");
++	} else if (ret) {
++		puts("OneKVM Go: invalid boot-slot; trying slot A first\n");
++		slot = 'A';
+ 	} else {
+-		if (ret) {
+-			puts("OneKVM Go: invalid boot-slot; trying slot A first\n");
+-			slot = 'A';
+-		}
+-		if (go_load_slot(&slot) || go_set_slot_bootargs(slot))
+-			goto failed;
+-		printf("OneKVM Go: booting slot %c\n", slot);
++		slot = go_trial_slot(slot);
+ 	}
++	if (go_load_slot(&slot) || go_set_slot_bootargs(slot))
++		goto failed;
++	printf("OneKVM Go: booting slot %c\n", slot);
+
++boot:
+ 	nanokvm_go_progress(GO_PROGRESS_LINUX);
+ 	/* go_load_fit() checked every hash; bootm skips them (verify=no). */
+ 	return run_commandf("bootm %lx", GO_FIT_ADDR);
+diff --git a/board/sipeed/nanokvm-go/boot_slot.h b/board/sipeed/nanokvm-go/boot_slot.h
+index ba1426560b6..51a87d7867d 100644
+--- a/board/sipeed/nanokvm-go/boot_slot.h
++++ b/board/sipeed/nanokvm-go/boot_slot.h
+@@ -25,4 +25,64 @@ static inline char go_other_slot(char slot)
+ 	return slot == 'A' ? 'B' : 'A';
+ }
+
++/*
++ * A newly installed slot boots on trial. This FAT file, in its own
++ * directory, holds the attempts it has left; Linux deletes it once the
++ * slot is healthy. U-Boot only rewrites it in place.
++ */
++#define GO_BOOT_TRIES_FILE	"boot-trial/tries"
++#define GO_BOOT_TRIES_MAX	2
++
++/* Accept exactly one digit, optionally followed by one newline. */
++static inline int go_parse_boot_tries(const char *data, unsigned long length,
++				      int *tries)
++{
++	if (length < 1 || length > GO_BOOT_TRIES_MAX ||
++	    data[0] < '0' || data[0] > '9' ||
++	    (length == 2 && data[1] != '\n'))
++		return -1;
++	*tries = data[0] - '0';
++
++	return 0;
++}
++
++/*
++ * Pick the slot for this boot. @tries is the attempts @primary has left,
++ * or -1 when it is not on trial. Sets *store to the count to record before
++ * booting, or -1 to record nothing.
++ */
++static inline char go_choose_slot(char primary, int tries, int *store)
++{
++	*store = -1;
++	if (tries < 0)
++		return primary;
++	if (!tries)
++		return go_other_slot(primary);
++	*store = tries - 1;
++
++	return primary;
++}
++
++/* The FIT configuration names the build of the slot's root. */
++#define GO_BUILD_ID_PROP	"onekvm,build-id"
++#define GO_BUILD_ID_MAX		96
++
++/* @length counts the terminating NUL, as fdt_getprop() reports it. */
++static inline int go_valid_build_id(const char *id, int length)
++{
++	int i;
++
++	if (length < 2 || length > GO_BUILD_ID_MAX + 1 || id[length - 1])
++		return 0;
++	for (i = 0; i < length - 1; i++) {
++		char c = id[i];
++
++		if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'Z') &&
++		    !(c >= 'a' && c <= 'z') && c != '.' && c != '_' && c != '-')
++			return 0;
++	}
++
++	return 1;
++}
++
+ #endif
+diff --git a/board/sipeed/nanokvm-go/boot_slot_test.c b/board/sipeed/nanokvm-go/boot_slot_test.c
+index b395c9068e8..df486c9259b 100644
+--- a/board/sipeed/nanokvm-go/boot_slot_test.c
++++ b/board/sipeed/nanokvm-go/boot_slot_test.c
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0+
+ /*
+- * Host test for the boot-slot parser; not part of U-Boot. The OneKVM build
++ * Host test for the boot-slot helpers; not part of U-Boot. The OneKVM build
+  * compiles and runs it with the build machine's compiler.
+  */
+
+@@ -22,5 +22,30 @@ int main(void)
+ 	assert(go_parse_boot_slot("A\n\n", 3, &slot) && !slot);
+ 	assert(go_other_slot('A') == 'B' && go_other_slot('B') == 'A');
+
++	int tries = -2, store = -2;
++
++	assert(!go_parse_boot_tries("3\n", 2, &tries) && tries == 3);
++	assert(!go_parse_boot_tries("0", 1, &tries) && tries == 0);
++	tries = -2;
++	assert(go_parse_boot_tries("", 0, &tries) && tries == -2);
++	assert(go_parse_boot_tries("x", 1, &tries) && tries == -2);
++	assert(go_parse_boot_tries("10", 2, &tries) && tries == -2);
++	assert(go_parse_boot_tries("1\n\n", 3, &tries) && tries == -2);
++
++	/* Not on trial: boot the primary and record nothing. */
++	assert(go_choose_slot('A', -1, &store) == 'A' && store == -1);
++	/* On trial: record one attempt fewer before booting the primary. */
++	assert(go_choose_slot('B', 3, &store) == 'B' && store == 2);
++	assert(go_choose_slot('B', 1, &store) == 'B' && store == 0);
++	/* Out of attempts: the other slot boots and nothing is recorded. */
++	assert(go_choose_slot('B', 0, &store) == 'A' && store == -1);
++
++	assert(go_valid_build_id("0.7.0-onekvm-nanokvm-go-r30", 28));
++	assert(go_valid_build_id("a", 2));
++	assert(!go_valid_build_id("", 1));
++	assert(!go_valid_build_id("a b", 4));
++	assert(!go_valid_build_id("a=b", 4));
++	assert(!go_valid_build_id("ab", 2));
++
+ 	return 0;
+ }
+diff --git a/doc/board/sipeed/nanokvm-go.rst b/doc/board/sipeed/nanokvm-go.rst
+index 4d2f8072e3a..0921c9fc6ca 100644
+--- a/doc/board/sipeed/nanokvm-go.rst
++++ b/doc/board/sipeed/nanokvm-go.rst
+@@ -15,9 +15,18 @@ of the OneKVM SD boot chain:
+    (``CONFIG_SKIP_RELOCATE``).
+ 4. ``onekvm_go_boot`` reads ``boot-slot`` (``A`` or ``B``) from the FAT
+    partition, loads ``boot-a.itb`` or ``boot-b.itb``, checks every hash in
+-   it and boots Linux with ``rauc.slot=<slot>``. A slot that is missing or
+-   invalid falls back to the other one; a card without ``boot-slot``
+-   boots ``boot.itb``.
++   it and boots Linux with ``rauc.slot=<slot>``, plus
++   ``onekvm.build-id=<id>`` when the FIT's default configuration has an
++   ``onekvm,build-id`` string. A slot that is missing or invalid falls
++   back to the other one; a card without ``boot-slot`` boots ``boot.itb``,
++   or slot A when that is missing too.
++
++A slot newly installed by Linux boots on trial. ``boot-trial/tries`` then
++holds the attempts it has left as one digit and a newline. Before each
++boot U-Boot stores one less; at ``0`` it boots the other slot instead.
++Linux deletes the file once the slot proves healthy. U-Boot rewrites this
++file in place at its size, so it changes only that file's cluster and the
++``boot-trial`` directory entry, never the FAT or the root directory.
+
+ U-Boot restarts the watchdog countdown at each boot step but does not
+ service it in the background: an idle prompt resets the board after

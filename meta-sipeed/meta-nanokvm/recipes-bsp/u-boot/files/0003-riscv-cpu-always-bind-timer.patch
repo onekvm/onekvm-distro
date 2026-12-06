@@ -1,0 +1,36 @@
+Upstream-Status: Inappropriate [NanoKVM chainload bring-up]
+
+Bind the RISC-V timer for cpu 0 even when the boot-hart comparison misses,
+and fall back to the SG2002 25 MHz timebase. Re-entering U-Boot otherwise
+panics in get_ticks() before the SD controller is used.
+
+diff --git a/drivers/cpu/riscv_cpu.c b/drivers/cpu/riscv_cpu.c
+index 4fff4658..48bafc67 100644
+--- a/drivers/cpu/riscv_cpu.c
++++ b/drivers/cpu/riscv_cpu.c
+@@ -118,18 +118,16 @@ static int riscv_cpu_bind(struct udevice *dev)
+ 	if (ret)
+ 		dev_read_u32(dev->parent, "timebase-frequency",
+ 			     &plat->timebase_freq);
++	if (!plat->timebase_freq)
++		plat->timebase_freq = 25000000;
+ 
+ 	/*
+-	 * Bind riscv-timer driver on boot hart.
+-	 *
+-	 * We only instantiate one timer device which is enough for U-Boot.
+-	 * Pass the "timebase-frequency" value as the driver data for the
+-	 * timer device.
+-	 *
+-	 * Return value is not checked since it's possible that the timer
+-	 * driver is not included.
++	 * Bind riscv-timer on the boot hart, and also on cpu 0. A U-Boot
++	 * re-entered from an already-running U-Boot can lose the lottery
++	 * comparison; without this device, get_ticks() panics before MMC.
+ 	 */
+-	if (plat->cpu_id == gd->arch.boot_hart && plat->timebase_freq) {
++	if (plat->timebase_freq &&
++	    (plat->cpu_id == gd->arch.boot_hart || plat->cpu_id == 0)) {
+ 		drv = lists_driver_lookup_name("riscv_timer");
+ 		if (!drv) {
+ 			debug("Cannot find the timer driver, not included?\n");

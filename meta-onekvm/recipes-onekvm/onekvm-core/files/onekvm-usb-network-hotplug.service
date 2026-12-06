@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep USB network hotplug available
+DefaultDependencies=no
+Requires=systemd-udevd.service
+Wants=systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd-varlink.socket
+After=systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd-varlink.socket
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=yes

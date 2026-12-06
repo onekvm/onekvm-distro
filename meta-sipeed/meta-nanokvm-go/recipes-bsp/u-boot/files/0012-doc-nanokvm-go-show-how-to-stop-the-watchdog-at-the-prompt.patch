@@ -1,0 +1,28 @@
+From 3668786130e13bcafab420e56f97909297715fc2 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 03:40:36 +0800
+Subject: doc: nanokvm-go: show how to stop the watchdog at the prompt
+
+The wdt command needs the device selected before wdt stop.
+
+Upstream-Status: Pending
+---
+
+diff --git a/doc/board/sipeed/nanokvm-go.rst b/doc/board/sipeed/nanokvm-go.rst
+index dbac39e57ba..96c6e9afc5e 100644
+--- a/doc/board/sipeed/nanokvm-go.rst
++++ b/doc/board/sipeed/nanokvm-go.rst
+@@ -21,7 +21,12 @@ of the OneKVM SD boot chain:
+
+ U-Boot restarts the watchdog countdown at each boot step but does not
+ service it in the background: an idle prompt resets the board after
+-180 seconds unless ``wdt stop`` is run.
++180 seconds unless the watchdog is stopped:
++
++.. code-block:: none
++
++   => wdt dev watchdog@4840000
++   => wdt stop
+
+ The ST7789P3 panel shows the OneKVM logo and a boot bar. Linux keeps the
+ logo: U-Boot adds ``onekvm,boot-logo`` to the kernel's panel node.

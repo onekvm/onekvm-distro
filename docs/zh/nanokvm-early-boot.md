@@ -1,0 +1,204 @@
+# NanoKVM 早期启动
+
+[English](../en/nanokvm-early-boot.md) | 简体中文
+
+早期启动分为 initramfs 和 systemd 基础初始化两个阶段。压缩格式与载入限制见
+[启动压缩](nanokvm-boot-compression.md)。
+
+## initramfs
+
+### 参数解析
+
+`initramfs-framework` 从 `/usr/lib/onekvm/initramfs-bootparams` 加载参数解析函数
+（`meta-onekvm/recipes-core/initrdscripts/`）。函数只用 shell 内置操作，不为每个参数
+启动 `cut`、`sed` 和管道进程；模块名和备份文件判断同样如此。它保留框架原有的
+`bootparam_*` 接口、参数名中点与连字符的转换、裸标志、带空格的双引号值以及后值覆盖规则。
+
+解析器不跳过 installer、存储布局校验、Recovery、只读根或 overlay 挂载。它与 `/init`
+同属 `initramfs-framework-base` 包，打包 initramfs 时必须一起更新。
+
+```sh
+python3 -m unittest discover -s scripts/tests -p test_initramfs_bootparams.py -v
+```
+
+### boot FAT 检查
+
+NanoKVM 与 NanoKVM Pro 的 firstboot（`onekvm-nanokvm-firstboot`，源码在
+[onekvm-nanokvm-sg200x-machine](https://github.com/onekvm/onekvm-nanokvm-sg200x-machine) 的
+`firstboot/boot-fat.sh`）在首次挂载 boot FAT 前离线检查一次：
+
+| 结果 | 行为 |
+| --- | --- |
+| `fsck.fat -n` 通过 | `clean` |
+| 发现错误 | `fsck.fat -a` 修复一次后再用 `-n` 复检，通过为 `repaired` |
+| 修复或复检失败、设备已挂载或检查器缺失 | `failed` |
+
+每次调用限时 15 秒。状态、原因和检查输出写入 `/run/onekvm-boot-fat/`。检查结果不阻止启动；
+`failed` 时 Recovery 的 initramfs 本次跳过启动计数和自动 Recovery，主动进入 Recovery
+的入口不受影响。`/init` 早期尚未导出 PATH，检查器和 `timeout` 必须用绝对路径调用：musl
+上 `timeout` 的默认搜索路径不含 `/sbin`。
+
+### 保留 `/run`
+
+overlayroot 直接切换根目录，会跳过框架的 finish 模块，因此同样要把 `/run` tmpfs 移入新根
+（`0007-overlayroot-preserve-runtime-tmpfs.patch`）。该 tmpfs 以 `mode=0755,nodev,nosuid`
+创建。`/run/onekvm-boot-fat/` 等 initramfs 状态因此可在正常系统读取，且只在 RAM 中，不写入
+持久 overlay。
+
+### 槽健康检查包
+
+`onekvm-rauc-health` 只自动启用 `onekvm-rauc-health.service` 和
+`onekvm-boot-success.timer`。`onekvm-rauc-failure.service` 是静态单元，只由 `OnFailure=`
+触发；不能列入 `SYSTEMD_SERVICE`，否则生成的安装脚本会在升级时直接启动它，把健康的槽标坏
+并重启。
+
+## 用户数据存储
+
+### 只读查看 F2FS
+
+NanoKVM 的 `/mnt/storage` 是 userdata 分区的 `/storage` 子目录，根 overlay 的上层也在
+userdata 上。只把一个 bind 挂载改成只读时，其他可写入口仍能写同一分区。
+
+- 正常卸载的 F2FS 以 `ro` 挂载时不启动后台 GC。
+- 未正常卸载的卷若底层块设备可写，恢复或孤儿 inode 清理仍可能写盘，卸载时还会提交检查点。
+- `ro,norecovery` 跳过 fsync 数据回放，最后一个检查点之后的更新可能不可见，孤儿清理仍可能写盘。
+- 正在使用的文件系统从 `rw` 重挂为 `ro` 时会先同步待写数据。
+
+原样检查离线镜像时，先用 `losetup --read-only` 建只读块设备，再以 `ro,norecovery` 挂载。
+需要恢复时在可写副本上操作。
+
+### 按需写入
+
+NanoKVM SD 启动时 p4 为 F2FS，挂载在 `/mnt/storage`。早期配置和槽健康检查完成后，
+`onekvm-nanokvm-userdata.service` 运行 `onekvm-extension-host storage-mode boot`，默认进入
+按需写入：配置保存、RAUC 安装与标记槽、插件与 opkg 事务、应用部署、媒体上传和设备文件
+操作共用写入窗口。窗口结束后同步存储；没有写入窗口，也没有插件申请持续写入时，重挂为只读。
+
+- 扩展宿主按已启用插件的选中版本重建持有者清单。停用时，短写入窗口覆盖最后存档和进程
+  退出；安装时已批准的权限保留到下次启用。
+- 查询失败、未决的插件事务或其他活动写入窗口都会阻止切回只读。
+- RAUC 只在写入事件时打开历史文件（`0002-lease-nanokvm-userdata-for-mutations.patch`），
+  历史保存在 `/data/rauc/rauc-history.log`。
+- 可写虚拟磁盘或 MTP 连接期间存储保持可写，断开或卸载后可恢复只读。
+- 需要持续后台写入的插件声明 `storage-continuous-write` 权限；协议见
+  [onekvm-extension-host](https://github.com/onekvm/onekvm-extension-host) 的
+  `docs/extension-storage-write-v1.md`。
+
+| 管理员命令 | 作用 |
+| --- | --- |
+| `onekvm-extension storage-mode status` | 查看策略、实际挂载状态及持有者清单或查询错误 |
+| `onekvm-extension storage-mode rw` | 保持可写，重启后仍生效 |
+| `onekvm-extension storage-mode auto` | 恢复按需写入 |
+| `onekvm-extension storage-mode ro` | 强制只读；有活动写入者时拒绝 |
+| `onekvm-extension storage-write-holders` | 查询申请者与选中版本，与挂载状态无关 |
+| `onekvm-extension storage-with-write <命令>` | 在写入窗口内运行一条命令，用于从 Shell 修改持久文件 |
+
+按需模式只在 NanoKVM SD 的 p4 启用（服务以 `overlayrootrwdev=/dev/mmcblk0p4` 为条件）。
+根中缺少 userdata 写入协议标记（`/usr/share/onekvm/*userdata-write-protocol`）的旧应用组件
+保持可写。Recovery 和网络启动不运行该服务。
+
+## systemd 基础初始化
+
+### 低内存机型的 udev
+
+低内存策略（`meta-onekvm-bsp/recipes-core/systemd/systemd-low-memory-boot.inc`）清空 systemd
+服务的凭据导入，udev 规则由镜像和已安装包提供，因此 udevd 不再拉起
+`systemd-udev-load-credentials.service`，该服务也不加入 `sysinit.target`。服务本身保留；
+若恢复规则凭据导入，须同时恢复启动依赖。
+
+udevd 以 `--resolve-names=late` 运行，规则实际匹配时才解析 OWNER/GROUP 名称，不在启动时
+解析全部规则。规则与权限赋值照常生效，显式启动的持续热插拔也一样。
+
+### 静态设备节点
+
+镜像没有编译运行时 `systemd-sysusers.service` 时，用户和组在构建时已确定，只运行一次完整的
+`systemd-tmpfiles-setup-dev.service`，不再拉起前一遍 `--graceful` 的
+`systemd-tmpfiles-setup-dev-early.service`。保留的任务直接排在 `kmod-static-nodes.service`
+之后，仍位于 `local-fs-pre.target`、udevd 和 `sysinit.target` 之前。全部 tmpfiles 声明、
+静态节点及权限设置不变，early 单元保留供显式调用。
+
+编译了运行时 sysusers 的镜像保留上游两遍处理。修改此策略时，应比较两种顺序生成的节点、
+设备号、权限和属主，不能只看服务耗时。
+
+### 网络配置与 DNS
+
+NanoKVM 准备网络前就要访问持久配置。`prepare-onekvm-device-nanokvm-config` 首次启动时把
+`/etc/onekvm` 迁移到持久配置并改为链接，之后保留已有链接；扩展配置目录缺失时创建，权限
+不是 `0700` 时修复。通用持久化服务稍后也会检查这两处。
+
+`onekvm-network-config-prepare.service` 先生成 networkd 和 resolved 的 `/run` 配置，并排在
+`systemd-networkd.service` 与 `systemd-resolved.service` 之前。resolved 若抢先启动，会保留
+未加载全局 DNS 的运行时状态；Core 发现生成的文件内容不变时不会重新加载，即使文件里的服务器
+正确也可能无法解析或校时。验证时检查 resolved 的实际 DNS 和重启后的域名解析，不能只回读文件。
+
+## 单核启动顺序
+
+`onekvm-single-core` 机型组（NanoKVM、PicoKVM，见
+`meta-onekvm-bsp/conf/machine/include/onekvm-single-core.inc`）从 PID 1 到 Core 启动几乎一直
+满载。提前硬件初始化或调整并行顺序不会让 Core 更早启动，只有去掉或推迟 Core 之前的 CPU 工作
+才有效。
+
+### 推迟与开机期 idle 权重
+
+| 工作 | 排序 | 开机期 `StartupCPUWeight=idle` |
+| --- | --- | --- |
+| `systemd-resolved`、`systemd-timesyncd`、`systemd-networkd-persistent-storage` | `After=onekvm-ready.target` | 是 |
+| 串口登录 | `After=onekvm-ready.target` | 是 |
+| zram；NanoKVM 的 MMF 模块加载和 OLED 模块 | `After=onekvm.service` | 是 |
+| NanoKVM 的 GPIO 电源提供者 | `After=onekvm.service` | 否 |
+| `onekvm-discovery`、`onekvm-extension-host`、`system-onekvm-extensions.slice` | 原有顺序 | 是 |
+
+排序与权重由 `systemd-single-core-boot.inc` 和各机型的 boot-tuning 配方
+（`onekvm-device-nanokvm-boot-tuning`、`onekvm-picokvm-boot-tuning`）安装；NanoKVM 的 MMF
+模块单元由 onekvm-video-soph-mmf 组件自带。
+
+- resolved、timesyncd 若只排在 `onekvm.service` 之后，仍会与 Core 处理首个请求争抢 CPU。
+  resolved 未启动时，musl 对本地存根的查询立即失败，不会阻塞。
+- 网页登录不需要视频。Core 打开视频源前先确认 MMF 模块已加载、LT6911 锁空闲（见
+  [onekvm-video-soph-mmf](https://github.com/onekvm/onekvm-video-soph-mmf/blob/main/docs/zh/video-pipeline.md)），
+  所以不等模块加载。Core 在后台查找电源提供者，D-Bus 激活会等 Core 启动完成。
+- `StartupCPUWeight=idle`（cgroup `cpu.idle`）让这些单元开机期间只用 Core 和首次登录留下的
+  空闲 CPU，开机完成后恢复正常权重。常驻服务不能长期处于 idle，否则推流满载时得不到 CPU。
+- 不用 `CPUSchedulingPolicy=idle`。任一单元设置 CPU 权重后，systemd 为 `system.slice` 开启
+  cpu 控制器，每个服务自成一组；SCHED_IDLE 只在组内让出，组本身仍以权重 100 与 Core 平分 CPU。
+
+### 去掉无用的启动工作
+
+`systemd-single-core-boot.inc` 删除或不启用：
+
+| 类别 | 单元 |
+| --- | --- |
+| generator | gpt-auto、imds、import、factory-reset、ssh、system-update |
+| socket | ask-password、creds、factory-reset、mute-console；NanoKVM preset 另禁用 report-basic、report-cgroup |
+| path / mount | 口令代理 path、`sys-fs-fuse-connections.mount`（打开 `/dev/fuse` 时内核仍自动加载 FUSE） |
+| sysinit | `systemd-journal-flush`（journal 只在 `/run`）、`dev-mqueue.mount`、`sys-kernel-debug.mount`（无使用者；POSIX 消息队列不依赖该挂载） |
+
+initramfs 已以读写方式挂载 overlay 根，`systemd-remount-fs` 以 `ConditionPathIsReadWrite=!/`
+跳过；只读根（如部分 NFS 启动）仍会重挂。fstab generator 即使 fstab 不列根也会拉起它，改
+fstab 无效。machined、importd 和 storage provider 保留给容器扩展。
+
+### 防火墙单元
+
+以下规则对所有机型生效：
+
+- onekvm-cli 支持 `--needed` 时，Core 配方为 `onekvm-firewall-modules.service` 和
+  `onekvm-firewall.service` 安装 `ExecCondition=+/usr/bin/onekvm-cli request system config apply firewall --prepare --needed`
+  （`50-onekvm-firewall-needed.conf`）。防火墙关闭且没有残留 OneKVM 链时开机跳过，试用时再
+  启动。旧 CLI 不认识该选项，会在策略启用时误跳过，因此该条件只随支持它的 CLI 安装。`+`
+  前缀不为只读检查建立沙箱。防火墙策略见 onekvm-core 仓库的 `docs/firewall.md`。
+- `onekvm-firewall-modules.service` 排在 `onekvm-persistence-modules.service` 之后，复用其
+  模块索引检查，切槽后首次启动也只运行一次 `depmod`。
+
+## 测量
+
+- 分别记录 `/init` 入口、各模块入口与出口、PID 1 起点、`basic.target` 和 HTTPS listener
+  READY。initramfs 用内核原始时间戳，systemd 用服务单调时间戳；早期消息回灌 journal 后的
+  接收时间不能代替原始执行时间。
+- 首页计时要像浏览器一样：TCP 连上后保持一个请求等待应答。`onekvm.socket` 开机即监听，内核
+  在 Core 接受连接前就完成握手；curl 的 `--connect-timeout` 包含 TLS 握手，短超时反复重连
+  只会留下 Core 随后要逐个处理的死连接，并把就绪时间误判得更晚。
+- 分项测试时保持其他阶段不变，最终比较使用不带调试时间戳的镜像。启动期间的登录、SSH 采集
+  和浏览器取流会争抢单核 CPU，应安排在启动任务结束之后。
+- 网页 READY、后台任务全部结束和浏览器第一张正确画面需要分别验证。
+- 在同一设备、同一根文件系统上交替重启比较。可用 `/etc` 下的 drop-in 或屏蔽单元模拟改动；
+  分批测得的结果只比较批内差值。

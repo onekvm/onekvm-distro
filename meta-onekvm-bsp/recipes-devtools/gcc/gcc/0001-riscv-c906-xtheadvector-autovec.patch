@@ -1,0 +1,210 @@
+From: OneKVM <dev@onekvm.local>
+Date: Tue, 15 Sep 2026 14:00:00 +0800
+Subject: [PATCH] RISC-V: enable XTheadVector autovec for T-Head C906
+
+Sipeed's T-Head GCC 10 used -march=rv64imafdcv0p7xthead and
+auto-vectorized ordinary loops.  Upstream GCC 14+ accepts _xtheadvector
+for the th. encoding and for intrinsics, but preferred_simd_mode and
+autovectorize_vector_modes return word_mode so loop autovec never runs.
+
+Reuse the existing RVV autovec expanders (they already special-case
+XTheadVector: no fractional LMUL, th. prefix at assembly).  Cap C906
+at ELEN=32 / FP32: upstream xtheadvector also sets ELEN_64 and FP16/FP64,
+which SIGILL on SG2002.
+
+expand_select_vl must not pick QImode on XTheadVector: RVVMF4QI is
+disabled, require() is a no-op in release checking, and the assembler
+rejects th.vsetvli ...,e0,m1.  SELECT_VL therefore uses an enabled
+inner mode with matching nunits (typically e32,m1 for an SI loop).
+
+Do not emit vrgatherei16: that insn is RVV 1.0-only.  0.7 has
+vrgather.vv, and C906 e8 indices fit in 8 bits.
+
+-mcpu=thead-c906 gains _xtheadvector so SG200x userspace matches the old
+c906fdv + v0p7xthead combination.  Firmware recipes in this distro pass
+their own -march=rv64imafdc_zicsr_zifencei and do not use -mcpu.
+
+Upstream-Status: Inappropriate [OE-specific: SG2002 C906]
+---
+ gcc/config/riscv/riscv-cores.def |  2 +-
+ gcc/config/riscv/riscv-v.cc      | 62 ++++++++++++++++++++++++++++++++++++---
+ gcc/config/riscv/riscv.cc        | 21 ++++++++++++++++++---
+ gcc/config/riscv/vector.md       |  2 +-
+ 4 files changed, 76 insertions(+), 11 deletions(-)
+
+diff --git a/gcc/config/riscv/riscv-cores.def b/gcc/config/riscv/riscv-cores.def
+--- a/gcc/config/riscv/riscv-cores.def
++++ b/gcc/config/riscv/riscv-cores.def
+@@ -90,7 +90,7 @@
+ 
+ RISCV_CORE("thead-c906",      "rv64imafdc_xtheadba_xtheadbb_xtheadbs_xtheadcmo_"
+ 			      "xtheadcondmov_xtheadfmemidx_xtheadmac_"
+-			      "xtheadmemidx_xtheadmempair_xtheadsync",
++			      "xtheadmemidx_xtheadmempair_xtheadsync_xtheadvector",
+ 			      "thead-c906")
+ 
+ RISCV_CORE("tt-ascalon-d8",   "rv64imafdcv_zic64b_zicbom_zicbop_zicboz_"
+diff --git a/gcc/config/riscv/riscv-v.cc b/gcc/config/riscv/riscv-v.cc
+--- a/gcc/config/riscv/riscv-v.cc
++++ b/gcc/config/riscv/riscv-v.cc
+@@ -903,7 +903,8 @@
+       icode = code_for_pred_gather_scalar (data_mode);
+       sel = elt;
+     }
+-  else if (maybe_ne (GET_MODE_SIZE (data_mode), GET_MODE_SIZE (sel_mode)))
++  else if (!TARGET_XTHEADVECTOR
++	   && maybe_ne (GET_MODE_SIZE (data_mode), GET_MODE_SIZE (sel_mode)))
+     icode = code_for_pred_gatherei16 (data_mode);
+   else
+     icode = code_for_pred_gather (data_mode);
+@@ -923,7 +924,8 @@
+       icode = code_for_pred_gather_scalar (data_mode);
+       sel = elt;
+     }
+-  else if (maybe_ne (GET_MODE_SIZE (data_mode), GET_MODE_SIZE (sel_mode)))
++  else if (!TARGET_XTHEADVECTOR
++	   && maybe_ne (GET_MODE_SIZE (data_mode), GET_MODE_SIZE (sel_mode)))
+     icode = code_for_pred_gatherei16 (data_mode);
+   else
+     icode = code_for_pred_gather (data_mode);
+@@ -3107,6 +3109,11 @@
+ 
+   if (GET_MODE_INNER (d->vmode) == QImode)
+     {
++      /* XTheadVector 0.7 has vrgather.vv but not vrgatherei16.
++	 C906 VLEN=128 so e8 VLMAX is at most 128, and two-input
++	 permute indices still fit in 8 bits.  */
++      if (TARGET_XTHEADVECTOR)
++	return sel_mode;
+       if (nunits.is_constant ())
+ 	{
+ 	  /* If indice is LMUL8 CONST_VECTOR and any element value
+@@ -3738,9 +3745,11 @@
+     return false;
+ 
+   /* Permuting two SEW8 variable-length vectors need vrgatherei16.vv.
+-     Otherwise, it could overflow the index range.  */
++     Otherwise, it could overflow the index range.  XTheadVector has
++     no vrgatherei16; keep the SEW8 index mode.  */
+   machine_mode sel_mode = related_int_vector_mode (d->vmode).require ();
+   if (GET_MODE_INNER (d->vmode) == QImode
++      && !TARGET_XTHEADVECTOR
+       && !get_vector_mode (HImode, nelt).exists (&sel_mode))
+     return false;
+ 
+@@ -4171,6 +4180,43 @@
+   return ret;
+ }
+ 
++/* Pick a vector mode for SELECT_VL.  RVV 1.0 can use QImode (ratio only;
++   the VSETVL pass retargets SEW with a vtype-only vsetvli).  XTheadVector
++   has no fractional LMUL and cannot change vtype only, so QImode plus
++   e.g. an SI-loop nunits maps to nothing (RVVMF4QI is disabled).  GCC 15
++   release checking leaves opt_machine_mode::require as a no-op, and
++   SELECT_VL is then assembled as th.vsetvli ...,e0,m1, which GNU as
++   rejects.  Prefer an enabled inner mode whose nunits match the loop VF
++   and whose LMUL is >= 1.  */
++static machine_mode
++select_vl_vmode (poly_int64 nunits)
++{
++  if (!TARGET_XTHEADVECTOR)
++    return get_vector_mode (QImode, nunits).require ();
++
++  static const scalar_int_mode inners[]
++    = { SImode, HImode, QImode, DImode };
++  machine_mode fallback = VOIDmode;
++  for (unsigned int i = 0; i < ARRAY_SIZE (inners); i++)
++    {
++      unsigned int bits = GET_MODE_BITSIZE (inners[i]);
++      if (bits > (TARGET_VECTOR_ELEN_64 ? 64u : 32u))
++	continue;
++      machine_mode vmode;
++      if (!get_vector_mode (inners[i], nunits).exists (&vmode))
++	continue;
++      enum vlmul_type lmul = get_vlmul (vmode);
++      if (lmul == LMUL_F2 || lmul == LMUL_F4 || lmul == LMUL_F8)
++	continue;
++      if (lmul == LMUL_1)
++	return vmode;
++      if (fallback == VOIDmode)
++	fallback = vmode;
++    }
++  gcc_assert (fallback != VOIDmode);
++  return fallback;
++}
++
+ /* Generate no side effects vsetvl to get the vector length.  */
+ void
+ expand_select_vl (rtx *ops)
+@@ -4186,10 +4232,7 @@
+       emit_move_insn (ops[0], ops[1]);
+       return;
+     }
+-  /* We arbitrary picked QImode as inner scalar mode to get vector mode.
+-     since vsetvl only demand ratio. We let VSETVL PASS to optimize it.  */
+-  scalar_int_mode mode = QImode;
+-  machine_mode rvv_mode = get_vector_mode (mode, nunits).require ();
++  machine_mode rvv_mode = select_vl_vmode (nunits);
+   emit_insn (gen_no_side_effects_vsetvl_rtx (rvv_mode, ops[0], ops[1]));
+ }
+ 
+
+diff --git a/gcc/config/riscv/vector.md b/gcc/config/riscv/vector.md
+--- a/gcc/config/riscv/vector.md
++++ b/gcc/config/riscv/vector.md
+@@ -8288,7 +8288,7 @@
+ 	    [(match_operand:VEI16 3 "register_operand"        "   vr,   vr")
+ 	     (match_operand:<VINDEXEI16> 4 "register_operand" "   vr,   vr")] UNSPEC_VRGATHEREI16)
+ 	  (match_operand:VEI16 2 "vector_merge_operand"       "   vu,    0")))]
+-  "TARGET_VECTOR"
++  "TARGET_VECTOR && !TARGET_XTHEADVECTOR"
+   "vrgatherei16.vv\t%0,%3,%4%p1"
+   [(set_attr "type" "vgather")
+    (set_attr "mode" "<MODE>")])
+
+diff --git a/gcc/config/riscv/riscv.cc b/gcc/config/riscv/riscv.cc
+--- a/gcc/config/riscv/riscv.cc
++++ b/gcc/config/riscv/riscv.cc
+@@ -10650,6 +10650,20 @@
+     sorry ("Current RISC-V GCC does not support VLEN greater than 4096bit for "
+ 	   "'V' Extension");
+ 
++  /* SG2002 C906: VLEN=128, ELEN=32, vector FP32.  Upstream xtheadvector
++     also implies ELEN_64 and FP16/FP64 (C910-class).  Those element
++     widths SIGILL on C906.  Key off the resolved tune (cpu->name):
++     -mcpu=thead-c906-nanokvm with no -mtune makes get_tune_str the
++     CPU string, not "thead-c906".  */
++  if ((opts->x_riscv_xthead_subext & MASK_XTHEADVECTOR) != 0
++      && strcmp (cpu->name, "thead-c906") == 0)
++    {
++      opts->x_riscv_vector_elen_flags &= ~(MASK_VECTOR_ELEN_64
++					    | MASK_VECTOR_ELEN_FP_64
++					    | MASK_VECTOR_ELEN_FP_16);
++      opts->x_riscv_zf_subext &= ~(MASK_ZVFH | MASK_ZVFHMIN);
++    }
++
+   /* FIXME: We don't support RVV in big-endian for now, we may enable RVV with
+      big-endian after finishing full coverage testing.  */
+   if (TARGET_VECTOR && TARGET_BIG_ENDIAN)
+@@ -12032,7 +12046,8 @@
+ static machine_mode
+ riscv_preferred_simd_mode (scalar_mode mode)
+ {
+-  if (TARGET_VECTOR && !TARGET_XTHEADVECTOR)
++  /* XTheadVector uses the same autovec expanders; assembly adds th.  */
++  if (TARGET_VECTOR)
+     return riscv_vector::preferred_simd_mode (mode);
+ 
+   return word_mode;
+@@ -12452,7 +12467,8 @@
+ unsigned int
+ riscv_autovectorize_vector_modes (vector_modes *modes, bool all)
+ {
+-  if (TARGET_VECTOR && !TARGET_XTHEADVECTOR)
++  /* Same as preferred_simd_mode: allow loop autovec for XTheadVector.  */
++  if (TARGET_VECTOR)
+     return riscv_vector::autovectorize_vector_modes (modes, all);
+ 
+   return default_autovectorize_vector_modes (modes, all);
+-- 
+2.43.0

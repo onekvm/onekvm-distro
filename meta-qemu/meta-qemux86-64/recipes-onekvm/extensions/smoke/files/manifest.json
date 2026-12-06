@@ -1,0 +1,13 @@
+{
+  "id": "smoke",
+  "version": "1.0.0",
+  "api_version": 1,
+  "architecture": "x86_64",
+  "entrypoint": "bin/onekvm-extension-smoke",
+  "permissions": [],
+  "healthcheck": {
+    "type": "exec",
+    "command": ["bin/onekvm-extension-smoke", "--health"],
+    "timeout_seconds": 5
+  }
+}

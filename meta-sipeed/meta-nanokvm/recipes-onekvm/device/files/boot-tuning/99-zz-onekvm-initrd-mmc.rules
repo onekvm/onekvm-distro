@@ -1,0 +1,3 @@
+# Overlay userdata and /mnt/storage are mounted in the initramfs. systemd
+# must not wait for udev to finish enumerating the boot MMC.
+SUBSYSTEM=="block", KERNEL=="mmcblk0*", TAG-="systemd"

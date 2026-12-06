@@ -1,0 +1,70 @@
+header:
+  version: 21
+
+build_system: oe
+
+repos:
+  bitbake:
+    url: https://git.openembedded.org/bitbake
+    tag: yocto-6.0.2
+    commit: acfe02fa38b5da9e6a36c6cedcf91d4fcbefbfbd
+    layers: {}
+
+  openembedded-core:
+    url: https://git.openembedded.org/openembedded-core
+    tag: yocto-6.0.2
+    commit: 5d1aa5c806c061a2994f4decb59016610f093213
+    layers:
+      meta:
+
+  meta-openembedded:
+    url: https://github.com/openembedded/meta-openembedded.git
+    branch: wrynose
+    commit: 6bf0d8ad57b33950bab4c7f6c037e1ccb6f6e2eb
+    layers:
+      meta-oe:
+      meta-python:
+      meta-networking:
+      meta-filesystems:
+      meta-multimedia:
+
+  meta-rauc:
+    url: https://github.com/rauc/meta-rauc.git
+    branch: wrynose
+    commit: 38da0e5866a953e664001ba90b5edad68d68cd5d
+    layers:
+      .:
+
+  onekvm-distro:
+    layers:
+      meta-onekvm:
+      meta-onekvm-bsp:
+
+local_conf_header:
+  onekvm-base: |
+    CONF_VERSION = "2"
+    require /work/onekvm-edition.conf
+    # Keep every image behind an authenticated console.  Root is locked until
+    # an operator explicitly sets a system password from an authenticated
+    # recovery or Web terminal session; no image may ship an empty password.
+    EXTRA_IMAGE_FEATURES = "package-management ssh-server-dropbear"
+
+    BB_NUMBER_THREADS = "8"
+    PARALLEL_MAKE = "-j 8"
+    # Image conversion tasks contain the expanded zstd thread count. The OE
+    # default counts the CPUs a process may run on, which can differ between
+    # the BitBake server and a worker and then changes the task hash mid-build.
+    ZSTD_THREADS = "8"
+    # Builds of several machines share the host, and one rustc of onekvm-core
+    # takes up to 5 GiB. Start no new task while tasks stall on memory for more
+    # than 2% of the time (PSI "some", microseconds per second).
+    BB_PRESSURE_MAX_MEMORY = "20000"
+
+    # All machine build directories share SSTATE_DIR. Keep the hash
+    # equivalence database beside that cache so cross-build reuse works too.
+    BB_HASHSERVE_DB_DIR = "${SSTATE_DIR}"
+
+    BB_DISKMON_DIRS = "STOPTASKS,${TMPDIR},10000M,100K STOPTASKS,${DL_DIR},5000M,100K STOPTASKS,${SSTATE_DIR},5000M,100K HALT,${TMPDIR},5000M,50K"
+
+    INHERIT += "rm_work sign_package_feed"
+    RM_WORK_EXCLUDE += "onekvm-image"

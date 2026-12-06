@@ -1,0 +1,33 @@
+From: OneKVM <dev@onekvm.local>
+Date: Tue, 25 Aug 2026 08:50:00 +0000
+Subject: [PATCH] w: print IPv4 from IPv4-mapped ut_host
+
+Dropbear records the peer as ::ffff:a.b.c.d. Default FROM width is 16,
+so ::ffff:198.51.100.25 is truncated to ::ffff:198.51.10. Skip the mapped prefix
+so FROM shows the SSH client IPv4.
+
+Upstream-Status: Inappropriate [Dropbear ut_host format]
+
+Signed-off-by: OneKVM <dev@onekvm.local>
+---
+ src/w.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/w.c b/src/w.c
+--- a/src/w.c
++++ b/src/w.c
+@@ -111,6 +111,12 @@ static void print_host(const char *restrict host, int len, const int fromlen)
+ 	const char *last;
+ 	int width = 0;
+ 
++	/* IPv4-mapped IPv6 from Dropbear, e.g. ::ffff:192.0.2.1 */
++	if (len >= 7 && strncmp(host, "::ffff:", 7) == 0) {
++		host += 7;
++		len -= 7;
++	}
++
+ 	if (len > fromlen)
+ 		len = fromlen;
+ 	last = host + len;
+-- 
+2.47.0

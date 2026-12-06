@@ -1,0 +1,10 @@
+[Unit]
+Description=Initialize OneKVM devices before releasing udev
+DefaultDependencies=no
+Wants=systemd-udevd.service
+After=systemd-udevd.service @COLDPLUG_AFTER@
+
+[Service]
+Type=oneshot
+@SUBSYSTEM_TRIGGER@
+ExecStart=/usr/bin/udevadm trigger @COLDPLUG_ARGS@

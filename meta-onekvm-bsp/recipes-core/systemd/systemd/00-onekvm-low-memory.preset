@@ -1,0 +1,5 @@
+# Dedicated appliance display services do not need a virtual login console.
+disable getty@tty1.service
+disable systemd-journald-audit.socket
+disable onekvm-udev.target
+disable systemd-networkd-wait-online.service

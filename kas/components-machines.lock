@@ -1,0 +1,2 @@
+# key|repository|url|commit|layer|recipes|branch|additional targets|default machines
+screen-display-device|onekvm-screen-display|https://github.com/onekvm/onekvm-screen-display.git|823430ab75a5d1b99602bab0d5bdccf465557a8b|oe-recipes|onekvm-device-screen-display,onekvm-screen-ui-native|main|onekvm-extension-screen-sdk-example|onekvm-nanokvm-pro,onekvm-nanokvm-go,onekvm-picokvm

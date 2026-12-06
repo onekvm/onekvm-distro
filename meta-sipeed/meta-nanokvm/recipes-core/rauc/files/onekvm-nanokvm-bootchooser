@@ -1,0 +1,232 @@
+#!/bin/sh
+set -eu
+
+boot_dir=${ONEKVM_BOOT_DIR:-/boot}
+env_file=${ONEKVM_UENV_FILE:-$boot_dir/uEnv.txt}
+
+slot_value() {
+    key=$1
+    tr -d '\000' <"$env_file" | sed -n "s/^${key}=//p"
+}
+
+current_slot() {
+    read -r cmdline </proc/cmdline
+    for argument in $cmdline; do
+        case "$argument" in
+            rauc.slot=A|rauc.slot=B) printf '%s\n' "${argument#rauc.slot=}"; return 0 ;;
+        esac
+    done
+    echo "missing rauc.slot in kernel command line" >&2
+    return 1
+}
+
+require_slot() {
+    case "$1" in
+        A|B) ;;
+        *) echo "invalid NanoKVM slot: $1" >&2; exit 1 ;;
+    esac
+}
+
+require_state() {
+    case "$1" in
+        good|bad) ;;
+        *) echo "invalid NanoKVM slot state: $1" >&2; exit 1 ;;
+    esac
+}
+
+# Older images boot with loglevel=7 and systemd.show_status=yes, which write
+# every boot message synchronously to the 115200 baud console. When both of
+# those defaults are present, move them to the current image defaults and give
+# systemd the console's terminal type and size. Other arguments, and values
+# changed on the device, are kept.
+current_bootargs() {
+    original=$1
+    set -f
+    # shellcheck disable=SC2086
+    set -- $original
+    set +f
+    old_level=false
+    old_status=false
+    console_tty=false
+    for argument do
+        case $argument in
+            loglevel=7) old_level=true ;;
+            systemd.show_status=yes) old_status=true ;;
+            systemd.tty.*.console=*) console_tty=true ;;
+        esac
+    done
+    if [ "$old_level" = false ] || [ "$old_status" = false ]; then
+        printf '%s\n' "$original"
+        return
+    fi
+    migrated=
+    for argument do
+        case $argument in
+            loglevel=7) argument=loglevel=4 ;;
+            systemd.show_status=yes)
+                argument=systemd.show_status=auto
+                [ "$console_tty" = true ] || argument="$argument systemd.tty.term.console=vt220 systemd.tty.rows.console=24 systemd.tty.columns.console=80"
+                ;;
+        esac
+        migrated="$migrated${migrated:+ }$argument"
+    done
+    printf '%s\n' "$migrated"
+}
+
+write_environment() {
+    selected=$1
+    state_a=$2
+    state_b=$3
+    require_slot "$selected"
+    require_state "$state_a"
+    require_state "$state_b"
+
+    othbootargs=$(current_bootargs "$(slot_value othbootargs)")
+    sdboot=$(slot_value sdboot)
+    [ -n "$othbootargs" ] && [ -n "$sdboot" ]
+
+    case "$selected" in
+        A)
+            bootfile=boot.sd
+            root_device=/dev/mmcblk0p2
+            build_file=$boot_dir/build-id-a
+            ;;
+        B)
+            bootfile=boot-b.itb
+            root_device=/dev/mmcblk0p3
+            build_file=$boot_dir/build-id-b
+            ;;
+    esac
+
+    build_id=$(cat "$build_file")
+    case "$build_id" in
+        ''|*[!A-Za-z0-9._-]*) echo "invalid NanoKVM build ID" >&2; exit 1 ;;
+    esac
+
+    temporary=$env_file.new
+    trap 'rm -f "$temporary"' EXIT
+    umask 077
+    {
+        printf 'boot_slot=%s\n' "$selected"
+        printf 'bootfile=%s\n' "$bootfile"
+        printf 'root=root=%s rootfstype=squashfs ro rootwait rauc.slot=%s onekvm.build-id=%s\n' \
+            "$root_device" "$selected" "$build_id"
+        printf 'rauc_state_A=%s\n' "$state_a"
+        printf 'rauc_state_B=%s\n' "$state_b"
+        printf 'othbootargs=%s\n' "$othbootargs"
+        printf 'sdboot=%s\n' "$sdboot"
+        printf '\000'
+    } >"$temporary"
+    if [ "$selected" != "$previous_primary" ]; then
+        handoff_slot "$selected" "$build_id" "$root_device"
+    fi
+    sync
+    mv -f "$temporary" "$env_file"
+    sync
+    trap - EXIT
+}
+
+lock_environment() {
+    mkdir -p /run/onekvm
+    exec 8>>/run/onekvm/nanokvm-bootchooser.lock
+    flock 8
+    previous_primary=$(slot_value boot_slot)
+}
+
+handoff_slot() {
+    mkdir -p /run/onekvm
+    exec 9>>/run/onekvm/extension-manager.lock
+    if ! flock -n 9; then
+        echo 'Another OneKVM deployment or extension transaction is running.' >&2
+        exit 75
+    fi
+    if needs_handoff; then
+        # OFD locks conflict with opkg's POSIX lock and survive the helper
+        # returning. Hold both locks until the boot environment is durable.
+        exec 7>>/run/opkg.lock
+        if ! flock --fcntl -n 7 || [ ! /proc/self/fd/7 -ef /run/opkg.lock ]; then
+            echo 'opkg is running. Retry the slot change after it finishes.' >&2
+            exit 75
+        fi
+        /usr/bin/onekvm-deploy rauc-handoff "$@"
+    fi
+}
+
+needs_handoff() {
+    deployment=/mnt/storage/onekvm/deployment
+    if [ -e "$deployment/guard" ] || [ -e "$deployment/state.json" ] || [ -e "$deployment/pending" ]; then
+        return 0
+    fi
+    [ -e "$deployment/handoff-A.json" ] || [ -e "$deployment/handoff-B.json" ] || return 1
+    booted=$(current_slot) || exit 1
+    [ -e "$deployment/handoff-$booted.json" ]
+}
+
+command=${1:-}
+case "$command" in
+    get-current)
+        current_slot
+        ;;
+    get-primary)
+        selected=$(slot_value boot_slot)
+        require_slot "$selected"
+        printf '%s\n' "$selected"
+        ;;
+    get-state)
+        slot=${2:-}
+        require_slot "$slot"
+        state=$(slot_value "rauc_state_$slot")
+        require_state "$state"
+        printf '%s\n' "$state"
+        ;;
+    set-primary)
+        slot=${2:-}
+        require_slot "$slot"
+        lock_environment
+        state_a=$(slot_value rauc_state_A)
+        state_b=$(slot_value rauc_state_B)
+        if [ "$previous_primary" != "$slot" ]; then
+            write_environment "$slot" "$state_a" "$state_b"
+        fi
+        ;;
+    set-state)
+        slot=${2:-}
+        state=${3:-}
+        require_slot "$slot"
+        require_state "$state"
+        lock_environment
+        selected=$previous_primary
+        state_a=$(slot_value rauc_state_A)
+        state_b=$(slot_value rauc_state_B)
+        require_slot "$selected"
+        require_state "$state_a"
+        require_state "$state_b"
+
+        current_state=$state_a
+        [ "$slot" = A ] || current_state=$state_b
+        # Newly installed slots remain bad until their first successful boot.
+        # Marking a failed trial bad must still move the primary away from it.
+        if [ "$current_state" = "$state" ] && { [ "$state" = good ] || [ "$selected" != "$slot" ]; }; then
+            exit 0
+        fi
+
+        if [ "$slot" = A ]; then
+            state_a=$state
+            if [ "$state" = bad ] && [ "$selected" = A ]; then
+                [ "$state_b" = good ] || { echo "no good fallback slot" >&2; exit 1; }
+                selected=B
+            fi
+        else
+            state_b=$state
+            if [ "$state" = bad ] && [ "$selected" = B ]; then
+                [ "$state_a" = good ] || { echo "no good fallback slot" >&2; exit 1; }
+                selected=A
+            fi
+        fi
+        write_environment "$selected" "$state_a" "$state_b"
+        ;;
+    *)
+        echo "usage: $0 {get-current|get-primary|get-state SLOT|set-primary SLOT|set-state SLOT STATE}" >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,111 @@
+#!/bin/sh
+# Identify NanoKVM Pro Desk vs PCIe and publish /usr/share/onekvm/machine.json.
+# machine id is nanokvm-pro. The product name and Desk/PCIe variant are separate.
+# Desk boots ax630c-nanokvm-pro.dtb. The internal-bracket board boots
+# ax630c-nanokvm-pro-atx.dtb and is reported as PCIe.
+set -eu
+
+model=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null || true)
+variant=Desk
+case "$model" in
+  *ATX*|*PCIe*|*PCIE*|*Pcie*) variant=PCIe ;;
+esac
+
+# The kernel scans the Wi-Fi SDIO bus once. When the module answers but fails
+# to initialise ("error -84 whilst initialising SDIO card"), Wi-Fi stays absent
+# until the next boot. Rebind the controller to scan it again. A board without
+# a Wi-Fi module does not answer and logs no such error, so it is not retried.
+sdio_controller=104d0000.mmc
+sdio_driver=/sys/bus/platform/drivers/sdhci-cdns
+sdio_card_present() {
+  for card in /sys/bus/platform/devices/$sdio_controller/mmc_host/*/mmc*:*; do
+    [ -e "$card" ] && return 0
+  done
+  return 1
+}
+retry_sdio_wifi() {
+  [ -e "$sdio_driver/$sdio_controller" ] || return 0
+  sdio_card_present && return 0
+  host=$(ls /sys/bus/platform/devices/$sdio_controller/mmc_host 2>/dev/null) || return 0
+  dmesg 2>/dev/null | grep -q "$host: error .* whilst initialising SDIO card" || return 0
+  for attempt in 1 2 3; do
+    printf 'Wi-Fi SDIO card failed to initialise; scanning again (%s/3)\n' "$attempt"
+    printf '%s' "$sdio_controller" >"$sdio_driver/unbind" 2>/dev/null || return 0
+    printf '%s' "$sdio_controller" >"$sdio_driver/bind" 2>/dev/null || return 0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      sdio_card_present && return 0
+      sleep 0.1
+    done
+  done
+  echo 'Wi-Fi SDIO card still failed to initialise' >&2
+}
+retry_sdio_wifi || true
+
+wifi_detected=false
+for device in /sys/bus/sdio/devices/*; do
+  [ -r "$device/vendor" ] || continue
+  case "$(cat "$device/vendor"):$(cat "$device/device")" in
+    0x5449:0x0145|0xc8a1:0xc08d|0xc8a1:0x0082|0xc8a1:0x0182|\
+    0xc8a1:0x9081|0xc8a1:0x9082|0xc8a1:0x9083|\
+    0xc8a1:0x9084|0xc8a1:0x9085|0xc8a1:0x9086|0xc8a1:0x2082)
+      wifi_detected=true; break ;;
+  esac
+done
+
+screen_json=',
+  "screen_display": {
+    "keyboard": "grid",
+    "keyboard_layout": "nanokvm-pro.json"'
+if [ "$variant" = Desk ]; then
+  screen_json="$screen_json"',
+    "rotate": 270,
+    "rotation_offset": 270,
+    "rotations": [0, 180]'
+fi
+screen_json="$screen_json"'
+  }'
+
+install -d /usr/share/onekvm
+tmp=$(mktemp /usr/share/onekvm/machine.json.XXXXXX)
+cat >"$tmp" <<EOF
+{
+  "machine": "nanokvm-pro",
+  "vendor": "Sipeed",
+  "name": "NanoKVM Pro",
+  "video_auto_bitrate_max_kbps": 20000,
+  "variant": "$variant",
+  "variant_label": "$variant",
+  "processor": "2x ARM Cortex-A53",
+  "soc_name": "AX630C",
+  "memory_type": "LPDDR4X",
+  "detected": {
+    "wifi": $wifi_detected
+  },
+  "capabilities": {
+    "audio": true,
+    "recovery": true
+  },
+  "defaults": {
+    "video.fps": "60",
+    "audio.enabled": "false",
+    "audio.device": "hw:UAC1Gadget,0",
+    "audio.source": "hdmi",
+    "usb.vendor_id": "0x3346",
+    "usb.product_id": "0x1009"
+  },
+  "fixed": {
+    "video.source_device": "/dev/video0"
+  }${screen_json}
+}
+EOF
+mv "$tmp" /usr/share/onekvm/machine.json
+printf '%s\n' nanokvm-pro >/usr/share/onekvm/machine
+
+# Desk and PCIe share the ATX circuit. Vendor global GPIOs 7/35/75/74
+# become bank-local cdev offsets 0:7 / 1:3 / 2:11 / 2:10.
+install -d -m 0755 /run/onekvm
+gpio_tmp=$(mktemp /run/onekvm/gpio-atx-default.json.XXXXXX)
+cp /usr/share/onekvm/gpio-atx/pro.json "$gpio_tmp"
+chmod 0644 "$gpio_tmp"
+mv "$gpio_tmp" /run/onekvm/gpio-atx-default.json
+printf 'NanoKVM Pro variant=%s model=%s\n' "$variant" "$model"

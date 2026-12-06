@@ -1,0 +1,10 @@
+# short-description: OneKVM x86 UEFI disk with grouped boot/rootfs A/B slots
+
+bootloader --ptable gpt --timeout=0 --configfile=onekvm-grub.cfg
+
+part /boot --source bootimg_efi --sourceparams="loader=grub-efi,install-kernel-into-boot-dir=false" --ondisk sda --fstype=vfat --label=ONEKVMESP --part-name=esp --part-type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B --active --fixed-size=32M --align=4096 --no-fstab-update
+part --source rawcopy --sourceparams="file=onekvm-boot-a-${MACHINE}.ext4" --ondisk sda --fstype=ext4 --part-name=boot_a --fixed-size=${ONEKVM_BOOT_SLOT_SIZE} --align=4096 --no-fstab-update
+part --source rawcopy --sourceparams="file=onekvm-boot-b-${MACHINE}.ext4" --ondisk sda --fstype=ext4 --part-name=boot_b --fixed-size=${ONEKVM_BOOT_SLOT_SIZE} --align=4096 --no-fstab-update
+part --source rawcopy --sourceparams="file=${IMGDEPLOYDIR}/${IMAGE_LINK_NAME}.squashfs" --ondisk sda --fstype=none --part-name=rootfs_a --fixed-size=${ONEKVM_ROOTFS_SLOT_SIZE} --align=4096 --no-fstab-update
+part --source rawcopy --sourceparams="file=${IMGDEPLOYDIR}/${IMAGE_LINK_NAME}.squashfs" --ondisk sda --fstype=none --part-name=rootfs_b --fixed-size=${ONEKVM_ROOTFS_SLOT_SIZE} --align=4096 --no-fstab-update
+part /data --source rootfs --rootfs-dir=${IMAGE_ROOTFS}/data --ondisk sda --fstype=ext4 --label=userdata --part-name=userdata --fixed-size=${ONEKVM_DATA_SIZE} --align=4096 --no-fstab-update

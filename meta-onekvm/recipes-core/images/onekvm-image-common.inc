@@ -1,0 +1,63 @@
+require onekvm-image-security.inc
+
+IMAGE_INSTALL = "packagegroup-core-boot packagegroup-onekvm systemd-analyze ${CORE_IMAGE_EXTRA_INSTALL}"
+IMAGE_LINGUAS = "en-us"
+
+IMAGE_FEATURES += "package-management ssh-server-dropbear"
+
+# OneKVM performs its own application and slot identity checks before marking
+# a boot successful. The generic RAUC unit would mark the slot too early.
+BAD_RECOMMENDATIONS += "rauc-mark-good"
+
+inherit core-image
+
+IMAGE_PREPROCESS_COMMAND += "onekvm_prepare_opkg_baseline; "
+do_rootfs[vardeps] += "ONEKVM_BUILD_ID"
+
+onekvm_prepare_opkg_baseline() {
+    opkg_db="${IMAGE_ROOTFS}${localstatedir}/lib/opkg"
+    baseline="${IMAGE_ROOTFS}${datadir}/onekvm/opkg-baseline"
+    if [ -L "$opkg_db" ]; then
+        [ "$(readlink "$opkg_db")" = /run/onekvm/opkg ] || \
+            bbfatal "Unexpected runtime opkg database link: $opkg_db"
+    elif [ -d "$opkg_db" ]; then
+        [ -s "$opkg_db/status" ] || bbfatal "Missing image opkg status: $opkg_db"
+        rm -rf "$baseline"
+        install -d "$baseline"
+        cp -a "$opkg_db/." "$baseline/"
+    fi
+    # do_image can rerun with the same rootfs after the package database has
+    # been relocated. Keep the baseline that matches that rootfs in this case.
+    [ -s "$baseline/status" ] || bbfatal "Missing image opkg baseline: $baseline"
+    printf '%s\n' "${ONEKVM_BUILD_ID}" \
+        >${IMAGE_ROOTFS}${datadir}/onekvm/build-id
+
+    module_root=${IMAGE_ROOTFS}${nonarch_base_libdir}/modules
+    if [ -d "$module_root" ]; then
+        module_found=
+        for module_dir in "$module_root"/*; do
+            [ -d "$module_dir" ] || continue
+            [ -z "$module_found" ] || bbfatal "Image must identify exactly one kernel build"
+            module_found=1
+            printf '%s\n' "${ONEKVM_BUILD_ID}" >"$module_dir/onekvm-build-id"
+            [ -s "$module_dir/onekvm-kernel.json" ] && \
+            [ -s "$module_dir/onekvm-kernel-magic" ] || \
+                bbfatal "Image kernel is missing its build identity: $module_dir"
+            install -m0644 "$module_dir/onekvm-kernel.json" \
+                ${IMAGE_ROOTFS}${datadir}/onekvm/kernel.json
+            install -m0644 "$module_dir/onekvm-kernel-magic" \
+                ${IMAGE_ROOTFS}${datadir}/onekvm/kernel-magic
+        done
+        [ "$module_found" = 1 ] || bbfatal "Image must identify exactly one kernel build"
+    fi
+    if [ ! -L "$opkg_db" ]; then
+        rm -rf "$opkg_db"
+        ln -s /run/onekvm/opkg "$opkg_db"
+    fi
+    sed -i \
+        's#^option lists_dir.*#option lists_dir /data/pkg-state/opkg/lists#' \
+        ${IMAGE_ROOTFS}${sysconfdir}/opkg/opkg.conf
+}
+
+IMAGE_ROOTFS_SIZE = "262144"
+IMAGE_ROOTFS_EXTRA_SPACE = "65536"

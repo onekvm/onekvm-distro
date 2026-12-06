@@ -1,0 +1,16 @@
+From: OneKVM <dev@onekvm.org>
+Subject: [PATCH] overlayroot: isolate stale modules before mounting the upper
+
+Upstream-Status: Inappropriate [OneKVM signed image kernel identity]
+
+--- a/overlayroot
++++ b/overlayroot
+@@ -100,3 +100,7 @@
+-    # Mount RW overlay
++    /usr/lib/onekvm/initramfs-kernel-overlay "${ROMOUNT}" "${RWMOUNT}" \
++        "${UPPER_DIR}" "${bootparam_overlayrootisolated}" || \
++        exit_gracefully "initramfs-overlayroot: Kernel identity check failed"
++
++    # Mount RW overlay
+     mount -t overlay overlay -o lowerdir=${ROMOUNT},upperdir=${UPPER_DIR},workdir=${WORK_DIR} ${NEWROOT} || exit_gracefully "initramfs-overlayroot: Mounting overlay failed"
+ else

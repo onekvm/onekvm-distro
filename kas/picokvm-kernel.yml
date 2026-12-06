@@ -1,0 +1,14 @@
+header:
+  version: 21
+  includes:
+    - kas/base.yml
+
+repos:
+  onekvm-distro:
+    layers:
+      meta-luckfox/meta-picokvm:
+
+machine: onekvm-picokvm
+distro: onekvm
+target:
+  - virtual/kernel

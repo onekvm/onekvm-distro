@@ -1,0 +1,329 @@
+From 78d7abffcd37477c0b712290bba2d9a50ffdedae Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 22:15:44 +0800
+Subject: board: nanokvm-go: append Linux arguments from uEnv.txt
+
+Read othbootargs from uEnv.txt on the FAT partition and append it to the
+built-in arguments, before rauc.slot= and onekvm.build-id=, so a user can
+change Linux arguments such as systemd.show_status by editing one file.
+
+The file is parsed, never imported into the environment. Only the last
+othbootargs line is used. A missing or empty file adds nothing; a file
+larger than 4 KiB, with bytes other than printable ASCII, tabs and line
+ends, a line that is neither blank, a comment nor NAME=VALUE, or
+arguments longer than 1024 characters or naming rauc.slot= or
+onekvm.build-id=, holding a "--" argument or an unpaired quote is ignored
+whole and the board boots as without it.
+
+Upstream-Status: Pending
+---
+ board/sipeed/nanokvm-go/boot.c           |  54 ++++++++---
+ board/sipeed/nanokvm-go/boot_slot.h      | 110 +++++++++++++++++++++++
+ board/sipeed/nanokvm-go/boot_slot_test.c |  45 ++++++++++
+ doc/board/sipeed/nanokvm-go.rst          |  15 ++++
+ 4 files changed, 212 insertions(+), 12 deletions(-)
+
+diff --git a/board/sipeed/nanokvm-go/boot.c b/board/sipeed/nanokvm-go/boot.c
+index 2e93b34f26f..afe9c4b2c20 100644
+--- a/board/sipeed/nanokvm-go/boot.c
++++ b/board/sipeed/nanokvm-go/boot.c
+@@ -7,7 +7,7 @@
+  * card without boot-slot boots boot.itb. Every hash in the FIT is checked
+  * before Linux starts; an invalid slot falls back to the other one. A slot
+  * on trial (boot-trial/tries) gets that many attempts before the other
+- * slot boots instead.
++ * slot boots instead. Linux arguments in uEnv.txt follow the built-in ones.
+  */
+ 
+ #include <command.h>
+@@ -239,23 +239,50 @@ static const char *go_fit_build_id(void)
+ 	return id && go_valid_build_id(id, length) ? id : "";
+ }
+ 
++/* @args (GO_EXTRA_ARGS_MAX + 1 bytes) from uEnv.txt; empty without it. */
++static void go_read_extra_args(char *args)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(char, data, GO_UENV_MAX);
++	loff_t size = 0;
++	int ret;
++
++	args[0] = '\0';
++	ret = go_read_file(GO_UENV_FILE, (ulong)data, (ulong)data + GO_UENV_MAX,
++			   &size);
++	if (ret == -ENOENT || (ret && !size))
++		return;
++	if (ret)
++		puts("OneKVM Go: ignoring uEnv.txt, larger than 4 KiB or unreadable\n");
++	else if (go_parse_extra_args(data, size, args))
++		puts("OneKVM Go: ignoring invalid uEnv.txt\n");
++}
++
+ /*
+- * The initramfs mounts this slot's root; RAUC reads the same value. Slot
+- * health compares the build ID with the root's; without one it fails.
++ * The built-in arguments, those from uEnv.txt, then for an A/B slot the
++ * slot, which the initramfs mounts and RAUC reads, and its build ID, which
++ * slot health compares with the root's; without one it fails. @slot is 0
++ * for boot.itb.
+  */
+-static int go_set_slot_bootargs(char slot)
++static int go_set_bootargs(char slot)
+ {
+-	const char *bootargs = env_get("bootargs");
+-	const char *id = go_fit_build_id();
++	const char *bootargs = env_get("bootargs") ?: "";
++	const char *id = slot ? go_fit_build_id() : "";
++	char extra[GO_EXTRA_ARGS_MAX + 1];
+ 	char *args;
+ 	int ret;
+ 
+-	args = malloc(strlen(bootargs ?: "") + sizeof(" rauc.slot=A") +
+-		      sizeof(" onekvm.build-id=") + strlen(id));
++	go_read_extra_args(extra);
++	if (!slot && !*extra)
++		return 0;
++	args = malloc(strlen(bootargs) + 1 + strlen(extra) +
++		      sizeof(" rauc.slot=A") + sizeof(" onekvm.build-id=") +
++		      strlen(id));
+ 	if (!args)
+ 		return -ENOMEM;
+-	sprintf(args, "%s rauc.slot=%c%s%s", bootargs ?: "", slot,
+-		*id ? " onekvm.build-id=" : "", id);
++	sprintf(args, "%s%s%s", bootargs, *extra ? " " : "", extra);
++	if (slot)
++		sprintf(args + strlen(args), " rauc.slot=%c%s%s", slot,
++			*id ? " onekvm.build-id=" : "", id);
+ 	ret = env_set("bootargs", args);
+ 	free(args);
+ 
+@@ -272,8 +299,11 @@ static int do_onekvm_go_boot(struct cmd_tbl *cmdtp, int flag, int argc,
+ 	ret = go_read_boot_slot(&slot);
+ 	if (ret == -ENOENT) {
+ 		/* Without boot-slot keep the single-root layout. */
+-		if (!go_load_fit("boot.itb"))
++		if (!go_load_fit("boot.itb")) {
++			if (go_set_bootargs(0))
++				puts("OneKVM Go: booting without the uEnv.txt arguments\n");
+ 			goto boot;
++		}
+ 		/* An interrupted slot switch can leave an A/B card without it. */
+ 		puts("OneKVM Go: no boot-slot or boot.itb; trying slot A first\n");
+ 	} else if (ret) {
+@@ -282,7 +312,7 @@ static int do_onekvm_go_boot(struct cmd_tbl *cmdtp, int flag, int argc,
+ 	} else {
+ 		slot = go_trial_slot(slot);
+ 	}
+-	if (go_load_slot(&slot) || go_set_slot_bootargs(slot))
++	if (go_load_slot(&slot) || go_set_bootargs(slot))
+ 		goto failed;
+ 	printf("OneKVM Go: booting slot %c\n", slot);
+ 
+diff --git a/board/sipeed/nanokvm-go/boot_slot.h b/board/sipeed/nanokvm-go/boot_slot.h
+index 51a87d7867d..76e2c3b966a 100644
+--- a/board/sipeed/nanokvm-go/boot_slot.h
++++ b/board/sipeed/nanokvm-go/boot_slot.h
+@@ -85,4 +85,114 @@ static inline int go_valid_build_id(const char *id, int length)
+ 	return 1;
+ }
+ 
++/*
++ * Linux arguments from the FAT file uEnv.txt, appended after the built-in
++ * ones and before rauc.slot= and onekvm.build-id=. The file holds blank
++ * lines, # comments and NAME=VALUE lines; only the last othbootargs line
++ * counts. A malformed file adds nothing.
++ */
++#define GO_UENV_FILE		"uEnv.txt"
++#define GO_UENV_MAX		4096
++#define GO_EXTRA_ARGS_NAME	"othbootargs"
++#define GO_EXTRA_ARGS_MAX	1024
++
++static inline int go_uenv_blank(char c)
++{
++	return c == ' ' || c == '\t' || c == '\r';
++}
++
++/* 1 when @word occurs in the @length bytes at @s. */
++static inline int go_contains(const char *s, int length, const char *word)
++{
++	int i, j;
++
++	for (i = 0; i < length; i++) {
++		for (j = 0; word[j] && i + j < length && s[i + j] == word[j]; j++)
++			;
++		if (!word[j])
++			return 1;
++	}
++
++	return 0;
++}
++
++/*
++ * The arguments must leave the slot arguments after them intact: no
++ * argument naming them, no "--" that hands the rest to init, and no open
++ * quote that would take them into a value.
++ */
++static inline int go_valid_extra_args(const char *args, int length)
++{
++	int i, quotes = 0;
++
++	for (i = 0; i < length; i++) {
++		quotes += args[i] == '"';
++		if (args[i] == '-' && i + 1 < length && args[i + 1] == '-' &&
++		    (!i || args[i - 1] == ' ') &&
++		    (i + 2 == length || args[i + 2] == ' '))
++			return 0;
++	}
++
++	return !(quotes & 1) && !go_contains(args, length, "rauc.slot=") &&
++	       !go_contains(args, length, "onekvm.build-id=");
++}
++
++/*
++ * Copy the last othbootargs value of the @length bytes at @data to @args,
++ * which holds GO_EXTRA_ARGS_MAX + 1 bytes, as one line: tabs and carriage
++ * returns become spaces, leading and trailing blanks go. Trailing NULs end
++ * the file. Returns 0, or -1 with @args empty when the file holds other
++ * bytes than printable ASCII, tabs and line ends, a line that is neither
++ * blank, a comment nor NAME=VALUE, or a value that is too long or invalid.
++ */
++static inline int go_parse_extra_args(const char *data, unsigned long length,
++				      char *args)
++{
++	static const char name[] = GO_EXTRA_ARGS_NAME;
++	unsigned long line, end, start, stop, i;
++	int count = 0;
++
++	args[0] = '\0';
++	while (length && !data[length - 1])
++		length--;
++	for (i = 0; i < length; i++) {
++		if (data[i] != '\n' && !go_uenv_blank(data[i]) &&
++		    (data[i] < ' ' || data[i] > '~'))
++			return -1;
++	}
++	for (line = 0; line < length; line = end + 1) {
++		for (end = line; end < length && data[end] != '\n'; end++)
++			;
++		for (start = line; start < end && go_uenv_blank(data[start]); start++)
++			;
++		for (stop = end; stop > start && go_uenv_blank(data[stop - 1]); stop--)
++			;
++		if (start == stop || data[start] == '#')
++			continue;
++		for (i = start; i < stop && ((data[i] >= '0' && data[i] <= '9') ||
++		     (data[i] >= 'A' && data[i] <= 'Z') ||
++		     (data[i] >= 'a' && data[i] <= 'z') || data[i] == '_'); i++)
++			;
++		if (i == start || i == stop || data[i] != '=')
++			goto invalid;
++		if (i - start != sizeof(name) - 1 ||
++		    !go_contains(data + start, sizeof(name) - 1, name))
++			continue;
++		for (i++; i < stop && go_uenv_blank(data[i]); i++)
++			;
++		if (stop - i > GO_EXTRA_ARGS_MAX)
++			goto invalid;
++		for (count = 0; i < stop; i++)
++			args[count++] = go_uenv_blank(data[i]) ? ' ' : data[i];
++		args[count] = '\0';
++	}
++	if (go_valid_extra_args(args, count))
++		return 0;
++
++invalid:
++	args[0] = '\0';
++
++	return -1;
++}
++
+ #endif
+diff --git a/board/sipeed/nanokvm-go/boot_slot_test.c b/board/sipeed/nanokvm-go/boot_slot_test.c
+index df486c9259b..666441a25db 100644
+--- a/board/sipeed/nanokvm-go/boot_slot_test.c
++++ b/board/sipeed/nanokvm-go/boot_slot_test.c
+@@ -5,8 +5,17 @@
+  */
+ 
+ #include <assert.h>
++#include <string.h>
+ #include "boot_slot.h"
+ 
++static char args[GO_EXTRA_ARGS_MAX + 1];
++
++/* Parse a NUL-terminated uEnv.txt; 0 when it is accepted. */
++static int extra(const char *text)
++{
++	return go_parse_extra_args(text, strlen(text), args);
++}
++
+ int main(void)
+ {
+ 	char slot = 0;
+@@ -47,5 +56,41 @@ int main(void)
+ 	assert(!go_valid_build_id("a=b", 4));
+ 	assert(!go_valid_build_id("ab", 2));
+ 
++	/* The image's file; comments and other names are skipped. */
++	assert(!extra("# Linux arguments\nothbootargs=systemd.show_status=error\n") &&
++	       !strcmp(args, "systemd.show_status=error"));
++	assert(!extra("bootdelay=0\r\n\n  othbootargs= a\tb  \r\n") &&
++	       !strcmp(args, "a b"));
++	/* The last line counts, also when it empties the arguments. */
++	assert(!extra("othbootargs=a\nothbootargs=b c\n") && !strcmp(args, "b c"));
++	assert(!extra("othbootargs=a\nothbootargs=\n") && !strcmp(args, ""));
++	assert(!extra("") && !strcmp(args, ""));
++	assert(!extra("# nothing\nmyargs=quiet\n") && !strcmp(args, ""));
++	assert(!extra("othbootargs=a=\"b c\" quiet") && !strcmp(args, "a=\"b c\" quiet"));
++	assert(!go_parse_extra_args("othbootargs=quiet\n\0\0", 20, args) &&
++	       !strcmp(args, "quiet"));
++	assert(!extra("othbootargs=x--y --z") && !strcmp(args, "x--y --z"));
++
++	/* Anything else ignores the whole file. */
++	assert(extra("othbootargs=quiet\nnot a setting\n") && !*args);
++	assert(extra("othbootargs=quiet\n=x\n") && !*args);
++	assert(extra("othbootargs =quiet\n") && !*args);
++	assert(extra("othbootargs=caf\xc3\xa9\n") && !*args);
++	assert(go_parse_extra_args("othbootargs=a\0b", 15, args) && !*args);
++	assert(extra("othbootargs=rauc.slot=B") && !*args);
++	assert(extra("othbootargs=quiet onekvm.build-id=x") && !*args);
++	assert(extra("othbootargs=quiet -- rauc.slot") && !*args);
++	assert(extra("othbootargs=quiet --") && !*args);
++	assert(extra("othbootargs=a=\"b") && !*args);
++
++	static char data[GO_EXTRA_ARGS_MAX + 32];
++
++	memcpy(data, "othbootargs=", 12);
++	memset(data + 12, 'x', GO_EXTRA_ARGS_MAX);
++	assert(!go_parse_extra_args(data, 12 + GO_EXTRA_ARGS_MAX, args) &&
++	       strlen(args) == GO_EXTRA_ARGS_MAX);
++	memset(data + 12, 'x', GO_EXTRA_ARGS_MAX + 1);
++	assert(go_parse_extra_args(data, 13 + GO_EXTRA_ARGS_MAX, args) && !*args);
++
+ 	return 0;
+ }
+diff --git a/doc/board/sipeed/nanokvm-go.rst b/doc/board/sipeed/nanokvm-go.rst
+index 0921c9fc6ca..e6113520387 100644
+--- a/doc/board/sipeed/nanokvm-go.rst
++++ b/doc/board/sipeed/nanokvm-go.rst
+@@ -21,6 +21,21 @@ of the OneKVM SD boot chain:
+    back to the other one; a card without ``boot-slot`` boots ``boot.itb``,
+    or slot A when that is missing too.
+ 
++``uEnv.txt`` on the FAT partition adds Linux arguments after the built-in
++ones and before ``rauc.slot=``:
++
++.. code-block:: none
++
++   othbootargs=systemd.show_status=error
++
++The file holds blank lines, ``#`` comments and ``NAME=VALUE`` lines; only
++the last ``othbootargs`` line is used, with tabs as spaces. U-Boot ignores
++the whole file when it is larger than 4 KiB, holds bytes other than
++printable ASCII, tabs and line ends, has a line of another form, or its
++arguments are longer than 1024 characters, contain ``rauc.slot=`` or
++``onekvm.build-id=``, a ``--`` argument or an unpaired ``"``. U-Boot never
++imports the file into its environment.
++
+ A slot newly installed by Linux boots on trial. ``boot-trial/tries`` then
+ holds the attempts it has left as one digit and a newline. Before each
+ boot U-Boot stores one less; at ``0`` it boots the other slot instead.

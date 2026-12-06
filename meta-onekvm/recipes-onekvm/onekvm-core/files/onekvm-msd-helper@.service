@@ -1,0 +1,31 @@
+[Unit]
+Description=OneKVM virtual media helper
+# One instance per request from onekvm.service. Mounts and the NBD device
+# live only as long as Core holds the returned descriptor or connection, so
+# nothing is left behind when Core exits.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/libexec/onekvm/onekvm-msd-helper
+TimeoutStopSec=15s
+# mount(2) and the NBD ioctls; mkfs runs under the same set.
+CapabilityBoundingSet=CAP_SYS_ADMIN
+NoNewPrivileges=yes
+# Mount points are created in this unit's /tmp and namespace only.
+PrivateMounts=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native

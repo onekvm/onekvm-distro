@@ -1,0 +1,25 @@
+From: OneKVM maintainers <dev@onekvm.org>
+Subject: [PATCH] Allow standard backstores without optional TCMU Gio support
+
+FileIO, block and pSCSI backstores do not require GObject introspection.
+Permit the management shell to run on headless systems without PyGObject,
+omitting only automatic discovery of tcmu-runner D-Bus handlers.
+
+Upstream-Status: Pending
+---
+ src/targetcli/ui_backstore.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/targetcli/ui_backstore.py b/src/targetcli/ui_backstore.py
+--- a/src/targetcli/ui_backstore.py
++++ b/src/targetcli/ui_backstore.py
+@@ -18,1 +18,4 @@
+-from gi.repository import Gio
++try:
++    from gi.repository import Gio
++except ImportError:
++    Gio = None
+@@ -240,1 +243,3 @@
++        if Gio is None:
++            return
+         bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)

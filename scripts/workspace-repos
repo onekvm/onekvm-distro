@@ -1,0 +1,6 @@
+# Source repositories that recipes, component layers and kas files read from
+# the workspace (/sources/<directory>). `make workspace setup` clones them from
+# https://github.com/onekvm/<repository>, and scripts/kas.sh checks the
+# entries of the selected machine before a build.
+#
+# directory|repository|machines ("*" for every machine)|branches the recipes use

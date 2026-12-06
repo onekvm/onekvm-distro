@@ -1,0 +1,137 @@
+From c655d21f629b37a9d3498de3ccd38c9dd95a31f4 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sat, 24 Oct 2026 18:47:37 +0800
+Subject: [PATCH 4/5] fix(surface): retain only streamed tiles after loading
+ resources
+
+Retain the data used for lazy tile uploads while dropping the original
+copy of assets that have already been installed.
+
+Origin: OneKVM PocketJS commit c655d21f629b37a9d3498de3ccd38c9dd95a31f4
+Upstream-Status: Pending
+
+---
+ .../crates/pocket-ui-surface/src/surface.rs   | 72 +++++++++++++++++--
+ 1 file changed, 65 insertions(+), 7 deletions(-)
+
+diff --git a/engine/crates/pocket-ui-surface/src/surface.rs b/engine/crates/pocket-ui-surface/src/surface.rs
+index f9b5bd8e..5eb1c76a 100644
+--- a/engine/crates/pocket-ui-surface/src/surface.rs
++++ b/engine/crates/pocket-ui-surface/src/surface.rs
+@@ -66,9 +66,8 @@ struct SpriteReg {
+ 
+ struct Inner {
+     ui: Ui,
+-    /// The fed pak, kept whole: `loadTileTexture` decodes TILESET entries
+-    /// out of it on demand (tile bytes never transit the JS heap).
+-    pak: Vec<u8>,
++    /// Only lazy TILESET blobs need backing storage after eager resource upload.
++    tilesets: Vec<(String, Vec<u8>)>,
+     /// pak image name → core texture handle (`ui.__textures`).
+     textures: Vec<(String, i32)>,
+     sprites: Vec<SpriteReg>,
+@@ -115,7 +114,7 @@ impl UiSurface {
+         UiSurface {
+             inner: Rc::new(RefCell::new(Inner {
+                 ui,
+-                pak: Vec::new(),
++                tilesets: Vec::new(),
+                 textures: Vec::new(),
+                 sprites: Vec::new(),
+                 surfaces: Vec::new(),
+@@ -181,7 +180,7 @@ impl UiSurface {
+     /// images/sprites upload as core textures. Call before `mount`.
+     pub fn feed_pak(&self, pak: &[u8]) {
+         let mut inner = self.inner.borrow_mut();
+-        inner.pak = pak.to_vec();
++        inner.tilesets.clear();
+         for entry in walk_pak(pak) {
+             if entry.key == "ui:styles" {
+                 if !inner.ui.load_styles(entry.blob) {
+@@ -237,6 +236,10 @@ impl UiSurface {
+                 } else {
+                     log::warn!("pocket-ui: sprite {} rejected", entry.key);
+                 }
++            } else if entry.blob.starts_with(&pocketjs_core::spec::tileset::MAGIC.to_le_bytes()) {
++                // Preserve streamed resources, without retaining copies of the
++                // styles, fonts and eager textures already uploaded above.
++                inner.tilesets.push((entry.key.to_string(), entry.blob.to_vec()));
+             }
+             // unknown keys: ignored (forward compatible)
+         }
+@@ -478,8 +481,8 @@ impl UiSurface {
+                     return -1;
+                 }
+                 let mut inner = ui.borrow_mut();
+-                let inner = &mut *inner; // split borrow: pak read, core write
+-                match crate::pak::find_pak(&inner.pak, &key.0) {
++                let inner = &mut *inner; // split borrow: tile read, core write
++                match inner.tilesets.iter().find(|(name, _)| name == &key.0).map(|(_, blob)| blob.as_slice()) {
+                     Some(blob) => inner.ui.upload_tileset_tile(blob, index as u32),
+                     None => -1,
+                 }
+@@ -638,6 +641,61 @@ fn decode_pix_header(blob: &[u8], pixels_off: usize) -> Option<(u32, u32, u32, &
+ mod tests {
+     use super::*;
+ 
++    fn pack(entries: &[(&str, &[u8])]) -> Vec<u8> {
++        use pocketjs_core::spec::pak;
++        let names_at = pak::HEADER_SIZE + entries.len() * pak::ENTRY_SIZE;
++        let mut bytes = vec![0; names_at];
++        bytes[0..4].copy_from_slice(&pak::MAGIC.to_le_bytes());
++        bytes[4..6].copy_from_slice(&pak::VERSION.to_le_bytes());
++        bytes[8..12].copy_from_slice(&(entries.len() as u32).to_le_bytes());
++        bytes[12..16].copy_from_slice(&(pak::HEADER_SIZE as u32).to_le_bytes());
++        bytes[16..20].copy_from_slice(&(names_at as u32).to_le_bytes());
++        for (i, (name, blob)) in entries.iter().enumerate() {
++            let at = pak::HEADER_SIZE + i * pak::ENTRY_SIZE;
++            let name_offset = bytes.len() - names_at;
++            bytes[at+12..at+16].copy_from_slice(&(name_offset as u32).to_le_bytes());
++            bytes[at+16..at+18].copy_from_slice(&(name.len() as u16).to_le_bytes());
++            bytes.extend_from_slice(name.as_bytes());
++            let blob_offset = bytes.len() as u32;
++            bytes[at+4..at+8].copy_from_slice(&blob_offset.to_le_bytes());
++            bytes[at+8..at+12].copy_from_slice(&(blob.len() as u32).to_le_bytes());
++            bytes.extend_from_slice(blob);
++        }
++        bytes
++    }
++
++    #[test]
++    fn only_streamed_tiles_keep_backing_after_eager_pak_upload() {
++        use pocketjs_core::spec::tileset;
++        let mut tile = vec![0; 1068];
++        tile[0..4].copy_from_slice(&tileset::MAGIC.to_le_bytes());
++        tile[4..6].copy_from_slice(&tileset::VERSION.to_le_bytes());
++        for (at, value) in [(8,2u16),(10,2),(12,1),(14,1)] {
++            tile[at..at+2].copy_from_slice(&value.to_le_bytes());
++        }
++        for (at, value) in [(16,32u32),(20,1056),(24,1064)] {
++            tile[at..at+4].copy_from_slice(&value.to_le_bytes());
++        }
++        tile[32..36].copy_from_slice(&0xff0000ffu32.to_le_bytes());
++        tile[1060..1064].copy_from_slice(&4u32.to_le_bytes());
++        let ordinary = vec![7; 512 * 1024];
++        let surface = UiSurface::new((16.,16.));
++        let guest = Guest::new().unwrap();
++        {
++            let pak = pack(&[("metadata", &ordinary), ("ui:tile.map", &tile)]);
++            surface.feed_pak(&pak);
++        }
++        assert_eq!(surface.inner.borrow().tilesets.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(), tile.len());
++        surface.mount(&guest).unwrap();
++        guest.eval("tiles", "globalThis.tile = ui.loadTileTexture('ui:tile.map', 0);").unwrap();
++        let handle: i32 = guest.with(|ctx| ctx.globals().get("tile").unwrap());
++        assert!(handle >= 0, "streamed tile lost its backing after the input pak was dropped");
++        surface.feed_pak(&pack(&[("metadata", &ordinary)]));
++        assert!(surface.inner.borrow().tilesets.is_empty());
++        guest.eval("tiles", "globalThis.missing = ui.loadTileTexture('ui:tile.map', 0);").unwrap();
++        assert_eq!(guest.with(|ctx| ctx.globals().get::<_,i32>("missing").unwrap()), -1);
++    }
++
+     #[test]
+     fn svc_open_denies_by_default() {
+         // Truthful-by-default: a host that never declares a companion must
+-- 
+2.47.3
+

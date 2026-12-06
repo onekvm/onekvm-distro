@@ -1,0 +1,16 @@
+[Unit]
+Description=Load OneKVM OLED frontend after filesystems
+DefaultDependencies=no
+Wants=onekvm-persistence-modules.service
+After=local-fs.target systemd-modules-load.service onekvm-persistence-modules.service
+Before=onekvm-ready.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/modprobe onekvm_oled
+ExecStart=/bin/chgrp onekvm-extension /dev/onekvm-oled
+ExecStart=/bin/chmod 0660 /dev/onekvm-oled
+
+[Install]
+WantedBy=multi-user.target

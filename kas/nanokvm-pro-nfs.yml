@@ -1,0 +1,12 @@
+header:
+  version: 21
+  includes:
+    - kas/nanokvm-pro-system.yml
+
+target:
+  - onekvm-nfs-image
+
+local_conf_header:
+  nanokvm-pro-nfs: |
+    DISTRO_FEATURES:remove = "rauc"
+    IMAGE_INSTALL:append = " onekvm-device-screen-display onekvm-extension-screen-display"

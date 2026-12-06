@@ -1,0 +1,84 @@
+From: OneKVM
+Subject: [PATCH] usb: dwc2: gadget: unmask NAK only while isochronous IN waits
+
+An isochronous IN endpoint learns its first (micro)frame from a NAK
+interrupt, so ep_enable unmasks NAK in DIEPMSK. That mask covers every IN
+endpoint and was never cleared: while a UVC stream ran, and after it
+stopped, each NAK on the HID interrupt endpoints raised an interrupt (about
+1400 per second). Unmask NAK only while an active isochronous IN endpoint
+waits for its start frame, and mask it once the endpoint runs, restarts
+after BNA or is disabled.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index efe5859..7b062d9 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -999,6 +999,39 @@ static int dwc2_gadget_fill_isoc_desc(struct dwc2_hsotg_ep *hs_ep,
+ 	return 0;
+ }
+ 
++/*
++ * An isochronous IN endpoint learns its first (micro)frame from a NAK
++ * interrupt. DIEPMSK covers every IN endpoint, so unmask NAK only while an
++ * active isochronous IN endpoint waits for that frame. Otherwise each NAK
++ * the host gets on the interrupt endpoints raises an interrupt.
++ */
++static void dwc2_gadget_update_isoc_in_nak(struct dwc2_hsotg *hsotg)
++{
++	bool waiting = false;
++	unsigned int i;
++	u32 mask;
++
++	for (i = 1; i < hsotg->num_of_eps; i++) {
++		struct dwc2_hsotg_ep *ep = hsotg->eps_in[i];
++
++		if (ep && ep->isochronous &&
++		    ep->target_frame == TARGET_FRAME_INITIAL &&
++		    (dwc2_readl(hsotg, DIEPCTL(i)) & DXEPCTL_USBACTEP)) {
++			waiting = true;
++			break;
++		}
++	}
++
++	mask = dwc2_readl(hsotg, DIEPMSK);
++	if (waiting == !!(mask & DIEPMSK_NAKMSK))
++		return;
++	if (waiting)
++		mask |= DIEPMSK_NAKMSK;
++	else
++		mask &= ~DIEPMSK_NAKMSK;
++	dwc2_writel(hsotg, mask, DIEPMSK);
++}
++
+ /*
+  * dwc2_gadget_start_isoc_ddma - start isochronous transfer in DDMA
+  * @hs_ep: The isochronous endpoint.
+@@ -2381,6 +2414,8 @@ static void dwc2_gadget_handle_isoc_bna(struct dwc2_hsotg_ep *hs_ep)
+ 	hs_ep->target_frame = TARGET_FRAME_INITIAL;
+ 	hs_ep->next_desc = 0;
+ 	hs_ep->compl_desc = 0;
++	if (hs_ep->dir_in)
++		dwc2_gadget_update_isoc_in_nak(hsotg);
+ }
+ 
+ /**
+@@ -3428,6 +3463,7 @@ static void dwc2_gadget_handle_nak(struct dwc2_hsotg_ep *hs_ep)
+ 			}
+ 
+ 			dwc2_gadget_start_isoc_ddma(hs_ep);
++			dwc2_gadget_update_isoc_in_nak(hsotg);
+ 			return;
+ 		}
+ 
+@@ -4785,6 +4821,9 @@ static int dwc2_hsotg_ep_disable(struct usb_ep *ep)
+ 	dwc2_gadget_isoc_out_reset(hs_ep);
+ 	hs_ep->target_frame = TARGET_FRAME_INITIAL;
+ 
++	if (dir_in && hs_ep->isochronous)
++		dwc2_gadget_update_isoc_in_nak(hsotg);
++
+ 	return 0;
+ }
+ 

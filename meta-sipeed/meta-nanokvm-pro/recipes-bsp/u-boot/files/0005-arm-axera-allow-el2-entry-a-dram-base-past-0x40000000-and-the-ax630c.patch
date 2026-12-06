@@ -1,0 +1,112 @@
+From 114c63c46081d584846e5e99406889051c0cc8ad Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 13:57:35 +0800
+Subject: arm: axera: allow EL2 entry, a DRAM base past 0x40000000 and the
+ AX630C
+
+The AX630C boards' SD-first SPL has BL31 enter U-Boot at EL2, so describe
+U-Boot as BL33 at EL1 or EL2. Map DRAM from the base the DT gives, so a
+board that leaves out a page at the start of DRAM (the AX630C DDR
+retraining page) keeps it out of U-Boot's page tables too.
+
+Add the AX630C chip type and the SPL's is_sd_boot flag, which tells U-Boot
+whether the SPL loaded it from the SD card or from the eMMC.
+
+Upstream-Status: Pending
+---
+
+diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
+index 7eb00b8a30b..b959d692c85 100644
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -1093,8 +1093,8 @@ config ARCH_AXERA
+ 	imply CMD_DM
+ 	help
+ 	  Support for the Axera AX620E family (AX620Q, AX630C), Cortex-A53
+-	  SoCs on which U-Boot runs at EL1 as BL33 after the board's SPL and
+-	  BL31.
++	  SoCs on which U-Boot runs as BL33, at EL1 or EL2, after the board's
++	  SPL and BL31.
+
+ config ARCH_OWL
+ 	bool "Actions Semi OWL SoCs"
+diff --git a/arch/arm/include/asm/arch-ax620e/misc.h b/arch/arm/include/asm/arch-ax620e/misc.h
+index ede64009d33..a08d3684da4 100644
+--- a/arch/arm/include/asm/arch-ax620e/misc.h
++++ b/arch/arm/include/asm/arch-ax620e/misc.h
+@@ -1,16 +1,22 @@
+ /* SPDX-License-Identifier: GPL-2.0+ */
+ /*
+- * Chip and board identity that the AX620E SPL leaves in IRAM.
++ * Chip and board identity, and how the board booted, that the AX620E SPL
++ * leaves in IRAM.
+  */
+ #ifndef __ASM_ARCH_AX620E_MISC_H
+ #define __ASM_ARCH_AX620E_MISC_H
+
+ #include <asm/io.h>
+
++/* Set by the SPL that booted U-Boot from the SD card's FAT partition. */
++#define AX620E_BOOT_MODE_INFO		0x700
++#define AX620E_BOOT_MODE_IS_SD_BOOT	(AX620E_BOOT_MODE_INFO + 0x14)
++
+ #define AX620E_MISC_INFO		0x740
+ #define AX620E_MISC_CHIP_TYPE		(AX620E_MISC_INFO + 0x44)
+ #define AX620E_MISC_PHY_BOARD_ID	(AX620E_MISC_INFO + 0x5c)
+
++#define AX620E_CHIP_AX630C		0x4
+ #define AX620E_CHIP_AX620QE		0x8
+ #define AX620E_CHIP_AX620QF		0x9
+
+@@ -24,6 +30,12 @@ static inline u32 ax620e_phy_board_id(void)
+ 	return readl(AX620E_MISC_PHY_BOARD_ID);
+ }
+
++/* True when the SPL loaded BL31 and U-Boot from the SD card. */
++static inline bool ax620e_is_sd_boot(void)
++{
++	return readb(AX620E_BOOT_MODE_IS_SD_BOOT) != 0;
++}
++
+ /* DRAM size for U-Boot and Linux; boards override the DT's size. */
+ phys_size_t ax620e_dram_size(phys_size_t dt_size);
+
+diff --git a/arch/arm/mach-axera/ax620e.c b/arch/arm/mach-axera/ax620e.c
+index b6905c14d80..ae642115f2d 100644
+--- a/arch/arm/mach-axera/ax620e.c
++++ b/arch/arm/mach-axera/ax620e.c
+@@ -2,8 +2,9 @@
+ /*
+  * Axera AX620E family: memory map and DRAM.
+  *
+- * U-Boot runs at EL1 under the vendor BL31, which the SPL loaded together
+- * with U-Boot. Clocks, pads and DRAM are as the SPL left them.
++ * U-Boot runs as BL33 under the vendor BL31, which the SPL loaded together
++ * with U-Boot, at whichever exception level BL31 entered it (EL1 or EL2).
++ * Clocks, pads and DRAM are as the SPL left them.
+  */
+
+ #include <fdtdec.h>
+@@ -24,7 +25,7 @@ static struct mm_region ax620e_mem_map[] = {
+ 			 PTE_BLOCK_NON_SHARE |
+ 			 PTE_BLOCK_PXN | PTE_BLOCK_UXN
+ 	}, {
+-		/* DRAM; dram_init() sets the size */
++		/* DRAM; dram_init() sets its base and size */
+ 		.virt = 0x40000000UL,
+ 		.phys = 0x40000000UL,
+ 		.size = 0x10000000UL,
+@@ -50,7 +51,12 @@ int dram_init(void)
+ 	if (ret)
+ 		return ret;
+ 	gd->ram_size = ax620e_dram_size(gd->ram_size);
+-	/* Map only DRAM that exists, so nothing speculates past its end. */
++	/*
++	 * Map only the DRAM the DT describes, so nothing speculates past its
++	 * end or into a page in front of it that the DT leaves out.
++	 */
++	ax620e_mem_map[1].virt = gd->ram_base;
++	ax620e_mem_map[1].phys = gd->ram_base;
+ 	ax620e_mem_map[1].size = gd->ram_size;
+ 	/*
+ 	 * The default dram_init_banksize() makes this one bank, and

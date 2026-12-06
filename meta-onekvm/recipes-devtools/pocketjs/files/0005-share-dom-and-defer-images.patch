@@ -1,0 +1,712 @@
+From 24520773b93a599cbbd7fe402e6348ee65a01dc6 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Wed, 4 Nov 2026 08:00:17 +0800
+Subject: [PATCH 5/5] perf(runtime): share native DOM adapters and load images
+ on demand
+
+Share DOM methods and accessors, clear destroyed mirror references, and avoid caching disposed Vapor component instances. Add optional deferred PAK image loading with live-node ownership and generation-aware reloads.
+
+Validated with 131 core tests, 10 surface tests, 17 Bun tests, compiled Shell lifecycle checks and NanoKVM Pro framebuffer/input/video checks.
+
+Keep the shared DOM adapter and lazy Shell image upload used by
+the screen compiler and the framebuffer host.
+
+Origin: OneKVM PocketJS commit 24520773b93a599cbbd7fe402e6348ee65a01dc6
+Upstream-Status: Pending
+
+---
+ engine/core/src/lib.rs                        |   6 +
+ .../crates/pocket-ui-surface/src/surface.rs   |  66 ++++
+ framework/compiler/jsx-plugin.ts              |   9 +-
+ framework/src/host.ts                         |   2 +
+ framework/src/native-tree.ts                  | 360 ++++++++++--------
+ site/build.ts                                 |   8 +-
+ tests/native-dom-sharing.test.ts              |  74 ++++
+ 7 files changed, 361 insertions(+), 164 deletions(-)
+ create mode 100644 tests/native-dom-sharing.test.ts
+
+diff --git a/engine/core/src/lib.rs b/engine/core/src/lib.rs
+index 4c297166..f98baf30 100644
+--- a/engine/core/src/lib.rs
++++ b/engine/core/src/lib.rs
+@@ -475,6 +475,12 @@ impl Ui {
+         self.tree.alloc(node_type)
+     }
+ 
++    /// Includes detached live nodes, so a not-yet-inserted image still pins
++    /// its shared texture. Destroyed nodes have already released their binding.
++    pub fn texture_in_use(&self, handle: i32) -> bool {
++        self.tree.slots.iter().any(|node| node.alive && node.tex == handle)
++    }
++
+     /// Destroy `id` and its whole subtree; frees anim tracks; clears focus
+     /// if the focused node was inside. Stale/unknown ids are no-ops.
+     pub fn destroy_node(&mut self, id: i32) {
+diff --git a/engine/crates/pocket-ui-surface/src/surface.rs b/engine/crates/pocket-ui-surface/src/surface.rs
+index 5eb1c76a..8fb660b3 100644
+--- a/engine/crates/pocket-ui-surface/src/surface.rs
++++ b/engine/crates/pocket-ui-surface/src/surface.rs
+@@ -70,6 +70,7 @@ struct Inner {
+     tilesets: Vec<(String, Vec<u8>)>,
+     /// pak image name → core texture handle (`ui.__textures`).
+     textures: Vec<(String, i32)>,
++    deferred_images: Vec<String>,
+     sprites: Vec<SpriteReg>,
+     /// Installed Pocket System package id -> native compositor surface handle.
+     surfaces: Vec<(String, i32)>,
+@@ -116,6 +117,7 @@ impl UiSurface {
+                 ui,
+                 tilesets: Vec::new(),
+                 textures: Vec::new(),
++                deferred_images: Vec::new(),
+                 sprites: Vec::new(),
+                 surfaces: Vec::new(),
+                 svc_in: VecDeque::new(),
+@@ -179,6 +181,37 @@ impl UiSurface {
+     /// Feed an app pak: styles + font atlases go straight to the core,
+     /// images/sprites upload as core textures. Call before `mount`.
+     pub fn feed_pak(&self, pak: &[u8]) {
++        self.feed_pak_inner(pak, false);
++    }
++
++    /// Publish image names with handle -1; the host's __loadTexture callback
++    /// supplies their immutable PAK entries when the framework first uses one.
++    pub fn feed_pak_deferred_images(&self, pak: &[u8]) {
++        self.feed_pak_inner(pak, true);
++    }
++
++    pub fn load_deferred_image(&self, name: &str, blob: &[u8]) -> i32 {
++        let mut inner = self.inner.borrow_mut();
++        let Some(index) = inner.textures.iter().position(|(key, _)| key == name) else { return -1; };
++        let handle = inner.textures[index].1;
++        if handle >= 0 { return handle; }
++        let handle = inner.ui.upload_img_entry(blob);
++        if handle >= 0 { inner.textures[index].1 = handle; }
++        handle
++    }
++
++    pub fn release_unused_images(&self) {
++        let mut inner = self.inner.borrow_mut();
++        for index in 0..inner.textures.len() {
++            let (name, handle) = &inner.textures[index];
++            if *handle < 0 || !inner.deferred_images.contains(name) || inner.ui.texture_in_use(*handle) { continue; }
++            let handle = *handle;
++            inner.ui.free_texture(handle);
++            inner.textures[index].1 = -1;
++        }
++    }
++
++    fn feed_pak_inner(&self, pak: &[u8], defer_images: bool) {
+         let mut inner = self.inner.borrow_mut();
+         inner.tilesets.clear();
+         for entry in walk_pak(pak) {
+@@ -196,6 +229,11 @@ impl UiSurface {
+                     log::warn!("pocket-ui: bad image entry {}", entry.key);
+                     continue;
+                 };
++                if defer_images {
++                    inner.deferred_images.push(name.to_string());
++                    inner.textures.push((name.to_string(), -1));
++                    continue;
++                }
+                 let handle = inner.ui.upload_texture(pixels, w, h, psm);
+                 if handle >= 0 {
+                     let name = name.to_string();
+@@ -664,6 +702,34 @@ mod tests {
+         bytes
+     }
+ 
++    #[test]
++    fn deferred_images_upload_once_and_keep_unused_pixels_off_the_heap() {
++        let image = [1, 0, 1, 0, 0, 0, 0, 0, 1, 2, 3, 255];
++        let surface = UiSurface::new((16., 16.));
++        surface.feed_pak_deferred_images(&pack(&[("ui:img.used", &image), ("ui:img.unused", &image)]));
++        assert_eq!(surface.inner.borrow().ui.texture_slot_count(), 0);
++        let handle = surface.load_deferred_image("used", &image);
++        assert!(handle >= 0);
++        assert_eq!(surface.load_deferred_image("used", &image), handle);
++        assert_eq!(surface.inner.borrow().ui.texture_slot_count(), 1);
++        assert_eq!(surface.inner.borrow().textures[1].1, -1);
++        assert_eq!(surface.load_deferred_image("absent", &image), -1);
++        // A detached live image pins its binding until native destruction.
++        let node = surface.with_ui(|ui| {
++            let node = ui.create_node(2);
++            ui.set_image(node, handle);
++            node
++        });
++        surface.release_unused_images();
++        assert_eq!(surface.load_deferred_image("used", &image), handle);
++        surface.with_ui(|ui| ui.destroy_node(node));
++        surface.release_unused_images();
++        assert_eq!(surface.inner.borrow().textures[0].1, -1);
++        let restored = surface.load_deferred_image("used", &image);
++        assert!(restored >= 0);
++        assert_ne!(restored, handle, "an evicted generation must not be reused");
++    }
++
+     #[test]
+     fn only_streamed_tiles_keep_backing_after_eager_pak_upload() {
+         use pocketjs_core::spec::tileset;
+diff --git a/framework/compiler/jsx-plugin.ts b/framework/compiler/jsx-plugin.ts
+index b9208968..87a8c101 100644
+--- a/framework/compiler/jsx-plugin.ts
++++ b/framework/compiler/jsx-plugin.ts
+@@ -180,7 +180,14 @@ function patchVaporHelperCode(code: string): string {
+           return false;
+         }
+         return Reflect.get`,
+-  );
++  )
++    // The proxy cache outlives page scopes. Capture the mode bit, never the
++    // first component instance and its disposed parent/page graph.
++    .replace(
++      "const i = Vue.currentInstance || getCurrentInstance();",
++      "const isVapor = !!((Vue.currentInstance || getCurrentInstance())?.appContext.vapor);",
++    )
++    .replaceAll("i && i.appContext.vapor", "isVapor");
+ }
+ 
+ const VAPOR_HELPERS = new Map([
+diff --git a/framework/src/host.ts b/framework/src/host.ts
+index 0bdb0951..b9ca1330 100644
+--- a/framework/src/host.ts
++++ b/framework/src/host.ts
+@@ -37,6 +37,8 @@ export interface BuildHostContract {
+  *  node id 0 means "none" (anchor 0 = append, setFocus 0 = clear). Texture
+  *  handles have operation-specific 0-based or generation-tagged contracts. */
+ export interface HostOps {
++  /** Optional immutable native PAK image loader for deferred __textures entries. */
++  __loadTexture?: (name: string) => number;
+   /** type: spec NODE_TYPE (0 view, 1 text, 2 image, 3 surface) → node id. */
+   createNode(type: number): number;
+   /** Destroys the whole subtree; frees anim tracks; clears focus if inside. */
+diff --git a/framework/src/native-tree.ts b/framework/src/native-tree.ts
+index 55c761df..f37919bd 100644
+--- a/framework/src/native-tree.ts
++++ b/framework/src/native-tree.ts
+@@ -121,190 +121,206 @@ function setDomAttribute(node: NodeMirror, name: string, value: unknown): void {
+   else domAttrs(node)[name] = value;
+ }
+ 
+-export function decorateNativeNode(node: NodeMirror): NodeMirror {
+-  if ((node as unknown as Record<symbol, unknown>)[DOM_NODE] === true) return node;
+-  Object.defineProperty(node, DOM_NODE, { value: true });
+-  Object.defineProperties(node, {
+-    nodeType: {
+-      configurable: true,
+-      get() {
+-        return node.domNodeType ?? (isTextNode(node) ? DOM_TEXT : DOM_ELEMENT);
+-      },
+-    },
+-    nodeValue: {
+-      configurable: true,
+-      get() {
+-        return node.domNodeType === DOM_COMMENT ? node.domData ?? "" : node.text ?? "";
+-      },
+-      set(value: unknown) {
+-        if (node.domNodeType === DOM_COMMENT) node.domData = String(value ?? "");
+-        else replaceText(node, String(value ?? ""));
+-      },
+-    },
+-    data: {
+-      configurable: true,
+-      get() {
+-        return node.domNodeType === DOM_COMMENT ? node.domData ?? "" : node.text ?? "";
+-      },
+-      set(value: unknown) {
+-        if (node.domNodeType === DOM_COMMENT) node.domData = String(value ?? "");
+-        else replaceText(node, String(value ?? ""));
+-      },
+-    },
+-    textContent: {
+-      configurable: true,
+-      get() {
+-        if (node.domNodeType === DOM_COMMENT) return node.domData ?? "";
+-        if (isTextNode(node)) return node.text ?? "";
+-        return node.children.map((child) => child.text ?? "").join("");
+-      },
+-      set(value: unknown) {
+-        const text = String(value ?? "");
+-        if (node.domNodeType === DOM_COMMENT) {
+-          node.domData = text;
+-        } else if (isTextNode(node)) {
+-          replaceText(node, text);
+-        } else {
+-          clearContainer(node);
+-          if (text) insertNode(node, createTextNode(text));
+-        }
+-      },
+-    },
+-    parentNode: {
+-      configurable: true,
+-      get() {
+-        return node.parent;
+-      },
+-    },
+-    parentElement: {
+-      configurable: true,
+-      get() {
+-        return node.parent;
+-      },
++// Share DOM adapters instead of allocating closures and accessor shapes for
++// every mirror. Methods resolve their receiver at the call site, as DOM does.
++const nativeNodePrototype = {};
++const emptyStyleItem = () => "";
++const ignoreClassChange = () => {};
++Object.defineProperties(nativeNodePrototype, {
++  [DOM_NODE]: { value: true },
++  nodeType: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.domNodeType ?? (isTextNode(this) ? DOM_TEXT : DOM_ELEMENT);
+     },
+-    childNodes: {
+-      configurable: true,
+-      get() {
+-        return node.children;
+-      },
++  },
++  nodeValue: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.domNodeType === DOM_COMMENT ? this.domData ?? "" : this.text ?? "";
+     },
+-    firstChild: {
+-      configurable: true,
+-      get() {
+-        return node.children[0] ?? null;
+-      },
++    set(this: NodeMirror, value: unknown) {
++      if (this.domNodeType === DOM_COMMENT) this.domData = String(value ?? "");
++      else replaceText(this, String(value ?? ""));
+     },
+-    lastChild: {
+-      configurable: true,
+-      get() {
+-        return node.children[node.children.length - 1] ?? null;
+-      },
++  },
++  data: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.domNodeType === DOM_COMMENT ? this.domData ?? "" : this.text ?? "";
+     },
+-    nextSibling: {
+-      configurable: true,
+-      get() {
+-        return getNextSibling(node) ?? null;
+-      },
++    set(this: NodeMirror, value: unknown) {
++      if (this.domNodeType === DOM_COMMENT) this.domData = String(value ?? "");
++      else replaceText(this, String(value ?? ""));
+     },
+-    previousSibling: {
+-      configurable: true,
+-      get() {
+-        const parent = node.parent;
+-        if (!parent) return null;
+-        const index = parent.children.indexOf(node);
+-        return index > 0 ? parent.children[index - 1] : null;
+-      },
++  },
++  textContent: {
++    configurable: true,
++    get(this: NodeMirror) {
++      if (this.domNodeType === DOM_COMMENT) return this.domData ?? "";
++      if (isTextNode(this)) return this.text ?? "";
++      return this.children.map((child) => child.text ?? "").join("");
+     },
+-    tagName: {
+-      configurable: true,
+-      get() {
+-        return (node.domTag ?? tagName(node)).toUpperCase();
+-      },
+-    },
+-    nodeName: {
+-      configurable: true,
+-      get() {
+-        if (node.domNodeType === DOM_TEXT) return "#text";
+-        if (node.domNodeType === DOM_COMMENT) return "#comment";
+-        return (node.domTag ?? tagName(node)).toUpperCase();
+-      },
+-    },
+-    className: {
+-      configurable: true,
+-      get() {
+-        return String(node.domAttrs?.class ?? "");
+-      },
+-      set(value: unknown) {
+-        setProp(node, "class", value, node.domAttrs?.class);
+-      },
+-    },
+-    isConnected: {
+-      configurable: true,
+-      get() {
+-        let current: NodeMirror | null = node;
+-        while (current) {
+-          if (nativeRoots.has(current)) return true;
+-          current = current.parent;
+-        }
+-        return false;
+-      },
++    set(this: NodeMirror, value: unknown) {
++      const text = String(value ?? "");
++      if (this.domNodeType === DOM_COMMENT) {
++        this.domData = text;
++      } else if (isTextNode(this)) {
++        replaceText(this, text);
++      } else {
++        clearContainer(this);
++        if (text) insertNode(this, createTextNode(text));
++      }
+     },
+-  });
+-  const methods = {
+-    appendChild(child: NodeMirror) {
+-      insertNode(node, child);
+-      return child;
++  },
++  parentNode: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.parent;
+     },
+-    insertBefore(child: NodeMirror, anchor?: NodeMirror | null) {
+-      insertNode(node, child, anchor ?? null);
+-      return child;
++  },
++  parentElement: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.parent;
+     },
+-    removeChild(child: NodeMirror) {
+-      removeNode(node, child);
+-      return child;
++  },
++  childNodes: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.children;
+     },
+-    replaceChild(next: NodeMirror, current: NodeMirror) {
+-      insertNode(node, next, current);
+-      removeNode(node, current);
+-      return current;
++  },
++  firstChild: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.children[0] ?? null;
+     },
+-    cloneNode(deep = false) {
+-      return cloneNativeNode(node, !!deep);
++  },
++  lastChild: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return this.children[this.children.length - 1] ?? null;
+     },
+-    remove() {
+-      if (node.parent) removeNode(node.parent, node);
++  },
++  nextSibling: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return getNextSibling(this) ?? null;
+     },
+-    setAttribute(name: string, value: unknown) {
+-      setDomAttribute(node, name, value);
++  },
++  previousSibling: {
++    configurable: true,
++    get(this: NodeMirror) {
++      const parent = this.parent;
++      if (!parent) return null;
++      const index = parent.children.indexOf(this);
++      return index > 0 ? parent.children[index - 1] : null;
+     },
+-    removeAttribute(name: string) {
+-      setDomAttribute(node, name, undefined);
++  },
++  tagName: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return (this.domTag ?? tagName(this)).toUpperCase();
+     },
+-    getAttribute(name: string) {
+-      const value = node.domAttrs?.[name];
+-      return value == null ? null : String(value);
++  },
++  nodeName: {
++    configurable: true,
++    get(this: NodeMirror) {
++      if (this.domNodeType === DOM_TEXT) return "#text";
++      if (this.domNodeType === DOM_COMMENT) return "#comment";
++      return (this.domTag ?? tagName(this)).toUpperCase();
+     },
+-    hasAttribute(name: string) {
+-      return node.domAttrs?.[name] != null;
++  },
++  className: {
++    configurable: true,
++    get(this: NodeMirror) {
++      return String(this.domAttrs?.class ?? "");
+     },
+-    hasChildNodes() {
+-      return node.children.length > 0;
++    set(this: NodeMirror, value: unknown) {
++      setProp(this, "class", value, this.domAttrs?.class);
+     },
+-    contains(other: NodeMirror | null | undefined) {
+-      let current = other ?? null;
++  },
++  isConnected: {
++    configurable: true,
++    get(this: NodeMirror) {
++      let current: NodeMirror | null = this;
+       while (current) {
+-        if (current === node) return true;
++        if (nativeRoots.has(current)) return true;
+         current = current.parent;
+       }
+       return false;
+     },
+-    addEventListener() {},
+-    removeEventListener() {},
+-  };
+-  Object.assign(node, methods, {
+-    style: { length: 0, item: () => "" },
+-    classList: { add() {}, remove() {} },
+-  });
++  },
++  style: {
++    get(this: NodeMirror) {
++      const value = { length: 0, item: emptyStyleItem };
++      Object.defineProperty(this, "style", { value, configurable: true });
++      return value;
++    },
++  },
++  classList: {
++    get(this: NodeMirror) {
++      const value = { add: ignoreClassChange, remove: ignoreClassChange };
++      Object.defineProperty(this, "classList", { value, configurable: true });
++      return value;
++    },
++  },
++});
++Object.assign(nativeNodePrototype, {
++  appendChild(this: NodeMirror, child: NodeMirror) {
++    insertNode(this, child);
++    return child;
++  },
++  insertBefore(this: NodeMirror, child: NodeMirror, anchor?: NodeMirror | null) {
++    insertNode(this, child, anchor ?? null);
++    return child;
++  },
++  removeChild(this: NodeMirror, child: NodeMirror) {
++    removeNode(this, child);
++    return child;
++  },
++  replaceChild(this: NodeMirror, next: NodeMirror, current: NodeMirror) {
++    insertNode(this, next, current);
++    removeNode(this, current);
++    return current;
++  },
++  cloneNode(this: NodeMirror, deep = false) {
++    return cloneNativeNode(this, !!deep);
++  },
++  remove(this: NodeMirror) {
++    if (this.parent) removeNode(this.parent, this);
++  },
++  setAttribute(this: NodeMirror, name: string, value: unknown) {
++    setDomAttribute(this, name, value);
++  },
++  removeAttribute(this: NodeMirror, name: string) {
++    setDomAttribute(this, name, undefined);
++  },
++  getAttribute(this: NodeMirror, name: string) {
++    const value = this.domAttrs?.[name];
++    return value == null ? null : String(value);
++  },
++  hasAttribute(this: NodeMirror, name: string) {
++    return this.domAttrs?.[name] != null;
++  },
++  hasChildNodes(this: NodeMirror) {
++    return this.children.length > 0;
++  },
++  contains(this: NodeMirror, other: NodeMirror | null | undefined) {
++    let current = other ?? null;
++    while (current) {
++      if (current === this) return true;
++      current = current.parent;
++    }
++    return false;
++  },
++  addEventListener() {},
++  removeEventListener() {},
++});
++
++export function decorateNativeNode(node: NodeMirror): NodeMirror {
++  if (!isNativeNode(node)) Object.setPrototypeOf(node, nativeNodePrototype);
+   return node;
+ }
+ 
+@@ -321,14 +337,18 @@ export function setStyleResolver(fn: (cls: string) => number | undefined): void
+ export const missCounters = { unknownClass: 0, unknownTexture: 0, unknownSurface: 0 };
+ 
+ const textures = new Map<string, number>();
++const deferredTextures = new Set<string>();
+ 
+ /** Bind an image key (the `src` string) to an uploadTexture handle. */
+ export function registerTexture(key: string, handle: number): void {
+   textures.set(key, handle);
++  if (handle === -1) deferredTextures.add(key);
++  else deferredTextures.delete(key);
+ }
+ 
+ export function resetTextures(): void {
+   textures.clear();
++  deferredTextures.clear();
+ }
+ 
+ /** A `sprite` key → its atlas texture handle + animation metadata. */
+@@ -395,11 +415,20 @@ export function runSweep(): void {
+       continue;
+     }
+     ops.destroyNode(node.id);
++    releaseMirrorTree(node);
+   }
+   sweepSet.clear();
+   for (let i = 0; i < keep.length; i++) sweepSet.add(keep[i]);
+ }
+ 
++function releaseMirrorTree(node: NodeMirror): void {
++  for (const child of node.children) releaseMirrorTree(child);
++  node.children.length = 0;
++  node.parent = null;
++  node.onPress = undefined;
++  node.domAttrs = undefined;
++}
++
+ /** Tests: drop sweep/retain state without touching the native tree. */
+ export function resetRendererState(): void {
+   sweepSet.clear();
+@@ -605,7 +634,14 @@ function setSrc(node: NodeMirror, value: unknown): void {
+   if (typeof value !== "string") {
+     throw new Error("PocketJS: src must be a string key");
+   }
+-  const handle = textures.get(value);
++  let handle = textures.get(value);
++  if (deferredTextures.has(value) && ops.__loadTexture) {
++    const loaded = ops.__loadTexture(value);
++    if (loaded >= 0) {
++      textures.set(value, loaded);
++      handle = loaded;
++    } else handle = undefined;
++  }
+   if (handle === undefined) {
+     if (getHost().strict) {
+       throw new Error(
+diff --git a/site/build.ts b/site/build.ts
+index 0e915237..922accac 100644
+--- a/site/build.ts
++++ b/site/build.ts
+@@ -236,7 +236,13 @@ function patchVaporHelperCode(code: string): string {
+           return false;
+         }
+         return Reflect.get`,
+-  );
++  )
++    // A global component proxy must not retain its first page instance.
++    .replace(
++      "const i = Vue.currentInstance || getCurrentInstance();",
++      "const isVapor = !!((Vue.currentInstance || getCurrentInstance())?.appContext.vapor);",
++    )
++    .replaceAll("i && i.appContext.vapor", "isVapor");
+   return new Bun.Transpiler({
+     loader: "js",
+     define: VUE_VAPOR_DOCUMENT_DEFINE,
+diff --git a/tests/native-dom-sharing.test.ts b/tests/native-dom-sharing.test.ts
+new file mode 100644
+index 00000000..15f67049
+--- /dev/null
++++ b/tests/native-dom-sharing.test.ts
+@@ -0,0 +1,74 @@
++import { afterEach, expect, test } from "bun:test";
++import { installHost, type HostOps } from "../framework/src/host.ts";
++import { createElement, createTextNode, resetRendererState, rootMirror, insertNode, removeNode, runSweep, registerTexture, resetTextures, setProp } from "../framework/src/native-tree.ts";
++
++afterEach(() => { resetRendererState(); resetTextures(); });
++
++test("DOM adapters share functions and use their receiver for mutations and accessors", () => {
++  let id = 2;
++  installHost({ kind: "injected", target: "test", strict: true, ops: {
++    createNode: () => id++, setText() {}, replaceText() {}, insertBefore() {}, removeChild() {},
++  } as unknown as HostOps });
++  const left = createElement("view") as unknown as HTMLElement;
++  const right = createElement("view") as unknown as HTMLElement;
++  const text = createTextNode("first") as unknown as Text;
++  expect(left.appendChild).toBe(right.appendChild);
++  expect(Object.getOwnPropertyDescriptor(left, "firstChild")).toBeUndefined();
++  left.appendChild(text);
++  expect(left.firstChild).toBe(text);
++  expect(right.firstChild).toBeNull();
++  expect(text.parentNode).toBe(left);
++  right.appendChild(text);
++  expect(left.firstChild).toBeNull();
++  expect(right.contains(text)).toBe(true);
++  text.textContent = "updated";
++  expect(right.textContent).toBe("updated");
++  const copy = right.cloneNode(true);
++  expect(copy.textContent).toBe("updated");
++  expect(copy.firstChild).not.toBe(text);
++  text.remove();
++  expect(right.hasChildNodes()).toBe(false);
++  expect(copy.textContent).toBe("updated");
++  // DOM-style mutable facades are allocated on demand and remain per node.
++  expect(left.style).not.toBe(right.style);
++  left.style.display = "none";
++  expect(right.style.display).toBeUndefined();
++});
++
++test("destroyed subtrees release mirror parent, child and event references", () => {
++  let id = 2;
++  const destroyed: number[] = [];
++  installHost({ kind: "injected", target: "test", strict: true, ops: {
++    createNode: () => id++, setText() {}, insertBefore() {}, removeChild() {},
++    destroyNode: (node: number) => destroyed.push(node),
++  } as unknown as HostOps });
++  const parent = createElement("view");
++  const child = createTextNode("removed");
++  parent.onPress = () => child.id;
++  insertNode(parent, child);
++  insertNode(rootMirror, parent);
++  removeNode(rootMirror, parent);
++  runSweep();
++  expect(destroyed).toEqual([parent.id]);
++  expect(parent.children).toEqual([]);
++  expect(child.parent).toBeNull();
++  expect(parent.onPress).toBeUndefined();
++});
++
++test("deferred PAK images resolve on reuse after host eviction and accept zero", () => {
++  let id = 2;
++  let handle = 0;
++  const loaded: string[] = [];
++  const painted: number[] = [];
++  installHost({ kind: "injected", target: "test", strict: true, ops: {
++    createNode: () => id++, __loadTexture: (name: string) => { loaded.push(name); return handle; },
++    setImage: (_id: number, handle: number) => painted.push(handle),
++  } as unknown as HostOps });
++  registerTexture("used", -1);
++  registerTexture("unused", -1);
++  setProp(createElement("image"), "src", "used", undefined);
++  handle = 4194304;
++  setProp(createElement("image"), "src", "used", undefined);
++  expect(loaded).toEqual(["used", "used"]);
++  expect(painted).toEqual([0, 4194304]);
++});
+-- 
+2.47.3
+

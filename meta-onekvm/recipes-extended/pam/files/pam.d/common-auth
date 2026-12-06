@@ -1,0 +1,4 @@
+# Require a non-empty system password, including on secure serial consoles.
+auth    [success=1 default=ignore]    pam_unix.so
+auth    requisite                   pam_deny.so
+auth    required                    pam_permit.so

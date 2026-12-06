@@ -1,0 +1,45 @@
+[Unit]
+Description=OneKVM service
+DefaultDependencies=no
+Requires=onekvm-pre.target systemd-tmpfiles-setup.service
+Wants=dbus.socket systemd-networkd.service onekvm-extension-host.service onekvm.socket
+After=dbus.socket onekvm-pre.target systemd-tmpfiles-setup.service onekvm.socket
+# Restarting the socket to apply new ports restarts Core; restarting Core
+# leaves the socket listening.
+PartOf=onekvm.socket
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/onekvm-server
+Restart=on-failure
+RestartSec=1s
+TimeoutStopSec=20s
+LimitNOFILE=65536
+Slice=system-onekvm.slice
+StandardOutput=journal
+StandardError=journal
+PrivateTmp=yes
+PrivateMounts=yes
+BindPaths=/var/tmp/onekvm
+RuntimeDirectory=onekvm
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0007
+# Privileged work runs in its own units: the firewall, hostapd, PPP, MTP,
+# loop and NBD devices, extension jobs, and update downloads. systemd binds
+# the HTTP ports in onekvm.socket. Core keeps CHOWN to hand sockets and files
+# to their groups, SYS_NICE to raise session and HID threads, and NET_ADMIN
+# to turn on IPv4 forwarding for network sharing. Machine drop-ins add only
+# what their hardware needs.
+CapabilityBoundingSet=CAP_CHOWN CAP_SYS_NICE CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=onekvm.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Load NanoKVM Bluetooth module
+Requires=onekvm-device-nanokvm-wifi.service
+After=onekvm-device-nanokvm-wifi.service
+PartOf=onekvm-device-nanokvm-wifi.service
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/modprobe btrtksdio
+ExecStop=/sbin/modprobe -r btrtksdio
+ExecStop=-/sbin/modprobe -r bluetooth ecdh_generic ecc libaes
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

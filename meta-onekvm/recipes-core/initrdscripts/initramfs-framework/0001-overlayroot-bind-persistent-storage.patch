@@ -1,0 +1,31 @@
+From 8bd72b9c249475b9bd356d4532170fa6bd4f85e6 Mon Sep 17 00:00:00 2001
+From: OneKVM <dev@onekvm.org>
+Date: Sun, 2 Aug 2026 15:30:00 +0800
+Subject: [PATCH] overlayroot: bind persistent storage into the new root
+
+Upstream-Status: Inappropriate [OneKVM-specific persistent layout]
+
+The overlay read-write filesystem is only directly accessible before the
+initramfs enters the new root.  Expose its dedicated storage directory at
+/mnt/storage while both paths are available so the mount survives chroot.
+---
+ overlayroot | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/overlayroot b/overlayroot
+index ee1db98..2a5f4a2 100644
+--- a/overlayroot
++++ b/overlayroot
+@@ -113,4 +113,10 @@ mount -n --move /proc ${NEWROOT}/proc
+ mount -n --move /sys ${NEWROOT}/sys
+ mount -n --move /dev ${NEWROOT}/dev
+ 
++# Keep shared user and extension data outside the root overlay upperdir.  This
++# must happen while the overlay RW mount is still visible to the initramfs.
++mkdir -p ${RWMOUNT}/storage ${NEWROOT}/mnt/storage
++mount -n --bind ${RWMOUNT}/storage ${NEWROOT}/mnt/storage || \
++    exit_gracefully "initramfs-overlayroot: Binding persistent storage failed"
++
+ exec chroot ${NEWROOT}/ ${bootparam_init:-/sbin/init} || exit_gracefully "Couldn't chroot into overlay"
+-- 
+2.50.1

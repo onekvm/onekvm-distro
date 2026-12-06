@@ -1,0 +1,7 @@
+[Unit]
+Description=Persist the NanoKVM clock stamp
+After=onekvm-userdata-write.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/onekvm/onekvm-timesync-clock save

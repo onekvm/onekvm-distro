@@ -1,0 +1,15 @@
+[Unit]
+Description=Identify NanoKVM Pro Desk or PCIe
+DefaultDependencies=no
+Wants=onekvm-persistence.service
+After=onekvm-persistence.service
+Before=onekvm-firstboot.service onekvm-network-config-prepare.service onekvm.service onekvm-device-gpio-atx.service
+ConditionPathExists=/proc/device-tree/model
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/onekvm/onekvm-machine-nanokvm-pro-detect
+RemainAfterExit=yes
+
+[Install]
+WantedBy=onekvm-pre.target systemd-networkd.service

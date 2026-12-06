@@ -1,0 +1,37 @@
+From: OneKVM <dev@onekvm.org>
+Subject: [PATCH] overlayroot: preserve early runtime state across switch_root
+
+The overlay path bypasses finish_run, so it must move /run as well as
+/dev, /proc and /sys. Keep checker results in RAM after systemd starts.
+Use the normal /run permissions when creating its early tmpfs.
+
+Upstream-Status: Inappropriate [OneKVM overlayroot switch_root integration]
+
+--- a/init
++++ b/init
+@@ -84,7 +84,7 @@
+ mkdir -p /proc /sys /run
+ mount -t proc proc /proc
+ mount -t sysfs sysfs /sys
+-mount -t tmpfs tmpfs /run
++mount -t tmpfs -o mode=0755,nodev,nosuid tmpfs /run
+ mkdir -p /run/lock
+ 
+ if [ -d $EFI_DIR ];then
+--- a/overlayroot
++++ b/overlayroot
+@@ -180,12 +180,14 @@
+ mkdir -p ${NEWROOT}/proc
+ mkdir -p ${NEWROOT}/dev
+ mkdir -p ${NEWROOT}/sys
++mkdir -p ${NEWROOT}/run
+ mkdir -p ${NEWROOT}/mnt/.rofs
+ 
+ mount -n --move ${ROMOUNT} ${NEWROOT}/mnt/.rofs
+ mount -n --move /proc ${NEWROOT}/proc
+ mount -n --move /sys ${NEWROOT}/sys
+ mount -n --move /dev ${NEWROOT}/dev
++mount -n --move /run ${NEWROOT}/run
+ 
+ # Keep shared user and extension data outside the root overlay upperdir.  This
+ # must happen while the overlay RW mount is still visible to the initramfs.

@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OneKVM <dev@onekvm.org>
+Date: Thu, 22 Oct 2026 00:00:00 +0800
+Subject: [PATCH] riscv: select NanoKVM optional SDIO and Alpha pin ownership
+
+Upstream-Status: Inappropriate [NanoKVM board-specific hardware fixup]
+
+NanoKVM Cube Alpha uses I2C1 for its C906L OLED, while the optional Wi-Fi
+SDIO host uses the same SD1 pads.  The C906L publishes its detected variant
+in shared memory before Linux starts.  Disable the Wi-Fi host in the flat
+DT before it is unflattened when that marker identifies Alpha.  Also disable
+the GPIO-I2C OLED fallback: its SDA is GPIOA27, which is the Alpha ATX reset
+output. Probing that unused bus can drive the ATX reset line. Alpha's OLED
+uses hardware I2C1 and needs no GPIO-I2C bus.
+Reserve the hardware I2C1 controller for C906L and retain its shared
+functional clock; Linux runtime PM otherwise gates the clock and freezes
+the boot animation with bytes left in the TX FIFO. PCIe and GPIO OLED
+variants keep their nodes and normal clock management.
+
+The official Cube/PCIe matrix only specifies optional Wi-Fi on PCIe. Keep
+SDIO and its reset sequencer disabled in the shared DT; enable them before
+probe only for the C906L PCIe marker. An empty PCIe socket is valid, so the
+host uses broken-cd rather than asserting a non-removable card is fitted.
+
+Signed-off-by: OneKVM <dev@onekvm.org>
+---
+diff --git a/arch/riscv/kernel/setup.c b/arch/riscv/kernel/setup.c
+--- a/arch/riscv/kernel/setup.c
++++ b/arch/riscv/kernel/setup.c
+@@ -11,8 +11,11 @@
+ #include <linux/acpi.h>
+ #include <linux/cpu.h>
+ #include <linux/init.h>
++#include <linux/io.h>
++#include <linux/libfdt.h>
+ #include <linux/mm.h>
+ #include <linux/memblock.h>
++#include <linux/of.h>
+ #include <linux/sched.h>
+ #include <linux/console.h>
+ #include <linux/of_fdt.h>
+@@ -42,6 +45,112 @@
+ #include "head.h"
+ 
+ /*
++ * NanoKVM Alpha routes the OLED over I2C1, which is multiplexed with the
++ * optional Wi-Fi SDIO pads.  The C906L firmware publishes the detected OLED
++ * variant before Linux starts.  Apply the small board-specific FDT fixup
++ * before the flat tree is unflattened, so the SDIO host is never probed on
++ * Alpha and cannot take the I2C1 pads back.
++ */
++#define ONEKVM_OLED_SHM_PHYS       0x8fff0000UL
++#define ONEKVM_OLED_SHM_SIZE       0x20
++#define ONEKVM_OLED_SHM_MAGIC      0x44454c4fU
++#define ONEKVM_OLED_VARIANT_PCIE   1U
++#define ONEKVM_OLED_VARIANT_CUBE_I2C1 3U
++#define ONEKVM_OLED_FLAG_READY     (1U << 1)
++
++static bool __init onekvm_nanokvm_dt_fixup(void)
++{
++	void __iomem *shm;
++	u32 magic, variant, flags;
++	int node, ret;
++	static struct property status_disabled = {
++		.name = "status",
++		.value = "fail",
++		.length = sizeof("fail"),
++	};
++
++	if (!initial_boot_params)
++		return false;
++
++	/* The path is unique to the NanoKVM SG2002 board DT. */
++	node = fdt_path_offset(initial_boot_params, "/wifi-sd@4320000");
++	if (node < 0)
++		return false;
++
++	/* setup_arch() runs before the slab allocator is available, so the
++	 * normal vmalloc-backed ioremap() cannot be used here. */
++	shm = early_ioremap(ONEKVM_OLED_SHM_PHYS, ONEKVM_OLED_SHM_SIZE);
++	if (!shm)
++		return false;
++
++	magic = readl(shm);
++	variant = readl(shm + 0x10);
++	flags = readl(shm + 0x1c);
++	early_iounmap(shm, ONEKVM_OLED_SHM_SIZE);
++
++	if (magic != ONEKVM_OLED_SHM_MAGIC ||
++	    !(flags & ONEKVM_OLED_FLAG_READY))
++		return false;
++
++	if (variant == ONEKVM_OLED_VARIANT_PCIE) {
++		int pwrseq = fdt_path_offset(initial_boot_params, "/wifi-pwrseq");
++
++		/* Preserve the property length and clear the unused bytes. */
++		static const char status_okay[sizeof("disabled")] = "okay";
++		if (pwrseq < 0)
++			return false;
++		ret = fdt_setprop_inplace(initial_boot_params, pwrseq, "status",
++				status_okay, sizeof(status_okay));
++		if (ret)
++			return false;
++		ret = fdt_setprop_inplace(initial_boot_params, node, "status",
++				status_okay, sizeof(status_okay));
++		if (ret)
++			pr_warn("onekvm: unable to enable PCIe optional SDIO: %d\n", ret);
++		else
++			pr_info("onekvm: PCIe C906L variant; enabled optional Wi-Fi SDIO\n");
++		/* The sequencer was modified even if enabling the host failed. */
++		return true;
++	}
++
++	if (variant != ONEKVM_OLED_VARIANT_CUBE_I2C1)
++		return false;
++
++	pr_info("onekvm: Alpha C906L variant; Wi-Fi SDIO stays disabled\n");
++
++	/* GPIOA27 is the Alpha ATX reset output, not its hardware I2C1 SDA.
++	 * The shared DT also describes the GPIO OLED bus used by later boards.
++	 * Do not let that unused adapter request and drive the reset pin. */
++	node = fdt_path_offset(initial_boot_params, "/i2c5@gpio");
++	if (node >= 0) {
++		ret = fdt_setprop_inplace(initial_boot_params, node, "status",
++					  status_disabled.value, status_disabled.length);
++		if (ret)
++			pr_warn("onekvm: unable to disable Alpha GPIO-I2C node: %d\n", ret);
++		else
++			pr_info("onekvm: Alpha ATX reset GPIOA27; disabled gpio-i2c before probe\n");
++	}
++	/* C906L owns the Alpha I2C1 controller as well as its pads. */
++	node = fdt_path_offset(initial_boot_params, "/i2c@04010000");
++	if (node >= 0) {
++		ret = fdt_setprop_inplace(initial_boot_params, node, "status",
++					  status_disabled.value, status_disabled.length);
++		if (ret)
++			pr_warn("onekvm: unable to reserve Alpha I2C1: %d\n", ret);
++	}
++	node = fdt_path_offset(initial_boot_params, "/clock-controller");
++	if (node >= 0) {
++		fdt32_t owned = cpu_to_fdt32(1);
++
++		ret = fdt_setprop_inplace(initial_boot_params, node,
++					  "onekvm,rtos-i2c1", &owned, sizeof(owned));
++		if (ret)
++			pr_warn("onekvm: unable to keep Alpha I2C clock: %d\n", ret);
++	}
++	return true;
++}
++
++/*
+  * The lucky hart to first increment this variable will boot the other cores.
+  * This is used before the kernel initializes the BSS so it can't be in the
+  * BSS.
+@@ -327,6 +436,9 @@
+ 
+ 	efi_init();
+ 	paging_init();
++	if (onekvm_nanokvm_dt_fixup())
++		/* Recompute the raw-FDT CRC after the in-place fixup. */
++		early_init_dt_verify(initial_boot_params, initial_boot_params_pa);
+ 
+ 	/* Parse the ACPI tables for possible boot-time configuration */
+ 	acpi_boot_table_init();
+diff --git a/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts b/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
+--- a/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
++++ b/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
+@@ -6,6 +6,11 @@
+ 
+ #include <dt-bindings/input/linux-event-codes.h>
+ #include <dt-bindings/gpio/gpio.h>
++
++&clk {
++	/* The early Alpha fixup enables this C906L clock reference. */
++	onekvm,rtos-i2c1 = <0>;
++};
+ 
+ &i2c0 {
+         status = "okay";
+diff --git a/drivers/clk/cvitek/clk-cv181x.c b/drivers/clk/cvitek/clk-cv181x.c
+--- a/drivers/clk/cvitek/clk-cv181x.c
++++ b/drivers/clk/cvitek/clk-cv181x.c
+@@ -3009,6 +3009,7 @@
+ 	int ret = 0;
+ 	int of_num_clks;
+ 	struct clk *clk;
++	u32 rtos_i2c1 = 0;
+ 
+ 	of_num_clks = of_clk_get_parent_count(node);
+ 	for (i = 0; i < of_num_clks; i++) {
+@@ -3055,6 +3056,20 @@
+ 	if (ret)
+ 		pr_err("Unable to add hw clk provider\n");
+ 
++	/* The Alpha OLED controller runs on C906L, outside Linux runtime PM.
++	 * Keep a reference to the shared functional clock for its lifetime;
++	 * other I2C controllers may still gate their own Linux references.
++	 */
++	of_property_read_u32(node, "onekvm,rtos-i2c1", &rtos_i2c1);
++	if (rtos_i2c1) {
++		int err = clk_prepare_enable(clk_data->hw_data.hws[CV181X_CLK_I2C]->clk);
++
++		if (err)
++			pr_err("onekvm: failed to keep C906L I2C clock: %d\n", err);
++		else
++			pr_info("onekvm: kept I2C functional clock for Alpha C906L OLED\n");
++	}
++
+ 	/* force enable clocks */
+ 	// clk_prepare_enable(clk_data->hw_data.hws[CV181X_CLK_DSI_MAC_VIP]->clk);
+ 	// clk_prepare_enable(clk_data->hw_data.hws[CV181X_CLK_DISP_VIP]->clk);

@@ -1,0 +1,67 @@
+From 2e0e8efbe9fc74e0f6a5c443245950bd73b18d92 Mon Sep 17 00:00:00 2001
+From: lowtech-guy <223006751+lowtech-guy@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 11:30:43 +0800
+Subject: board: nanokvm-go: accept a slot DT that is not 8-byte aligned
+
+FIT image data is only 4-byte aligned, and the DT follows the kernel, so
+its alignment depends on the kernel size. libfdt rejects a DT that is not
+8-byte aligned, so go_check_fdt() refused such a slot and booted the
+other one, although bootm would have loaded it: fit_image_load() copies
+an unaligned DT before using it.
+
+Check an aligned copy in that case.
+
+Upstream-Status: Pending
+---
+
+diff --git a/board/sipeed/nanokvm-go/boot.c b/board/sipeed/nanokvm-go/boot.c
+index 615a797d4bf..2fb32beb0dc 100644
+--- a/board/sipeed/nanokvm-go/boot.c
++++ b/board/sipeed/nanokvm-go/boot.c
+@@ -17,6 +17,7 @@
+ #include <memalign.h>
+ #include <string.h>
+ #include <vsprintf.h>
++#include <linux/kernel.h>
+ #include <linux/libfdt.h>
+ #include "boot_slot.h"
+ #include "nanokvm-go.h"
+@@ -51,20 +52,33 @@ static int go_read_file(const char *name, ulong addr, ulong end, loff_t *size)
+ static int go_check_fdt(const void *fit)
+ {
+ 	const void *fdt;
++	void *copy = NULL;
+ 	size_t size;
+-	int conf, image;
++	int conf, image, ret;
+
+ 	conf = fit_conf_get_node(fit, NULL);
+ 	if (conf < 0)
+ 		return -EINVAL;
+ 	image = fit_conf_get_prop_node(fit, conf, FIT_FDT_PROP, IH_PHASE_NONE);
+ 	if (image < 0 || fit_image_get_data(fit, image, &fdt, &size) ||
+-	    size < sizeof(struct fdt_header) || fdt_check_header(fdt) ||
+-	    fdt_totalsize(fdt) > size ||
+-	    fdt_node_check_compatible(fdt, 0, "sipeed,nanokvm-go"))
++	    size < sizeof(struct fdt_header))
+ 		return -EINVAL;
++	/*
++	 * FIT data is only 4-byte aligned and libfdt rejects a DT that is not
++	 * 8-byte aligned; check a copy, as bootm loads one (fit_image_load()).
++	 */
++	if (!IS_ALIGNED((ulong)fdt, 8)) {
++		copy = memalign(8, size);
++		if (!copy)
++			return -ENOMEM;
++		memcpy(copy, fdt, size);
++		fdt = copy;
++	}
++	ret = fdt_check_header(fdt) || fdt_totalsize(fdt) > size ||
++	      fdt_node_check_compatible(fdt, 0, "sipeed,nanokvm-go") ? -EINVAL : 0;
++	free(copy);
+
+-	return 0;
++	return ret;
+ }
+
+ /* Every image needs a hash: fit_all_image_verify() accepts none at all. */

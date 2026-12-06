@@ -1,0 +1,69 @@
+Subject: [PATCH] mmc: cvitek: derive SD divider from live functional clock
+
+Upstream-Status: Pending
+
+diff --git a/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts b/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
+index a49a871f1a4c2..dacab78023789 100644
+--- a/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
++++ b/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
+@@ -29,10 +29,8 @@ &i2c1 {
+ 
+ &sd {
+ 	cvitek,sd0-pwr-en-as-gpio;
+-	/* The SD divider is fed by CLK_SD0 (100 MHz); 375 MHz is the
+-	 * AXI/register clock and would make a requested 50 MHz card clock
+-	 * run at roughly 12.5 MHz electrically. */
+-	src-frequency = <100000000>;
++	/* Firmware may leave CLK_SD0 at 100 MHz or 375 MHz. */
++	clocks = <&clk CV181X_CLK_SD0>;
+         min-frequency = <400000>; // 400Khz
+ 	max-frequency = <50000000>; // 50Mhz
+ 	//max-frequency = <25000000>; // 25Mhz
+diff --git a/drivers/mmc/host/cvitek/sdhci-cv181x.c b/drivers/mmc/host/cvitek/sdhci-cv181x.c
+index a64e346588ddf..332e5d4f57e9f 100644
+--- a/drivers/mmc/host/cvitek/sdhci-cv181x.c
++++ b/drivers/mmc/host/cvitek/sdhci-cv181x.c
+@@ -463,13 +463,26 @@ static void sdhci_cvi_general_set_uhs_signaling(struct sdhci_host *host, unsigne
+ 
+ static unsigned int sdhci_cvi_general_get_max_clock(struct sdhci_host *host)
+ {
++	struct sdhci_pltfm_host *pltfm_host = sdhci_priv(host);
++	struct sdhci_cvi_host *cvi_host = sdhci_pltfm_priv(pltfm_host);
+ 	struct device *dev = mmc_dev(host->mmc);
+-	u32 src = 0;
++	unsigned long rate;
++	u32 src;
++
++	/*
++	 * Boot firmware leaves SD0 at either 100 MHz or 375 MHz. Use the
++	 * functional clock's live rate, not a fixed DT declaration: dividing
++	 * 375 MHz as if it were 100 MHz overclocks a 50 MHz card to 187.5 MHz.
++	 */
++	if (cvi_host->clk) {
++		rate = clk_get_rate(cvi_host->clk);
++		if (rate)
++			return rate;
++	}
+ 
+ 	/*
+-	 * 5.10: mmc_of_parse("src-frequency") -> mmc->f_src, returned here.
+-	 * 5.15 mmc core has no f_src, so read the same DT property.
+-	 * max-frequency is the card cap, not the SDHCI input clock.
++	 * Older device trees only describe the input clock with this property.
++	 * max-frequency is the card limit and cannot replace the input rate.
+ 	 */
+ 	if (device_property_read_u32(dev, "src-frequency", &src) || !src) {
+ 		pr_err("%s: missing src-frequency in DT\n",
+@@ -1261,6 +1274,12 @@ static int sdhci_cvi_probe(struct platform_device *pdev)
+ 	cvi_host->host = host;
+ 	cvi_host->mmc = host->mmc;
+ 	cvi_host->pdev = pdev;
++	cvi_host->clk = devm_clk_get_optional(&pdev->dev, NULL);
++	if (IS_ERR(cvi_host->clk)) {
++		ret = dev_err_probe(&pdev->dev, PTR_ERR(cvi_host->clk),
++				    "failed to get SD/MMC input clock\n");
++		goto pltfm_free;
++	}
+ 	cvi_host->core_mem = host->ioaddr;
+ 	cvi_host->topbase = ioremap(TOP_BASE, 0x2000);
+ 	cvi_host->pinmuxbase = ioremap(PINMUX_BASE, 0x1000);

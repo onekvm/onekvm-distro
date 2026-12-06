@@ -1,0 +1,85 @@
+Upstream-Status: Inappropriate [OneKVM-specific persistent layout]
+
+--- a/overlayroot	2026-09-22 14:03:36.796421894 +0800
++++ b/overlayroot	2026-09-22 14:03:36.816421089 +0800
+@@ -20,6 +20,8 @@
+ # use as RW.
+ # Mount options of the RW device can be tweaked with 'overlayrootfstype='
+ # (defaults to 'ext4') and 'overlayrootfsflags=' ('defaults').
++# OneKVM userdata is ext4 until factory reset, then f2fs. U-Boot may keep
++# advertising ext4, so prefer the probed type when it is one of those two.
+ #
+ # This module needs to be executed after the initramfs-module-rootfs
+ # since it relies on it to mount the filesystem at initramfs startup
+@@ -85,8 +87,69 @@
+ 
+ mkdir -p ${RWMOUNT}
+ 
+-# Mount RW device
+-if mount -n -t ${bootparam_overlayrootfstype:-ext4} -o ${bootparam_overlayrootfsflags:-defaults} ${bootparam_overlayrootrwdev} ${RWMOUNT}
++# commit= is ext4-specific. Passing it to f2fs makes the mount fail.
++overlayroot_flags_for() {
++    fstype=$1
++    flags=$2
++    if [ "$fstype" != f2fs ]; then
++        printf '%s\n' "$flags"
++        return
++    fi
++    old_ifs=$IFS
++    IFS=,
++    filtered=
++    for opt in $flags; do
++        case "$opt" in
++            ''|commit|commit=*) continue ;;
++        esac
++        if [ -n "$filtered" ]; then
++            filtered=$filtered,$opt
++        else
++            filtered=$opt
++        fi
++    done
++    IFS=$old_ifs
++    if [ -z "$filtered" ]; then
++        filtered=defaults
++    fi
++    printf '%s\n' "$filtered"
++}
++
++overlayroot_try_mount() {
++    fstype=$1
++    flags=$(overlayroot_flags_for "$fstype" "${bootparam_overlayrootfsflags:-defaults}")
++    mount -n -t "$fstype" -o "$flags" "$bootparam_overlayrootrwdev" "$RWMOUNT"
++}
++
++# Mount RW device. A probed ext4 or f2fs wins over overlayrootfstype so an
++# existing ext4 board keeps booting and a factory-reset f2fs board mounts
++# without a U-Boot change. Unknown probed types are not reformatted here.
++requested_fstype=${bootparam_overlayrootfstype:-ext4}
++probed_fstype=
++if [ -x /usr/sbin/blkid ]; then
++    probed_fstype=$(/usr/sbin/blkid -p -s TYPE -o value "$bootparam_overlayrootrwdev" 2>/dev/null || true)
++elif command -v blkid >/dev/null 2>&1; then
++    probed_fstype=$(blkid -p -s TYPE -o value "$bootparam_overlayrootrwdev" 2>/dev/null || true)
++fi
++overlayroot_mounted=false
++case "$probed_fstype" in
++    ext4|f2fs)
++        if overlayroot_try_mount "$probed_fstype"; then
++            overlayroot_mounted=true
++        fi
++        ;;
++    *)
++        if overlayroot_try_mount "$requested_fstype"; then
++            overlayroot_mounted=true
++        elif [ "$requested_fstype" != f2fs ] && overlayroot_try_mount f2fs; then
++            overlayroot_mounted=true
++        elif [ "$requested_fstype" != ext4 ] && overlayroot_try_mount ext4; then
++            overlayroot_mounted=true
++        fi
++        ;;
++esac
++
++if [ "$overlayroot_mounted" = true ]
+ then
+     # Set up overlay directories
+     mkdir -p ${UPPER_DIR}

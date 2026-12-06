@@ -1,0 +1,11 @@
+#!/bin/sh
+set -u
+# The Go resets through its hardware watchdog, as every OneKVM reboot does.
+if rauc status mark-bad booted; then
+    sync
+    systemctl --no-block start onekvm-reboot.timer
+    exit 0
+fi
+
+echo "unable to reject the booted slot; keeping the system running" >&2
+exit 1

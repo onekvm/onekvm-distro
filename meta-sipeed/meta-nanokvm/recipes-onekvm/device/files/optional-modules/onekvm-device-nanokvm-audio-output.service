@@ -1,0 +1,13 @@
+[Unit]
+Description=Load NanoKVM audio output module
+After=onekvm-device-nanokvm-audio-input.service
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/modprobe cv181x_cv181xdac
+ExecStart=/sbin/modprobe cv182xa_ao
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

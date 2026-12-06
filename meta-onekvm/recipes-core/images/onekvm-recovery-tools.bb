@@ -1,0 +1,11 @@
+SUMMARY = "Offline RAUC verifier and libraries for Recovery payload"
+LICENSE = "MIT"
+PACKAGE_INSTALL = "rauc-recovery squashfs-tools-recovery coreutils"
+IMAGE_FEATURES = ""
+IMAGE_LINGUAS = ""
+IMAGE_FSTYPES = "tar.gz"
+IMAGE_NAME_SUFFIX = ""
+IMAGE_ROOTFS_SIZE = "8192"
+IMAGE_ROOTFS_EXTRA_SPACE = "0"
+COMPATIBLE_MACHINE = "^(onekvm-nanokvm|onekvm-nanokvm-pro|onekvm-nanokvm-go|onekvm-picokvm)$"
+inherit image

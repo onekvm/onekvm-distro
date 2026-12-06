@@ -1,0 +1,53 @@
+From: OneKVM maintainers <dev@onekvm.org>
+Subject: [PATCH] utmpd: reuse dead slots for new login records
+
+Non-PTY SSH commands use a distinct line for each child PID. Reuse the first
+dead slot after checking the remaining entries for an exact match, rather
+than retaining every completed command in the runtime query table. Keep
+active records untouched and preserve the complete history in wtmp.
+
+Upstream-Status: Pending
+---
+--- a/src/utmps/utmps-utmpd.c
++++ b/src/utmps/utmps-utmpd.c
+@@ -181,6 +181,7 @@
+ 
+ static void do_putline (uid_t uid, gid_t gid)
+ {
++  off_t reusable = -1 ;
+   struct utmpx u ;
+   char buf[sizeof(struct utmpx)] ;
+   get0(buf, sizeof(struct utmpx)) ;
+@@ -199,8 +200,16 @@
+     char tmp[sizeof(struct utmpx)] ;
+     if (!read_utmp_entry_unlocked(tmp)) break ;
+     utmps_utmpx_unpack(tmp, &b) ;
++    if (u.ut_type == USER_PROCESS && b.ut_type == DEAD_PROCESS && reusable < 0)
++    {
++      off_t position = lseek(fd, 0, SEEK_CUR) ;
++      if (position >= (off_t)sizeof(struct utmpx))
++        reusable = position - sizeof(struct utmpx) ;
++    }
+     if (idmatch(u.ut_type, u.ut_id, &b) && !strncmp(u.ut_line, b.ut_line, UTMPS_UT_LINESIZE))
+     {
++      /* Prefer an exact match to a previously seen free slot. */
++      reusable = -1 ;
+       if (!onestepback())
+       {
+         unlockit() ;
+@@ -209,6 +218,15 @@
+       }
+       break ;
+     }
++  }
++  /* Short SSH command sessions must not grow the runtime table forever.
++   * Reuse a dead slot only after scanning for an existing matching entry;
++   * wtmp retains the complete login/logout history. */
++  if (reusable >= 0 && lseek(fd, reusable, SEEK_SET) < 0)
++  {
++    unlockit() ;
++    answer(errno) ;
++    return ;
+   }
+   utmps_utmpx_pack(buf, &u) ;
+   if (allwrite(fd, buf, sizeof(struct utmpx)) < sizeof(struct utmpx))

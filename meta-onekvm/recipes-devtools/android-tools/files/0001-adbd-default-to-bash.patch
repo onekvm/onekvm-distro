@@ -1,0 +1,23 @@
+From: OneKVM <dev@onekvm.org>
+Subject: [PATCH] adbd: use Bash for the device shell
+
+OneKVM ships Bash as its interactive debug shell. Invoke it directly so
+ADB sessions use Bash mode rather than the /bin/sh compatibility mode.
+
+Upstream-Status: Inappropriate [OneKVM debug shell policy]
+---
+ adb/services.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/adb/services.c b/adb/services.c
+--- a/adb/services.c
++++ b/adb/services.c
+@@ -300,7 +300,7 @@
+ #endif  /* !ABD_HOST */
+ 
+-#define SHELL_COMMAND "/bin/sh"
++#define SHELL_COMMAND "/bin/bash"
+ 
+ #if !ADB_HOST
+ static void subproc_waiter_service(int fd, void *cookie)
+ {

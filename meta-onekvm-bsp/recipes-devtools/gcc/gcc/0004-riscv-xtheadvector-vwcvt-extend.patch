@@ -1,0 +1,60 @@
+From: OneKVM <dev@onekvm.local>
+Date: Wed, 16 Sep 2026 09:00:00 +0800
+Subject: [PATCH] RISC-V: lower XTheadVector integer extend to vwcvt
+
+RVV 0.7 has no vsext.vf2 / vzext.vf2 (those are 1.0).  The md pattern
+is therefore !TARGET_XTHEADVECTOR.  Loop autovec still splits
+zero_extend / sign_extend to pred_*_vf2, so extract_insn ICEs on
+glib grand.c and python3 _randommodule.c (SI -> DI) once C906 autovec
+is on.
+
+Emit the 0.7 equivalent vwcvt<u>.x.x.v for vf2.  th_asm_output_opcode
+adds the th. prefix.  vf4 / vf8 have no 0.7 insn; drop those optabs
+on XTheadVector so the vectorizer does not emit another ICE.
+
+ELEN=32 (0001, resolved tune name) still has to stay on: enabling
+vwcvt without the cap would assemble e64 and SIGILL on C906.
+
+Upstream-Status: Inappropriate [OE-specific: SG2002 C906]
+---
+ gcc/config/riscv/autovec.md |  4 ++--
+ gcc/config/riscv/vector.md  |  8 ++++++--
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+--- a/gcc/config/riscv/vector.md
++++ b/gcc/config/riscv/vector.md
+@@ -3942,8 +3942,12 @@
+ 	  (any_extend:VWEXTI
+ 	    (match_operand:<V_DOUBLE_TRUNC> 3 "register_operand" "   vr,   vr"))
+ 	  (match_operand:VWEXTI 2 "vector_merge_operand"         "   vu,    0")))]
+-  "TARGET_VECTOR && !TARGET_XTHEADVECTOR"
+-  "v<sz>ext.vf2\t%0,%3%p1"
++  "TARGET_VECTOR"
++  {
++    return TARGET_XTHEADVECTOR
++	   ? "vwcvt<u>.x.x.v\t%0,%3%p1"
++	   : "v<sz>ext.vf2\t%0,%3%p1";
++  }
+   [(set_attr "type" "vext")
+    (set_attr "mode" "<MODE>")])
+ 
+--- a/gcc/config/riscv/autovec.md
++++ b/gcc/config/riscv/autovec.md
+@@ -773,7 +773,7 @@
+   [(set (match_operand:VQEXTI 0 "register_operand")
+     (any_extend:VQEXTI
+      (match_operand:<V_QUAD_TRUNC> 1 "register_operand")))]
+-  "TARGET_VECTOR && can_create_pseudo_p ()"
++  "TARGET_VECTOR && can_create_pseudo_p () && !TARGET_XTHEADVECTOR"
+   "#"
+   "&& 1"
+   [(const_int 0)]
+@@ -788,7 +788,7 @@
+   [(set (match_operand:VOEXTI 0 "register_operand")
+     (any_extend:VOEXTI
+      (match_operand:<V_OCT_TRUNC> 1 "register_operand")))]
+-  "TARGET_VECTOR && can_create_pseudo_p ()"
++  "TARGET_VECTOR && can_create_pseudo_p () && !TARGET_XTHEADVECTOR"
+   "#"
+   "&& 1"
+   [(const_int 0)]

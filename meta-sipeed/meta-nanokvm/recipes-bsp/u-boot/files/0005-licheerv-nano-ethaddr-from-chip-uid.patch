@@ -1,0 +1,89 @@
+Upstream-Status: Inappropriate [OneKVM NanoKVM chip-UID MAC]
+
+From 790dbe353250b6f910d8fc001d31886108f27fe0 Mon Sep 17 00:00:00 2001
+From: OneKVM <dev@onekvm.invalid>
+Date: Tue, 10 Nov 2026 11:54:54 +0800
+Subject: [PATCH] licheerv_nano: derive ethaddr from the chip UID
+
+The kernel otherwise gets a random MAC on every boot, so the address
+depends on the installed system's machine-id. Use the vendor-era OneKVM
+digest of the chip UID and let bootm copy ethaddr into the device tree.
+Enable the eFuse clocks first; Linux gates them as unused.
+---
+ board/sophgo/licheerv_nano/board.c | 58 ++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/board/sophgo/licheerv_nano/board.c b/board/sophgo/licheerv_nano/board.c
+index 335dd3721bb..53672c5660a 100644
+--- a/board/sophgo/licheerv_nano/board.c
++++ b/board/sophgo/licheerv_nano/board.c
+@@ -4,7 +4,13 @@
+  */
+ 
+ #include <asm/global_data.h>
++#include <asm/io.h>
++#include <env.h>
+ #include <init.h>
++#include <linux/errno.h>
++#include <net.h>
++#include <u-boot/md5.h>
++#include <vsprintf.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -18,3 +24,55 @@ phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
+ 		return c906l;
+ 	return gd->ram_top;
+ }
++
++#define CV1800B_CLK_EN_0		((void __iomem *)0x03002000)
++#define CV1800B_CLK_EN_EFUSE		(BIT(11) | BIT(12))
++#define CV1800B_EFUSE_SHADOW		((void __iomem *)0x03050100)
++#define CV1800B_UID_WORD3		0x0c
++#define CV1800B_UID_WORD4		0x10
++
++/*
++ * Derive a stable, locally administered MAC from the chip UID, using the
++ * same digest as the vendor-era OneKVM U-Boot. bootm copies ethaddr into the
++ * kernel device tree, so Linux and Recovery share one address.
++ */
++static int onekvm_ethaddr_from_uid(u8 mac[ARP_HLEN])
++{
++	char uid[18];
++	u8 digest[16];
++	MD5Context ctx;
++	u32 word3, word4;
++
++	/* Linux gates the eFuse clocks; never rely on their reset state. */
++	setbits_le32(CV1800B_CLK_EN_0, CV1800B_CLK_EN_EFUSE);
++	word3 = readl(CV1800B_EFUSE_SHADOW + CV1800B_UID_WORD3);
++	word4 = readl(CV1800B_EFUSE_SHADOW + CV1800B_UID_WORD4);
++	if (!word3 && !word4)
++		return -ENODATA;
++
++	snprintf(uid, sizeof(uid), "%08x_%08x", word3, word4);
++	MD5Init(&ctx);
++	MD5Update(&ctx, (unsigned char *)uid, strlen(uid));
++	MD5Final(digest, &ctx);
++	memcpy(mac, digest, ARP_HLEN);
++	mac[0] = (mac[0] & 0xfe) | 0x02;
++
++	return is_valid_ethaddr(mac) ? 0 : -EINVAL;
++}
++
++int misc_init_r(void)
++{
++	u8 mac[ARP_HLEN];
++	int ret;
++
++	if (env_get("ethaddr"))
++		return 0;
++	ret = onekvm_ethaddr_from_uid(mac);
++	if (ret) {
++		printf("OneKVM: cannot derive ethaddr from chip UID: %d\n", ret);
++		return 0;
++	}
++	eth_env_set_enetaddr("ethaddr", mac);
++	printf("OneKVM: ethaddr=%pM (chip UID)\n", mac);
++	return 0;
++}

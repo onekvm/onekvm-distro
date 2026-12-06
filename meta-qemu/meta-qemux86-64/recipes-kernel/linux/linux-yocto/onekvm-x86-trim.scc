@@ -1,0 +1,4 @@
+define KFEATURE_DESCRIPTION "OneKVM minimal QEMU x86_64 hardware profile"
+define KFEATURE_COMPATIBILITY board
+
+kconf non-hardware onekvm-x86-trim.cfg

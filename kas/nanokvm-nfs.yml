@@ -1,0 +1,19 @@
+header:
+  version: 21
+  includes:
+    - kas/base.yml
+
+repos:
+  onekvm-distro:
+    layers:
+      meta-sipeed:
+      meta-sipeed/meta-nanokvm:
+
+machine: onekvm-nanokvm
+distro: onekvm
+target:
+  - onekvm-nfs-image
+
+local_conf_header:
+  nanokvm-nfs: |
+    DISTRO_FEATURES:remove = "rauc"

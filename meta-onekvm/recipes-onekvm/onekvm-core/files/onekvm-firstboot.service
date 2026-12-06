@@ -1,0 +1,19 @@
+[Unit]
+Description=Import OneKVM firstboot.txt configuration
+DefaultDependencies=no
+Wants=onekvm-persistence.service
+After=onekvm-persistence.service
+RequiresMountsFor=/boot /mnt/storage
+Before=onekvm-network-config-prepare.service systemd-networkd.service onekvm-pre.target onekvm.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/boot/firstboot.txt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/onekvm-cli request system firstboot
+RemainAfterExit=yes
+UMask=0077
+TimeoutStartSec=120s
+
+[Install]
+WantedBy=onekvm-pre.target systemd-networkd.service

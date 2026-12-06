@@ -1,0 +1,8 @@
+header:
+  version: 21
+  includes:
+    # Share the Pro userspace and screen layers with the eMMC image.
+    - kas/nanokvm-pro-emmc.yml
+
+target:
+  - onekvm-nanokvm-pro-sd

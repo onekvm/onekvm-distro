@@ -1,0 +1,17 @@
+[Match]
+Name=eth0
+
+[Network]
+LLDP=no
+EmitLLDP=no
+MulticastDNS=no
+LLMNR=no
+DHCPServer=no
+IPv6SendRA=no
+DHCP=ipv4
+# Fallback used before first-boot setup and when DHCP is unavailable.
+Address=192.168.233.10/24
+IPv6AcceptRA=yes
+
+[DHCPv4]
+RouteMetric=100

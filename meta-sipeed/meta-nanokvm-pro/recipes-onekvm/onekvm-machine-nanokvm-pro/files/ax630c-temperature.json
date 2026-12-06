@@ -1,0 +1,8 @@
+{
+  "id": "ax630c-temperature",
+  "api_major": 1,
+  "transport": "native",
+  "driver": "ax630c-temperature",
+  "capabilities": ["temperature"],
+  "temperature_millidegrees_path": "/sys/class/thermal/thermal_zone0/temp"
+}

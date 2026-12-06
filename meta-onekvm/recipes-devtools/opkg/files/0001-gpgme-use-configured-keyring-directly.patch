@@ -1,0 +1,90 @@
+From 3e31e7f76d5f07bf1362274f2027953ee9524818 Mon Sep 17 00:00:00 2001
+From: OneKVM Project <dev@onekvm.local>
+Date: Fri, 31 Jul 2026 00:00:00 +0800
+Subject: [PATCH] gpgme: use the configured keyring directly
+
+OneKVM sets GPGME's engine home to a populated, image-owned keyring.
+Importing each key back into that same keyring is redundant and invokes
+dirmngr, which is intentionally absent from the target image. Enumerate the
+configured keyring and let gpgme_op_verify use it directly.
+
+Upstream-Status: Inappropriate [OneKVM configured-keyring policy]
+---
+ libopkg/opkg_gpg.c | 40 ++++++++--------------------------------
+ 1 file changed, 8 insertions(+), 32 deletions(-)
+
+diff --git a/libopkg/opkg_gpg.c b/libopkg/opkg_gpg.c
+index a9fe2b0..ccbfead 100644
+--- a/libopkg/opkg_gpg.c
++++ b/libopkg/opkg_gpg.c
+@@ -156,30 +156,18 @@ out_err:
+     return ret;
+ }
+ 
+-static const char* get_keyid(const gpgme_key_t key)
+-{
+-    if (key && key->subkeys && key->subkeys->keyid) {
+-        return key->subkeys->keyid;
+-    }
+-    else {
+-        return "";
+-    }
+-}
+-
+ /* Load all available keys into specified ctx */
+ static int load_all_keys(gpgme_ctx_t ctx)
+ {
+     int ret = -1;
+-    int import_attempts = 0;
+-    int import_failures = 0;
++    int key_count = 0;
+     int has_lsctx = 0;
+-    gpgme_key_t key[2] = {0, 0}; /* gpgme_op_import_keys() only takes NULL-terminated list */
++    gpgme_key_t key = NULL;
+     gpgme_ctx_t lsctx;
+     gpgme_error_t err;
+ 
+-    /* Gpgme can't iterate and add on the same context handle, so this
+-     * function lists keys on `lsctx` add keys to `ctx`.
+-     */
++    /* The verifier context already uses the configured, populated keyring. */
++    (void)ctx;
+     err = gpgme_new(&lsctx);
+     if (err) {
+         opkg_msg(ERROR, "Unable to create gpgme context: %s\n",
+@@ -198,19 +186,9 @@ static int load_all_keys(gpgme_ctx_t ctx)
+     /* XXX/BUG Doesn't return GPG_ERR_EOF as documentation indicates
+      * Using loop-until-error based on <gpgme.git>/lang/cpp/src/data.cpp
+      */
+-    while(!gpgme_op_keylist_next(lsctx, &key[0])) {
+-        ++import_attempts;
+-
+-        err = gpgme_op_import_keys(ctx, key);
+-        if (err) {
+-            opkg_msg(DEBUG, "gpgme_op_import_keys() failed on keyid=\"%s\" (%d): %s\n",
+-                     get_keyid(key[0]),
+-                     import_attempts,
+-                     gpg_strerror(err));
+-            ++import_failures;
+-        }
+-
+-        gpgme_key_release(key[0]);
++    while(!gpgme_op_keylist_next(lsctx, &key)) {
++        ++key_count;
++        gpgme_key_release(key);
+     }
+ 
+     err = gpgme_op_keylist_end(lsctx);
+@@ -223,9 +201,7 @@ static int load_all_keys(gpgme_ctx_t ctx)
+     ret = 0;
+ 
+  out_err:
+-    opkg_msg((import_failures == 0 ? INFO : ERROR),
+-             "Found %d keys, %d failed import\n",
+-             import_attempts, import_failures);
++    opkg_msg(INFO, "Found %d keys\n", key_count);
+ 
+     if (has_lsctx)
+         gpgme_release(lsctx);
+-- 
+2.47.3
