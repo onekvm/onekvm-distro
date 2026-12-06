@@ -104,6 +104,22 @@ merged_settings() {
                     value = ""
                 else
                     fail(key " must be yes or no")
+            } else if (key == "jobs" || key == "bb_number_threads" || key == "parallel_make_jobs" || key == "zstd_threads") {
+                if (value !~ /^[1-9][0-9]*$/)
+                    fail(key " must be a positive integer")
+            } else if (key == "bb_pressure_max_memory") {
+                if (value !~ /^(0|[1-9][0-9]*)$/)
+                    fail(key " must be 0 or a positive integer")
+            } else if (key == "rust_cache") {
+                if (value ~ /^(yes|true|on|1)$/)
+                    value = "1"
+                else if (value ~ /^(no|false|off|0)$/)
+                    value = "0"
+                else
+                    fail(key " must be yes or no")
+            } else if (key == "rust_cache_size") {
+                if (value !~ /^[1-9][0-9]*([KkMmGgTtPp]i?[Bb]?)?$/)
+                    fail(key " must be a size such as 200G or 50GiB")
             } else if (key ~ /^debug\.[A-Za-z0-9._-]+$/) {
                 if (value == "" || value ~ /[ \t|,]/)
                     fail(key " needs current, off, a branch or an absolute path")

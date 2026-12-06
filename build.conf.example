@@ -14,6 +14,13 @@
 #   edition = standard | pro               对应 ONEKVM_EDITION
 #   release_channel = preview | stable     对应 ONEKVM_RELEASE_CHANNEL
 #   component_local_mirror = yes | no      对应 ONEKVM_COMPONENT_LOCAL_MIRROR
+#   jobs = <正整数>                        对应 ONEKVM_JOBS（默认 $(nproc)）
+#   bb_number_threads = <正整数>           对应 ONEKVM_BB_NUMBER_THREADS（默认继承 jobs）
+#   parallel_make_jobs = <正整数>          对应 ONEKVM_PARALLEL_MAKE_JOBS（默认继承 jobs）
+#   zstd_threads = <正整数>                对应 ONEKVM_ZSTD_THREADS（默认 min($(nproc), 8)）
+#   bb_pressure_max_memory = <非负整数>    对应 ONEKVM_BB_PRESSURE_MAX_MEMORY（默认 20000，0 关闭）
+#   rust_cache = yes | no                  对应 ONEKVM_RUST_CACHE（默认 yes）
+#   rust_cache_size = <大小>               对应 ONEKVM_RUST_CACHE_SIZE（默认 200G）
 #   debug.<仓库> = <来源>                  调试源码，仓库名同 ONEKVM_DEBUG_WORKTREES
 #
 # 调试源码的来源：

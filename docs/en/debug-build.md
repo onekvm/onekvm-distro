@@ -80,6 +80,13 @@ starting a build.
 | `edition` | `standard`, `pro` | `ONEKVM_EDITION` |
 | `release_channel` | `preview`, `stable` | `ONEKVM_RELEASE_CHANNEL` |
 | `component_local_mirror` | `yes`, `no` | `ONEKVM_COMPONENT_LOCAL_MIRROR` |
+| `jobs` | Positive integer (default: `$(nproc)`) | `ONEKVM_JOBS` |
+| `bb_number_threads` | Positive integer (default: inherits `jobs`) | `ONEKVM_BB_NUMBER_THREADS` |
+| `parallel_make_jobs` | Positive integer (default: inherits `jobs`) | `ONEKVM_PARALLEL_MAKE_JOBS` |
+| `zstd_threads` | Positive integer (default: `min($(nproc), 8)`) | `ONEKVM_ZSTD_THREADS` |
+| `bb_pressure_max_memory` | Non-negative integer (default: `20000`; `0` disables) | `ONEKVM_BB_PRESSURE_MAX_MEMORY` |
+| `rust_cache` | `yes`, `no` (default: `yes`) | `ONEKVM_RUST_CACHE` |
+| `rust_cache_size` | Size such as `200G` or `50GiB` | `ONEKVM_RUST_CACHE_SIZE` |
 | `debug.<repo>` | See table below | `ONEKVM_DEBUG_WORKTREES` |
 
 Debug source values:

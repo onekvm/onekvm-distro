@@ -71,6 +71,13 @@ debug.onekvm-ui = feat/my-branch
 | `edition` | `standard`、`pro` | `ONEKVM_EDITION` |
 | `release_channel` | `preview`、`stable` | `ONEKVM_RELEASE_CHANNEL` |
 | `component_local_mirror` | `yes`、`no` | `ONEKVM_COMPONENT_LOCAL_MIRROR` |
+| `jobs` | 正整数（默认 `$(nproc)`） | `ONEKVM_JOBS` |
+| `bb_number_threads` | 正整数（默认继承 `jobs`） | `ONEKVM_BB_NUMBER_THREADS` |
+| `parallel_make_jobs` | 正整数（默认继承 `jobs`） | `ONEKVM_PARALLEL_MAKE_JOBS` |
+| `zstd_threads` | 正整数（默认 `min($(nproc), 8)`） | `ONEKVM_ZSTD_THREADS` |
+| `bb_pressure_max_memory` | 非负整数（默认 `20000`，`0` 关闭） | `ONEKVM_BB_PRESSURE_MAX_MEMORY` |
+| `rust_cache` | `yes`、`no`（默认 `yes`） | `ONEKVM_RUST_CACHE` |
+| `rust_cache_size` | 大小，如 `200G`、`50GiB` | `ONEKVM_RUST_CACHE_SIZE` |
 | `debug.<仓库>` | 见下表 | `ONEKVM_DEBUG_WORKTREES` |
 
 调试源码的来源：

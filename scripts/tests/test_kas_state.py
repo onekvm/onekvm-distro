@@ -318,6 +318,56 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
                 self.assertEqual(process.returncode, 2, stdout + stderr)
                 self.assertIn(f"{name} must be prebuilt or source", stderr)
 
+    def test_build_tuning_and_proxy_forwarding(self):
+        env = self.env("tuning", "tuning")
+        for key in ("ONEKVM_JOBS", "ONEKVM_BB_NUMBER_THREADS", "ONEKVM_PARALLEL_MAKE_JOBS",
+                    "ONEKVM_ZSTD_THREADS", "ONEKVM_BB_PRESSURE_MAX_MEMORY",
+                    "ONEKVM_RUST_CACHE", "ONEKVM_RUST_CACHE_SIZE",
+                    "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"):
+            env.pop(key, None)
+        cpus = os.cpu_count() or 8
+        expected_zstd = min(cpus, 8)
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        self.assertIn(f'BB_NUMBER_THREADS = "{cpus}"', container["edition"])
+        self.assertIn(f'PARALLEL_MAKE = "-j {cpus}"', container["edition"])
+        self.assertIn(f'ZSTD_THREADS = "{expected_zstd}"', container["edition"])
+        self.assertIn('BB_PRESSURE_MAX_MEMORY = "20000"', container["edition"])
+        self.assertIn('ONEKVM_RUST_CACHE = "1"', container["edition"])
+        self.assertIn('ONEKVM_RUST_CACHE_SIZE = "200G"', container["edition"])
+
+        env.update(
+            ONEKVM_JOBS="12", ONEKVM_PARALLEL_MAKE_JOBS="6", ONEKVM_ZSTD_THREADS="4",
+            ONEKVM_BB_PRESSURE_MAX_MEMORY="0", ONEKVM_RUST_CACHE="no",
+            ONEKVM_RUST_CACHE_SIZE="50GiB",
+            https_proxy="http://127.0.0.1:7890", NO_PROXY="localhost,127.0.0.1",
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        self.assertIn('BB_NUMBER_THREADS = "12"', container["edition"])
+        self.assertIn('PARALLEL_MAKE = "-j 6"', container["edition"])
+        self.assertIn('ZSTD_THREADS = "4"', container["edition"])
+        self.assertIn('BB_PRESSURE_MAX_MEMORY = ""', container["edition"])
+        self.assertIn('ONEKVM_RUST_CACHE = "0"', container["edition"])
+        self.assertIn('ONEKVM_RUST_CACHE_SIZE = "50GiB"', container["edition"])
+        args = container["args"]
+        image_idx = next(i for i, a in enumerate(args) if a.startswith("ghcr.io/siemens/kas/"))
+        pre_image = args[:image_idx]
+        self.assertIn("https_proxy=http://127.0.0.1:7890", pre_image)
+        self.assertIn("NO_PROXY=localhost,127.0.0.1", pre_image)
+
+        for name, bad, msg in (
+            ("ONEKVM_JOBS", "0", "must be a positive integer"),
+            ("ONEKVM_ZSTD_THREADS", "abc", "must be a positive integer"),
+            ("ONEKVM_BB_PRESSURE_MAX_MEMORY", "-1", "must be 0 or a positive integer"),
+            ("ONEKVM_RUST_CACHE", "maybe", "must be 0 or 1"),
+            ("ONEKVM_RUST_CACHE_SIZE", "bad size", "must be a size"),
+        ):
+            with self.subTest(name=name, bad=bad):
+                process = self.run_host(dict(env, **{name: bad}), "exit 99")
+                stdout, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 2, stdout + stderr)
+                self.assertIn(msg, stderr)
+
     def test_runtime_extension_worktree_keeps_upstream_runtime_source(self):
         binaries = self.root / "bin"
         binaries.mkdir()
@@ -516,6 +566,7 @@ mounts = [value for option, value in zip(sys.argv, sys.argv[1:]) if option == '-
 state = Path(os.environ['ONEKVM_KAS_TEST_STATE'])
 debug = state / 'onekvm-debug-worktrees.yml'
 print(json.dumps({
+    'args': sys.argv[1:],
     'mounts': mounts,
     'edition': (state / 'onekvm-edition.conf').read_text(),
     'debug': debug.read_text() if debug.exists() else '',

@@ -91,6 +91,30 @@ aic8800_local_firmware = yes
         self.assertEqual(self.check('values', '', 'onekvm-nanokvm').strip(), '')
         self.assertEqual(self.debug(), [])
 
+    def test_build_tuning_settings_merge_across_sections(self):
+        self.conf.write_text('''[common]
+jobs = 12
+zstd_threads = 4
+bb_pressure_max_memory = 0
+rust_cache = no
+rust_cache_size = 50GiB
+
+[onekvm-nanokvm-go]
+bb_number_threads = 6
+parallel_make_jobs = 8
+bb_pressure_max_memory = 15000
+rust_cache = yes
+''')
+        self.assertEqual(self.values('onekvm-nanokvm'), [
+            'jobs=12', 'zstd_threads=4', 'bb_pressure_max_memory=0',
+            'rust_cache=0', 'rust_cache_size=50GiB',
+        ])
+        self.assertEqual(self.values('onekvm-nanokvm-go'), [
+            'jobs=12', 'zstd_threads=4', 'bb_pressure_max_memory=15000',
+            'rust_cache=1', 'rust_cache_size=50GiB',
+            'bb_number_threads=6', 'parallel_make_jobs=8',
+        ])
+
     def test_invalid_configuration_is_rejected(self):
         for text, message in [
             ('[common]\nedition = ultra\n', 'edition must be standard or pro'),
@@ -98,6 +122,13 @@ aic8800_local_firmware = yes
             ('[onekvm-nanokvm]\nmachine = onekvm-nanokvm\n', 'machine can only be set in [common]'),
             ('[common]\nrelease_channel = beta\n', 'release_channel must be preview or stable'),
             ('[common]\ncomponent_local_mirror = maybe\n', 'component_local_mirror must be yes or no'),
+            ('[common]\njobs = 0\n', 'jobs must be a positive integer'),
+            ('[common]\nbb_number_threads = abc\n', 'bb_number_threads must be a positive integer'),
+            ('[common]\nparallel_make_jobs = -1\n', 'parallel_make_jobs must be a positive integer'),
+            ('[common]\nzstd_threads = 0\n', 'zstd_threads must be a positive integer'),
+            ('[common]\nbb_pressure_max_memory = -5\n', 'bb_pressure_max_memory must be 0 or a positive integer'),
+            ('[common]\nrust_cache = maybe\n', 'rust_cache must be yes or no'),
+            ('[common]\nrust_cache_size = 50GBB\n', 'rust_cache_size must be a size'),
             ('[common]\nunknown = 1\n', 'unknown setting unknown'),
             ('[onekvm-unknown]\nedition = pro\n', 'unknown machine section [onekvm-unknown]'),
             ('edition = pro\n', 'outside a [common] or [<machine>] section'),

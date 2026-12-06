@@ -44,6 +44,13 @@ endef
 $(eval $(call build-conf-apply,ONEKVM_EDITION,edition))
 $(eval $(call build-conf-apply,ONEKVM_RELEASE_CHANNEL,release_channel))
 $(eval $(call build-conf-apply,ONEKVM_COMPONENT_LOCAL_MIRROR,component_local_mirror))
+$(eval $(call build-conf-apply,ONEKVM_JOBS,jobs))
+$(eval $(call build-conf-apply,ONEKVM_BB_NUMBER_THREADS,bb_number_threads))
+$(eval $(call build-conf-apply,ONEKVM_PARALLEL_MAKE_JOBS,parallel_make_jobs))
+$(eval $(call build-conf-apply,ONEKVM_ZSTD_THREADS,zstd_threads))
+$(eval $(call build-conf-apply,ONEKVM_BB_PRESSURE_MAX_MEMORY,bb_pressure_max_memory))
+$(eval $(call build-conf-apply,ONEKVM_RUST_CACHE,rust_cache))
+$(eval $(call build-conf-apply,ONEKVM_RUST_CACHE_SIZE,rust_cache_size))
 # Always define these, even empty, so scripts/kas.sh does not reread the file.
 ONEKVM_EDITION ?= standard
 ONEKVM_RELEASE_CHANNEL ?= preview
@@ -54,6 +61,16 @@ ONEKVM_TOOLCHAIN ?= prebuilt
 ONEKVM_RUST_TOOLCHAIN ?= $(ONEKVM_TOOLCHAIN)
 ONEKVM_GO_TOOLCHAIN ?= $(ONEKVM_TOOLCHAIN)
 ONEKVM_NODE_TOOLCHAIN ?= $(ONEKVM_TOOLCHAIN)
+# Build parallelism and cache defaults (override via .env, build.conf, env or CLI).
+HOST_CPUS := $(shell n=$$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8); awk 'BEGIN { n = ARGV[1]; print n ~ /^[1-9][0-9]*$$/ ? n : 8 }' "$$n")
+DEFAULT_ZSTD_THREADS := $(shell awk 'BEGIN { n = ARGV[1] + 0; if (n > 8) print 8; else print n }' "$(HOST_CPUS)")
+ONEKVM_JOBS ?= $(HOST_CPUS)
+ONEKVM_BB_NUMBER_THREADS ?= $(ONEKVM_JOBS)
+ONEKVM_PARALLEL_MAKE_JOBS ?= $(ONEKVM_JOBS)
+ONEKVM_ZSTD_THREADS ?= $(DEFAULT_ZSTD_THREADS)
+ONEKVM_BB_PRESSURE_MAX_MEMORY ?= 20000
+ONEKVM_RUST_CACHE ?= 1
+ONEKVM_RUST_CACHE_SIZE ?= 200G
 
 KAS ?= $(REPO_DIR)/scripts/kas.sh
 
@@ -63,6 +80,12 @@ OE_X86_AB_CYCLES ?= 20
 
 export ONEKVM_MACHINE ONEKVM_EDITION ONEKVM_RELEASE_CHANNEL ONEKVM_RELEASE_ID ONEKVM_COMPONENT_LOCAL_MIRROR ONEKVM_BUILD_CONF
 export ONEKVM_TOOLCHAIN ONEKVM_RUST_TOOLCHAIN ONEKVM_GO_TOOLCHAIN ONEKVM_NODE_TOOLCHAIN
+export ONEKVM_JOBS ONEKVM_BB_NUMBER_THREADS ONEKVM_PARALLEL_MAKE_JOBS ONEKVM_ZSTD_THREADS
+export ONEKVM_BB_PRESSURE_MAX_MEMORY ONEKVM_RUST_CACHE ONEKVM_RUST_CACHE_SIZE
+export ONEKVM_CONTAINER_ENGINE KAS_WORK_DIR KAS_IMAGE
+export ONEKVM_PARSE_CACHE_DAYS ONEKVM_BUILDSTATS_DAYS ONEKVM_SSTATE_DAYS
+export ONEKVM_SEED_GIT_MIRRORS ONEKVM_DISABLE_PRIVATE_LAYER
+export http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY
 
 # One invocation represents one command. Its prerequisites share OE/QEMU state.
 .NOTPARALLEL:

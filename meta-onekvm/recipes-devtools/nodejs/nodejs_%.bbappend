@@ -9,7 +9,7 @@ DEBUG_FLAGS:remove = "-g"
 INSANE_SKIP:${PN}-dbg += "buildpaths"
 INSANE_SKIP:${PN}-src += "buildpaths"
 
-# Use distro PARALLEL_MAKE (-j8 = nproc). ar/link stay serialized below.
+# Use distro PARALLEL_MAKE. ar/link stay serialized below.
 
 # Debug objects make GNU ld huge; drop keep-memory. Lab IPK does not need ptest/cctest.
 LDFLAGS:append = " -Wl,--no-keep-memory"

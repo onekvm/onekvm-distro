@@ -49,22 +49,22 @@ local_conf_header:
     # recovery or Web terminal session; no image may ship an empty password.
     EXTRA_IMAGE_FEATURES = "package-management ssh-server-dropbear"
 
-    BB_NUMBER_THREADS = "8"
-    PARALLEL_MAKE = "-j 8"
+    BB_NUMBER_THREADS ??= "8"
+    PARALLEL_MAKE ??= "-j 8"
     # Image conversion tasks contain the expanded zstd thread count. The OE
     # default counts the CPUs a process may run on, which can differ between
     # the BitBake server and a worker and then changes the task hash mid-build.
-    ZSTD_THREADS = "8"
+    ZSTD_THREADS ??= "8"
     # Builds of several machines share the host, and one rustc of onekvm-core
     # takes up to 5 GiB. Start no new task while tasks stall on memory for more
     # than 2% of the time (PSI "some", microseconds per second).
-    BB_PRESSURE_MAX_MEMORY = "20000"
+    BB_PRESSURE_MAX_MEMORY ??= "20000"
 
     # All machine build directories share SSTATE_DIR. Keep the hash
     # equivalence database beside that cache so cross-build reuse works too.
     BB_HASHSERVE_DB_DIR = "${SSTATE_DIR}"
 
-    BB_DISKMON_DIRS = "STOPTASKS,${TMPDIR},10000M,100K STOPTASKS,${DL_DIR},5000M,100K STOPTASKS,${SSTATE_DIR},5000M,100K HALT,${TMPDIR},5000M,50K"
+    BB_DISKMON_DIRS ??= "STOPTASKS,${TMPDIR},10000M,100K STOPTASKS,${DL_DIR},5000M,100K STOPTASKS,${SSTATE_DIR},5000M,100K HALT,${TMPDIR},5000M,50K"
 
     INHERIT += "rm_work sign_package_feed"
     RM_WORK_EXCLUDE += "onekvm-image"

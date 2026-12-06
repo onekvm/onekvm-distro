@@ -36,6 +36,19 @@ record = {'args': sys.argv[1:], 'build_dir': os.environ.get('KAS_BUILD_DIR'),
               'ONEKVM_COMPONENT_LOCAL_MIRROR')}}
 if 'ONEKVM_COMPONENT_TARGETS' in os.environ:
     record['env']['ONEKVM_COMPONENT_TARGETS'] = os.environ['ONEKVM_COMPONENT_TARGETS']
+record['extra_env'] = {
+    name: os.environ[name]
+    for name in (
+        'ONEKVM_JOBS', 'ONEKVM_BB_NUMBER_THREADS', 'ONEKVM_PARALLEL_MAKE_JOBS',
+        'ONEKVM_ZSTD_THREADS', 'ONEKVM_BB_PRESSURE_MAX_MEMORY',
+        'ONEKVM_RUST_CACHE', 'ONEKVM_RUST_CACHE_SIZE',
+        'ONEKVM_CONTAINER_ENGINE', 'KAS_WORK_DIR', 'KAS_IMAGE',
+        'ONEKVM_SSTATE_DAYS', 'ONEKVM_PARSE_CACHE_DAYS',
+        'ONEKVM_BUILDSTATS_DAYS', 'ONEKVM_SEED_GIT_MIRRORS',
+        'ONEKVM_DISABLE_PRIVATE_LAYER', 'https_proxy', 'NO_PROXY',
+    )
+    if name in os.environ
+}
 for event in ('start', 'end'):
     with path.open('a') as output:
         output.write(json.dumps(dict(record, event=event)) + '\\n')
@@ -57,7 +70,16 @@ for event in ('start', 'end'):
         # A developer's build.conf must not change these tests.
         environment = {**os.environ, 'ONEKVM_BUILD_CONF': '', 'STUB_KAS_LOG': str(self.log)}
         for name in ('ONEKVM_EDITION', 'ONEKVM_RELEASE_CHANNEL', 'ONEKVM_COMPONENT_LOCAL_MIRROR',
-                     'ONEKVM_DEBUG_WORKTREES', 'ONEKVM_COMPONENT_TARGETS'):
+                     'ONEKVM_DEBUG_WORKTREES', 'ONEKVM_COMPONENT_TARGETS',
+                     'ONEKVM_JOBS', 'ONEKVM_BB_NUMBER_THREADS', 'ONEKVM_PARALLEL_MAKE_JOBS',
+                     'ONEKVM_ZSTD_THREADS', 'ONEKVM_BB_PRESSURE_MAX_MEMORY',
+                     'ONEKVM_RUST_CACHE', 'ONEKVM_RUST_CACHE_SIZE',
+                     'ONEKVM_CONTAINER_ENGINE', 'KAS_WORK_DIR', 'KAS_IMAGE',
+                     'ONEKVM_SSTATE_DAYS', 'ONEKVM_PARSE_CACHE_DAYS',
+                     'ONEKVM_BUILDSTATS_DAYS', 'ONEKVM_SEED_GIT_MIRRORS',
+                     'ONEKVM_DISABLE_PRIVATE_LAYER',
+                     'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+                     'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY'):
             environment.pop(name, None)
         environment.update(env or {})
         result = subprocess.run(command + list(goals), cwd=cwd, env=environment,
@@ -303,6 +325,9 @@ for event in ('start', 'end'):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('ONEKVM_MACHINE=onekvm-nanokvm', result.stdout)
         self.assertIn('KAS_CONFIG=kas/nanokvm-sd.yml', result.stdout)
+        cpus = os.cpu_count() or 8
+        self.assertIn(f'ONEKVM_JOBS={cpus}\n', result.stdout)
+        self.assertIn(f'ONEKVM_ZSTD_THREADS={min(cpus, 8)}\n', result.stdout)
         self.assertFalse(events)
 
     def test_build_conf_settings_follow_the_selected_machine(self):
@@ -428,6 +453,58 @@ component_local_mirror = no
         result, _ = self.run_make('config', 'show', env={'ONEKVM_BUILD_CONF': str(self.directory / 'absent.conf')})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('absent.conf (not present)', result.stdout)
+
+    def test_env_and_build_conf_export_build_tuning_and_runtime_settings(self):
+        self.env_file.write_text(
+            'ONEKVM_MACHINE=onekvm-nanokvm\n'
+            'ONEKVM_JOBS=12\n'
+            'ONEKVM_ZSTD_THREADS=6\n'
+            'ONEKVM_BB_PRESSURE_MAX_MEMORY=0\n'
+            'ONEKVM_RUST_CACHE=0\n'
+            'ONEKVM_RUST_CACHE_SIZE=40G\n'
+            'ONEKVM_CONTAINER_ENGINE=podman\n'
+            'KAS_WORK_DIR=/tmp/custom-oe\n'
+            'KAS_IMAGE=example.invalid/kas:5.2\n'
+            'ONEKVM_SSTATE_DAYS=14\n'
+            'https_proxy=http://127.0.0.1:8080\n'
+            'NO_PROXY=localhost\n'
+        )
+        result, events = self.run_make('build', 'kernel')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        extra = events[0]['extra_env']
+        self.assertEqual(extra['ONEKVM_JOBS'], '12')
+        self.assertEqual(extra['ONEKVM_BB_NUMBER_THREADS'], '12')
+        self.assertEqual(extra['ONEKVM_PARALLEL_MAKE_JOBS'], '12')
+        self.assertEqual(extra['ONEKVM_ZSTD_THREADS'], '6')
+        self.assertEqual(extra['ONEKVM_BB_PRESSURE_MAX_MEMORY'], '0')
+        self.assertEqual(extra['ONEKVM_RUST_CACHE'], '0')
+        self.assertEqual(extra['ONEKVM_RUST_CACHE_SIZE'], '40G')
+        self.assertEqual(extra['ONEKVM_CONTAINER_ENGINE'], 'podman')
+        self.assertEqual(extra['KAS_WORK_DIR'], '/tmp/custom-oe')
+        self.assertEqual(extra['KAS_IMAGE'], 'example.invalid/kas:5.2')
+        self.assertEqual(extra['ONEKVM_SSTATE_DAYS'], '14')
+        self.assertEqual(extra['https_proxy'], 'http://127.0.0.1:8080')
+        self.assertEqual(extra['NO_PROXY'], 'localhost')
+
+        conf = self.directory / 'build.conf'
+        conf.write_text('[common]\njobs = 4\nparallel_make_jobs = 6\nbb_pressure_max_memory = 15000\n')
+        result, events = self.run_make(f'CONF={conf}', 'build', 'kernel')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        extra = events[0]['extra_env']
+        self.assertEqual(extra['ONEKVM_JOBS'], '4')
+        self.assertEqual(extra['ONEKVM_BB_NUMBER_THREADS'], '4')
+        self.assertEqual(extra['ONEKVM_PARALLEL_MAKE_JOBS'], '6')
+        self.assertEqual(extra['ONEKVM_BB_PRESSURE_MAX_MEMORY'], '15000')
+
+        result, _ = self.run_make(f'CONF={conf}', 'config', 'show')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('ONEKVM_JOBS=4\n', result.stdout)
+        self.assertIn('ONEKVM_BB_NUMBER_THREADS=4\n', result.stdout)
+        self.assertIn('ONEKVM_PARALLEL_MAKE_JOBS=6\n', result.stdout)
+        self.assertIn('ONEKVM_ZSTD_THREADS=6\n', result.stdout)
+        self.assertIn('ONEKVM_BB_PRESSURE_MAX_MEMORY=15000\n', result.stdout)
+        self.assertIn('ONEKVM_RUST_CACHE=0\n', result.stdout)
+        self.assertIn('ONEKVM_RUST_CACHE_SIZE=40G\n', result.stdout)
 
     def make_workspace(self, machine):
         """Create local repositories for every workspace entry of a machine."""

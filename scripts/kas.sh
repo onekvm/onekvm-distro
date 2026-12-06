@@ -24,6 +24,13 @@ for build_conf_value in $build_conf_values; do
         edition=*) [ -n "${ONEKVM_EDITION+set}" ] || ONEKVM_EDITION=${build_conf_value#*=} ;;
         release_channel=*) [ -n "${ONEKVM_RELEASE_CHANNEL+set}" ] || ONEKVM_RELEASE_CHANNEL=${build_conf_value#*=} ;;
         component_local_mirror=*) [ -n "${ONEKVM_COMPONENT_LOCAL_MIRROR+set}" ] || ONEKVM_COMPONENT_LOCAL_MIRROR=${build_conf_value#*=} ;;
+        jobs=*) [ -n "${ONEKVM_JOBS+set}" ] || ONEKVM_JOBS=${build_conf_value#*=} ;;
+        bb_number_threads=*) [ -n "${ONEKVM_BB_NUMBER_THREADS+set}" ] || ONEKVM_BB_NUMBER_THREADS=${build_conf_value#*=} ;;
+        parallel_make_jobs=*) [ -n "${ONEKVM_PARALLEL_MAKE_JOBS+set}" ] || ONEKVM_PARALLEL_MAKE_JOBS=${build_conf_value#*=} ;;
+        zstd_threads=*) [ -n "${ONEKVM_ZSTD_THREADS+set}" ] || ONEKVM_ZSTD_THREADS=${build_conf_value#*=} ;;
+        bb_pressure_max_memory=*) [ -n "${ONEKVM_BB_PRESSURE_MAX_MEMORY+set}" ] || ONEKVM_BB_PRESSURE_MAX_MEMORY=${build_conf_value#*=} ;;
+        rust_cache=*) [ -n "${ONEKVM_RUST_CACHE+set}" ] || ONEKVM_RUST_CACHE=${build_conf_value#*=} ;;
+        rust_cache_size=*) [ -n "${ONEKVM_RUST_CACHE_SIZE+set}" ] || ONEKVM_RUST_CACHE_SIZE=${build_conf_value#*=} ;;
     esac
 done
 
@@ -107,6 +114,43 @@ case "$ONEKVM_RELEASE_CHANNEL" in
 	preview|stable) ;;
 	*) echo "ONEKVM_RELEASE_CHANNEL must be preview or stable" >&2; exit 2 ;;
 esac
+
+host_cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+case "$host_cpus" in
+    ''|*[!0-9]*|0) host_cpus=8 ;;
+esac
+default_zstd_threads=$host_cpus
+if [ "$default_zstd_threads" -gt 8 ]; then
+    default_zstd_threads=8
+fi
+ONEKVM_JOBS=${ONEKVM_JOBS:-$host_cpus}
+ONEKVM_BB_NUMBER_THREADS=${ONEKVM_BB_NUMBER_THREADS:-$ONEKVM_JOBS}
+ONEKVM_PARALLEL_MAKE_JOBS=${ONEKVM_PARALLEL_MAKE_JOBS:-$ONEKVM_JOBS}
+ONEKVM_ZSTD_THREADS=${ONEKVM_ZSTD_THREADS:-$default_zstd_threads}
+ONEKVM_BB_PRESSURE_MAX_MEMORY=${ONEKVM_BB_PRESSURE_MAX_MEMORY-20000}
+ONEKVM_RUST_CACHE=${ONEKVM_RUST_CACHE:-1}
+ONEKVM_RUST_CACHE_SIZE=${ONEKVM_RUST_CACHE_SIZE:-200G}
+
+for count_var in ONEKVM_JOBS ONEKVM_BB_NUMBER_THREADS ONEKVM_PARALLEL_MAKE_JOBS ONEKVM_ZSTD_THREADS; do
+    eval "value=\$$count_var"
+    case "$value" in
+        ''|0*|*[!0-9]*) echo "$count_var must be a positive integer" >&2; exit 2 ;;
+    esac
+done
+case "$ONEKVM_BB_PRESSURE_MAX_MEMORY" in
+    ''|0) bb_pressure_max_memory_value= ;;
+    0*|*[!0-9]*) echo "ONEKVM_BB_PRESSURE_MAX_MEMORY must be 0 or a positive integer" >&2; exit 2 ;;
+    *) bb_pressure_max_memory_value=$ONEKVM_BB_PRESSURE_MAX_MEMORY ;;
+esac
+case "$ONEKVM_RUST_CACHE" in
+    1|yes|true|on) ONEKVM_RUST_CACHE=1 ;;
+    0|no|false|off) ONEKVM_RUST_CACHE=0 ;;
+    *) echo "ONEKVM_RUST_CACHE must be 0 or 1" >&2; exit 2 ;;
+esac
+if ! printf '%s\n' "$ONEKVM_RUST_CACHE_SIZE" | grep -Eq '^[1-9][0-9]*([KkMmGgTtPp]i?[Bb]?)?$'; then
+    echo "ONEKVM_RUST_CACHE_SIZE must be a size such as 200G or 50GiB" >&2
+    exit 2
+fi
 
 # The workspace repositories this machine reads (scripts/workspace-repos).
 # Components come from GitHub at their pinned commits, unless the local
@@ -258,6 +302,12 @@ fi
 	printf 'ONEKVM_RUST_TOOLCHAIN = "%s"\n' "$ONEKVM_RUST_TOOLCHAIN"
 	printf 'ONEKVM_GO_TOOLCHAIN = "%s"\n' "$ONEKVM_GO_TOOLCHAIN"
 	printf 'ONEKVM_NODE_TOOLCHAIN = "%s"\n' "$ONEKVM_NODE_TOOLCHAIN"
+	printf 'BB_NUMBER_THREADS = "%s"\n' "$ONEKVM_BB_NUMBER_THREADS"
+	printf 'PARALLEL_MAKE = "-j %s"\n' "$ONEKVM_PARALLEL_MAKE_JOBS"
+	printf 'ZSTD_THREADS = "%s"\n' "$ONEKVM_ZSTD_THREADS"
+	printf 'BB_PRESSURE_MAX_MEMORY = "%s"\n' "$bb_pressure_max_memory_value"
+	printf 'ONEKVM_RUST_CACHE = "%s"\n' "$ONEKVM_RUST_CACHE"
+	printf 'ONEKVM_RUST_CACHE_SIZE = "%s"\n' "$ONEKVM_RUST_CACHE_SIZE"
 } >"$KAS_STATE_DIR/onekvm-edition.conf"
 
 # Web UI dist is produced by the onekvm-ui recipe (npm), not here.
@@ -950,6 +1000,12 @@ if [ -f "$REPO_DIR/.git" ]; then
     esac
     set -- -v "$common_gitdir:$common_gitdir:ro" "$@"
 fi
+for proxy_var in http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY; do
+    eval "proxy_val=\${$proxy_var:-}"
+    if [ -n "$proxy_val" ]; then
+        set -- -e "$proxy_var=$proxy_val" "$@"
+    fi
+done
 
 # BitBake keeps one parse cache (bb_cache*.dat.<hash>, about 1 GiB) for each
 # configuration hash and never removes the old ones. After the container exits,
