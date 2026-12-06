@@ -18,13 +18,16 @@ acceptance tests also need a writable `/dev/kvm`.
 For NanoKVM Cube / PCIe, run from the repository root:
 
 ```sh
-# 1. Select the default machine (interactive when MACHINE= is omitted)
-make config machine MACHINE=onekvm-nanokvm
+# 1. Initialize the host build environment and select the default machine
+bash tools/setup_env.sh --machine onekvm-nanokvm
 
 # 2. Build the default image (or specify a type, e.g. `make build image sd`)
 make build image
 ```
 
+`bash tools/setup_env.sh` checks required host tools and Docker/Podman, pulls
+the pinned kas image, and saves the default machine (interactive when
+`--machine` is omitted; pass `--check` to verify without changing anything).
 All public component sources and prebuilt Core archives are fetched automatically
 from GitHub at their pinned commits during the build. Run `make config show` at
 any time to inspect the effective machine, configuration file, and build

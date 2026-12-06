@@ -7,6 +7,7 @@ them. Scripts used by Make and kas live in `scripts/`.
 
 | Directory | Tool | Purpose |
 | --- | --- | --- |
+| `.` | `setup_env.sh` | Checks/installs Linux host prerequisites, verifies Docker/Podman, pre-pulls the pinned kas image, and selects the default machine (`bash tools/setup_env.sh --help`) |
 | `latency/` | `kvm-latency-clock` | Displays a millisecond clock on both the desktop and terminal of the HDMI source host to measure end-to-end latency against the KVM stream; use `kvm-latency-clock.cmd` on Windows |
 | `media/` | `rtsp-fps.go`, `webrtc-fps.go`, `vnc-fps.py` | Connects from the development host to the device's RTSP, WebRTC, or VNC stream and measures received complete frame rate |
 | `device/` | `systemd-memory.sh root@<device>` | Reports memory usage of systemd units on the device |

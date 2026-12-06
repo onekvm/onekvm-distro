@@ -16,13 +16,15 @@ Podman。Docker 守护进程不可用时自动改用 Podman，也可用
 以 NanoKVM Cube / PCIe 为例，在仓库根目录执行：
 
 ```sh
-# 1. 选择默认机型（省略 MACHINE= 时交互选择）
-make config machine MACHINE=onekvm-nanokvm
+# 1. 初始化宿主构建环境并选择默认机型
+bash tools/setup_env.sh --machine onekvm-nanokvm
 
 # 2. 构建默认镜像（也可显式指定类型，如 `make build image sd`）
 make build image
 ```
 
+`bash tools/setup_env.sh` 会检查宿主依赖与 Docker/Podman、拉取固定版本的 kas 镜像，
+并保存默认机型（省略 `--machine` 时交互选择；传 `--check` 仅检查不作修改）。
 构建时会自动按固定提交从 GitHub 获取全部公开组件源码与预编译 Core 包。可随时执行
 `make config show` 查看生效的机型、配置文件和构建目录；单次指定配置文件可传
 `make CONF=<文件> ...`（如 `make CONF=build.go.conf build image`，`make CONF= ...`

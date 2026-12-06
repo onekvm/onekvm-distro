@@ -6,6 +6,7 @@
 
 | 目录 | 工具 | 用途 |
 | --- | --- | --- |
+| `.` | `setup_env.sh` | 检查或安装 Linux 宿主依赖、校验 Docker/Podman、预拉取固定版本 kas 镜像并选择默认机型（`bash tools/setup_env.sh --help`） |
 | `latency/` | `kvm-latency-clock` | 在 HDMI 信号源主机的桌面和终端同时显示毫秒时钟，对比 KVM 画面得到端到端延迟；Windows 用 `kvm-latency-clock.cmd` |
 | `media/` | `rtsp-fps.go`、`webrtc-fps.go`、`vnc-fps.py` | 从开发机连接设备的 RTSP、WebRTC 或 VNC，统计收到的完整帧率 |
 | `device/` | `systemd-memory.sh root@<设备>` | 统计设备上各 systemd unit 的内存 |
