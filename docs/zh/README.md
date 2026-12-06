@@ -13,4 +13,4 @@
 | NanoKVM Pro | [A/B 与 Recovery](nanokvm-pro-ab-recovery.md)、[SD 镜像](nanokvm-pro-sd.md)、[硬件加密](nanokvm-pro-crypto.md)、[本地输入](nanokvm-pro-input.md)、[watchdog](nanokvm-pro-watchdog.md)、[无线](nanokvm-pro-wireless.md) |
 | NanoKVM Go | [启动](nanokvm-go-boot.md)、[启动故障恢复](nanokvm-go-recovery.md) |
 
-另见根目录 [README](../../README.zh-CN.md)、[TODO](../../TODO.zh-CN.md) 与 [工具目录](../../tools/README.zh-CN.md)。
+另见根目录 [README](../../README.zh-CN.md) 与 [工具目录](../../tools/README.zh-CN.md)。

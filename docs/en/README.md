@@ -13,4 +13,4 @@ Design notes, build workflows, signing policies, and machine bring-up references
 | NanoKVM Pro | [A/B and Recovery](nanokvm-pro-ab-recovery.md), [SD image](nanokvm-pro-sd.md), [hardware crypto](nanokvm-pro-crypto.md), [local input](nanokvm-pro-input.md), [watchdog](nanokvm-pro-watchdog.md), [wireless](nanokvm-pro-wireless.md) |
 | NanoKVM Go | [Boot](nanokvm-go-boot.md), [boot failure recovery](nanokvm-go-recovery.md) |
 
-See also the root [README](../../README.md), [TODO](../../TODO.md), and [tools](../../tools/README.md).
+See also the root [README](../../README.md) and [tools](../../tools/README.md).
