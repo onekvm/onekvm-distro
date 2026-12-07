@@ -1,7 +1,7 @@
 SUMMARY = "NanoKVM Go A/B SD image with Go AArch64 SPL, BL31 and U-Boot"
 DESCRIPTION = "SD card image that grows to the A/B layout on first boot"
-LICENSE = "MIT & CLOSED"
-LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
+LICENSE = "GPL-3.0-only & CLOSED"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 COMPATIBLE_MACHINE = "^onekvm-nanokvm-go$"
 inherit deploy python3native
 # The rootfs is an image output, not a reusable sysroot. Recompose from the

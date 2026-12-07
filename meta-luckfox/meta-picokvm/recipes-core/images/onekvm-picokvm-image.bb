@@ -1,6 +1,6 @@
 SUMMARY = "OneKVM PicoKVM read-only A/B root filesystem"
 DESCRIPTION = "SquashFS root for the Luckfox PicoKVM stock SD slots (system_a/b)"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r1"
 
 require recipes-core/images/onekvm-image-common.inc

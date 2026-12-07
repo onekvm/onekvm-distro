@@ -1,5 +1,5 @@
 SUMMARY = "Optional iSCSI initiator and target tools and modules for OneKVM"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 inherit packagegroup

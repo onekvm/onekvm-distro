@@ -1,6 +1,6 @@
 SUMMARY = "Optional filesystem administration tools for OneKVM"
 DESCRIPTION = "Feed-only tools for ext filesystems, Btrfs, XFS, F2FS, FAT/exFAT, NTFS, SquashFS, FUSE and network filesystems."
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PACKAGE_ARCH = "${TUNE_PKGARCH}"
 
 inherit packagegroup

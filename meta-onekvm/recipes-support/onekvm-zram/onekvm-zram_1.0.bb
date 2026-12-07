@@ -1,7 +1,7 @@
 SUMMARY = "OneKVM compressed RAM swap"
 DESCRIPTION = "Loads the zram kernel module and creates compressed swap. Size is read from onekvm-cli (system.zram_size_mb in config.json)."
-LICENSE = "MIT"
-LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
+LICENSE = "GPL-3.0-only"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 PR = "r2"
 
 SRC_URI = " \

@@ -1,6 +1,6 @@
 SUMMARY = "Minimal OneKVM OpenEmbedded migration image"
 DESCRIPTION = "Read-only OneKVM root image; board layers add their boot media"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r1"
 
 require onekvm-image-common.inc

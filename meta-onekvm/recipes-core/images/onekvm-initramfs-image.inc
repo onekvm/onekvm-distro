@@ -1,7 +1,7 @@
 # Settings every OneKVM initramfs image shares: only the packages the recipe
 # lists in PACKAGE_INSTALL, no image features, locales or kernel image. The
 # recipe sets the size and compression.
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 
 inherit image
 

@@ -1,6 +1,6 @@
 SUMMARY = "OneKVM NFS development root"
 DESCRIPTION = "Writable root filesystem for OneKVM NFS boot testing"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r1"
 
 require onekvm-image-common.inc

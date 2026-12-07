@@ -1,5 +1,5 @@
 SUMMARY = "Offline RAUC verifier and libraries for Recovery payload"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PACKAGE_INSTALL = "rauc-recovery squashfs-tools-recovery coreutils"
 IMAGE_FEATURES = ""
 IMAGE_LINGUAS = ""

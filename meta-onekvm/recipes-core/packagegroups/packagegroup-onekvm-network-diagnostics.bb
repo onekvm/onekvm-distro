@@ -1,7 +1,7 @@
 SUMMARY = "Optional OneKVM network diagnostic tools"
 DESCRIPTION = "Bandwidth, routing, DNS, packet capture, port and TLS diagnostics. \
 Install from the signed feed; not part of the default image."
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 
 PACKAGE_ARCH = "${TUNE_PKGARCH}"
 

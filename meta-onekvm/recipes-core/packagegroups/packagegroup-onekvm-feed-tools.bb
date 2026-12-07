@@ -1,6 +1,6 @@
 SUMMARY = "Optional OneKVM network and diagnostic feed packages"
 DESCRIPTION = "Build entry point for optional feed packages; not installed in images."
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r2"
 
 # Kernel module dependencies and extension backends vary by machine.

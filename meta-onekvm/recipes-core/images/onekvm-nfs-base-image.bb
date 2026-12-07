@@ -1,6 +1,6 @@
 SUMMARY = "OneKVM NanoKVM NFS baseline root"
 DESCRIPTION = "NanoKVM NFS image with the OneKVM application masked for memory measurements"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r1"
 
 require onekvm-nfs-image.bb

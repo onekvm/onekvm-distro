@@ -1,6 +1,6 @@
 SUMMARY = "Optional debugging and development tools for OneKVM"
 DESCRIPTION = "Feed-only C/C++ toolchain, GDB, strace, CMake/Ninja, Git and kernel module development tools. Not installed in the default image."
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 
 # The kernel header dependency is specific to the selected machine.
 PACKAGE_ARCH = "${MACHINE_ARCH}"

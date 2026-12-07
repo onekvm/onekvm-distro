@@ -1,8 +1,8 @@
 SUMMARY = "Optional NanoKVM device module services"
 DESCRIPTION = "Disabled-by-default services for NanoKVM Wi-Fi, Bluetooth, audio and touchscreen modules"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r2"
-LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files/optional-modules:"
 

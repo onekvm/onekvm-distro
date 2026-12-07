@@ -1,6 +1,6 @@
 SUMMARY = "OneKVM NanoKVM Pro eMMC root filesystem"
 DESCRIPTION = "Shared Pro read-only A/B userspace, persistence and Recovery for SD and eMMC."
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r1"
 
 require recipes-core/images/onekvm-image-common.inc

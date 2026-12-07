@@ -1,5 +1,5 @@
 SUMMARY = "nspawn desktop root filesystem for the OneKVM x86 test image"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 
 COMPATIBLE_MACHINE = "^onekvm-qemux86-64$"
 

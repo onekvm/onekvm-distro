@@ -1,6 +1,6 @@
 SUMMARY = "OneKVM base runtime"
 DESCRIPTION = "OneKVM server, CLI, web UI and shared runtime; machine appends add the video backend"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r19"
 
 # BSP appends select different machine packages and video backends.

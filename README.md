@@ -345,7 +345,7 @@ any runner label:
 ## License and security reports
 
 The layers, scripts and documents owned by this project use the
-[MIT License](LICENSE). Component licenses follow their repositories and recipes:
+[GNU GPLv3](LICENSE). Component licenses follow their repositories and recipes:
 `onekvm-ui` is `GPL-3.0-only`, `onekvm-video-v4l2` is `GPL-2.0-or-later`, and Core,
 vendor firmware and SDK binaries are marked `CLOSED` in their recipes. See
 [SECURITY.md](SECURITY.md) to report vulnerabilities.

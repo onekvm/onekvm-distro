@@ -1,5 +1,5 @@
 SUMMARY = "OneKVM NanoKVM Go read-only A/B root filesystem"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 COMPATIBLE_MACHINE = "^onekvm-nanokvm-go$"
 require recipes-core/images/onekvm-image-common.inc
 require recipes-core/images/onekvm-low-memory-image.inc

@@ -1,6 +1,6 @@
 SUMMARY = "OneKVM NanoKVM read-only SD root filesystem"
 DESCRIPTION = "Production SquashFS root for the SG2002 NanoKVM A/B SD layout"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r1"
 
 require recipes-core/images/onekvm-image-common.inc

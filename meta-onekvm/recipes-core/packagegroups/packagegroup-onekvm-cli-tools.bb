@@ -1,7 +1,7 @@
 SUMMARY = "Common CLI and debugging tools for OneKVM"
 DESCRIPTION = "Everyday shell utilities (editors, archive, network, process, \
 hardware probes). Install from the signed feed; not part of the default image."
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r3"
 
 PACKAGE_ARCH = "${TUNE_PKGARCH}"

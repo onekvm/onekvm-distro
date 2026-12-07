@@ -6,8 +6,8 @@ first boot completes the A/B layout, copies root A and slot A's FIT to slot B \
 and creates userdata, which holds the root overlay, /data and /mnt/storage, \
 on a new card."
 # The SPL image carries the Rockchip DDR blob.
-LICENSE = "MIT & CLOSED"
-LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
+LICENSE = "GPL-3.0-only & CLOSED"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 COMPATIBLE_MACHINE = "^onekvm-picokvm$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 

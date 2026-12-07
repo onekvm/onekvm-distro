@@ -303,7 +303,7 @@ rootfs。runner 上有私有源码，而 fork 的 PR 可以自带工作流并指
 
 ## 许可证与安全报告
 
-本项目自有的 layer、脚本和文档使用 [MIT 许可证](LICENSE)。组件的许可证以其仓库和
+本项目自有的 layer、脚本和文档使用 [GNU GPLv3 许可证](LICENSE)。组件的许可证以其仓库和
 配方为准：`onekvm-ui` 为 `GPL-3.0-only`，`onekvm-video-v4l2` 为 `GPL-2.0-or-later`，
 Core、厂商固件和 SDK 二进制按配方标记为 `CLOSED`。漏洞报告方式见
 [SECURITY.zh-CN.md](SECURITY.zh-CN.md)。

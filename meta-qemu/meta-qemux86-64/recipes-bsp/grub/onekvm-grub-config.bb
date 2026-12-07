@@ -1,7 +1,7 @@
 SUMMARY = "OneKVM GRUB configuration and initial RAUC environment"
-LICENSE = "MIT"
+LICENSE = "GPL-3.0-only"
 PR = "r1"
-LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/../../files/wic:"
 SRC_URI = "file://onekvm-grub.cfg"

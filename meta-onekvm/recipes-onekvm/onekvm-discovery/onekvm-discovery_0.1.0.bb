@@ -1,6 +1,6 @@
 SUMMARY = "Event-driven OneKVM LAN discovery reporter"
-LICENSE = "MIT"
-LIC_FILES_CHKSUM = "file://LICENSE;md5=8a5a0a588995e3e2c2bfa68f5413df57"
+LICENSE = "GPL-3.0-only"
+LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
 SRC_URI = " \
     file://LICENSE \
     file://onekvm-discovery-monitor.c \
