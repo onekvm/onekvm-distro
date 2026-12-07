@@ -12,7 +12,7 @@ ONEKVM_EDITION ??= "standard"
 
 # Rust rewrite of cmd/onekvm on refactor/rust-onekvm-server.
 # Video/HID stay C ABI plugins; WebRTC is crates.io webrtc 0.12.
-ONEKVM_CORE_SRCREV = "6895b2164a6c479924876776d8516db35d3a05cb"
+ONEKVM_CORE_SRCREV = "d171e60374d34ed2d2a0879bdaac751c7657668a"
 
 # Prebuilt release archive of this Core revision for one machine and edition.
 ONEKVM_CORE_BIN_VERSION = "${PV}-g${@d.getVar('ONEKVM_CORE_SRCREV')[:12]}"
@@ -58,13 +58,9 @@ inherit systemd
 PACKAGECONFIG ??= ""
 PACKAGECONFIG[crypto-diag] = ",,,"
 
-# The pinned preview still links FDK-AAC. New Core builds leave AAC to RDP.
-ONEKVM_CORE_LEGACY_AAC = "${@'1' if d.getVar('ONEKVM_CORE_SRCREV') == '6895b2164a6c479924876776d8516db35d3a05cb' and not d.getVar('EXTERNALSRC') else '0'}"
-ONEKVM_CORE_LEGACY_AAC_DEP = "${@' fdk-aac' if d.getVar('ONEKVM_CORE_LEGACY_AAC') == '1' else ''}"
-
 # The prebuilt executables need these libraries' shlib data too.
-DEPENDS += "alsa-lib libopus openssl lz4${ONEKVM_CORE_LEGACY_AAC_DEP}"
-RDEPENDS:${PN} += "alsa-lib libopus openssl lz4${ONEKVM_CORE_LEGACY_AAC_DEP}"
+DEPENDS += "alsa-lib libopus openssl lz4"
+RDEPENDS:${PN} += "alsa-lib libopus openssl lz4"
 
 # $1: directory holding Core's executables.
 onekvm_core_install_binaries() {
