@@ -1,0 +1,174 @@
+name: OE recipe check
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oe-recipe-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: Determine layer check scope
+    runs-on: ubuntu-24.04
+    outputs:
+      run_layers: ${{ steps.detect.outputs.run_layers }}
+    steps:
+      - name: Check out distribution
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect layer-related changes
+        id: detect
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run_layers=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify -q HEAD^1 >/dev/null; then
+            echo "run_layers=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only HEAD^1 HEAD | grep -Eq '^(meta-onekvm/|meta-onekvm-bsp/|kas/base\.yml$|kas/check-layer\.yml$|mk/check\.mk$|\.github/workflows/oe-recipe-check\.yml$)'; then
+            echo "run_layers=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_layers=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  unit-tests:
+    name: Recipe and config unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out distribution
+        uses: actions/checkout@v4
+        with:
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Run standalone recipe and config tests
+        working-directory: workspace/onekvm-distro
+        env:
+          PYTHONPATH: scripts/tests
+          ONEKVM_WORKSPACE_DIR: ${{ github.workspace }}/workspace
+        run: |
+          set -euo pipefail
+          tests=()
+          for file in scripts/tests/test_*.py; do
+            case "$file" in
+              scripts/tests/test_kas_state.py|scripts/tests/test_nanokvm_bootchooser.py|scripts/tests/test_kernel_cifs_package.py)
+                continue
+                ;;
+            esac
+            tests+=("$file")
+          done
+          python3 -m unittest "${tests[@]}"
+          python3 -m unittest \
+            scripts.tests.test_kas_state.KasStateTests.test_component_release_branch_is_used_by_kas_and_bitbake \
+            scripts.tests.test_kas_state.KasStateTests.test_component_local_mirror_overrides_the_mmf_modules_source \
+            scripts.tests.test_kas_state.KasStateTests.test_standalone_screen_sdk_source_uses_the_screen_pin_and_mirror \
+            scripts.tests.test_kas_state.KasStateTests.test_machine_components_are_filtered_by_machine \
+            scripts.tests.test_kas_state.KasStateTests.test_build_tuning_and_proxy_forwarding
+
+  parse:
+    name: Parse and image graph (${{ matrix.machine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        machine:
+          - onekvm-nanokvm
+          - onekvm-nanokvm-pro
+          - onekvm-nanokvm-go
+          - onekvm-picokvm
+          - onekvm-qemux86-64
+    defaults:
+      run:
+        working-directory: workspace/onekvm-distro
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      ONEKVM_DISABLE_PRIVATE_LAYER: "1"
+      ONEKVM_DISABLE_DEV_REPOS: "1"
+      ONEKVM_SEED_GIT_MIRRORS: "0"
+    steps:
+      - name: Check out distribution
+        uses: actions/checkout@v4
+        with:
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Cache base OE layer repositories
+        uses: actions/cache@v4
+        with:
+          path: |
+            workspace/onekvm-distro/.oe/bitbake
+            workspace/onekvm-distro/.oe/openembedded-core
+            workspace/onekvm-distro/.oe/meta-openembedded
+            workspace/onekvm-distro/.oe/meta-rauc
+          key: oe-base-layers-v1-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}
+          restore-keys: |
+            oe-base-layers-v1-
+
+      - name: Parse all recipes for ${{ matrix.machine }}
+        run: make CONF= ONEKVM_MACHINE=${{ matrix.machine }} check machine
+
+      - name: Dry-run onekvm-image task graph for ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          config=$(make CONF= ONEKVM_MACHINE=${{ matrix.machine }} config show)
+          kas_config=$(printf '%s\n' "$config" | sed -n 's/^KAS_CONFIG=//p')
+          kas_build_dir=$(printf '%s\n' "$config" | sed -n 's/^KAS_BUILD_DIR=//p')
+          ONEKVM_MACHINE=${{ matrix.machine }} KAS_BUILD_DIR="$kas_build_dir" \
+            ./scripts/kas.sh shell "$kas_config" -c 'bitbake -n onekvm-image'
+
+  check-layers:
+    name: yocto-check-layer (${{ matrix.layer }})
+    needs: scope
+    if: needs.scope.outputs.run_layers == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        layer:
+          - distro
+          - bsp
+    defaults:
+      run:
+        working-directory: workspace/onekvm-distro
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      ONEKVM_DISABLE_PRIVATE_LAYER: "1"
+      ONEKVM_DISABLE_DEV_REPOS: "1"
+      ONEKVM_SEED_GIT_MIRRORS: "0"
+    steps:
+      - name: Check out distribution
+        uses: actions/checkout@v4
+        with:
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Cache base OE layer repositories
+        uses: actions/cache@v4
+        with:
+          path: |
+            workspace/onekvm-distro/.oe/bitbake
+            workspace/onekvm-distro/.oe/openembedded-core
+            workspace/onekvm-distro/.oe/meta-openembedded
+            workspace/onekvm-distro/.oe/meta-rauc
+          key: oe-base-layers-v1-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}
+          restore-keys: |
+            oe-base-layers-v1-
+
+      - name: Run yocto-check-layer for ${{ matrix.layer }}
+        run: make CONF= check layers ${{ matrix.layer }}
