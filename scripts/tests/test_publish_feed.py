@@ -226,6 +226,30 @@ class PublishFeedTests(unittest.TestCase):
                 for name in retained:
                     self.assertIn(f"Package: {name}\n", index)
 
+    def test_pcm_rdp_replaces_the_aac_preview_in_the_feed(self):
+        with tempfile.TemporaryDirectory(prefix="feed-rdp-test-", dir=REPO / ".oe") as tmp:
+            root = Path(tmp)
+            ipks, env = self.feed_env(root)
+            name = "onekvm-extension-rdp"
+            old = "0.1.1-r0"
+            new = "0.1.2-r0"
+            history = root / "feed/onekvm-extensions"
+            dest = root / "dest/nanokvm-pro/0.2.0/onekvm-extensions"
+            for directory in (history, dest):
+                directory.mkdir(parents=True)
+                package(directory, name, version=old)
+                (directory / "Packages").write_text(
+                    f"Package: {name}\nVersion: {old}\nArchitecture: all\n\n"
+                )
+            package(ipks, name, version=old)
+            package(ipks, name, version=new)
+            env["FEED_DEST"] = str(root / "dest")
+            subprocess.run([str(REPO / "scripts/publish-feed.sh"), "publish"],
+                           env=env, check=True, capture_output=True)
+            for directory in (history, dest):
+                self.assertFalse((directory / f"{name}_{old}_all.ipk").exists())
+                self.assertIn(f"Version: {new}\n", (directory / "Packages").read_text())
+
     def test_transition_compares_highest_duplicate_version(self):
         with tempfile.TemporaryDirectory(prefix="feed-duplicate-test-") as tmp:
             root = Path(tmp)

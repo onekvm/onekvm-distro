@@ -33,4 +33,4 @@ pppoe|onekvm-extension-pppoe|https://github.com/onekvm/onekvm-extension-pppoe.gi
 pptp|onekvm-extension-pptp|https://github.com/onekvm/onekvm-extension-pptp.git|085129e46bf99c2b30b93cc722012c31194829a0|oe-recipes|onekvm-extension-pptp
 wireguard|onekvm-extension-wireguard|https://github.com/onekvm/onekvm-extension-wireguard.git|c87d77c427ffc57ffeb0fcdc0c31837af294e5d4|oe-recipes|onekvm-extension-wireguard||packagegroup-onekvm-feed-tools
 ocr|onekvm-extension-ocr|https://github.com/onekvm/onekvm-extension-ocr.git|7e360b6efc60fa4b53ccdd0d2458a83de2a6de0d|oe-recipes|onekvm-extension-ocr
-rdp|onekvm-extension-rdp|https://github.com/onekvm/onekvm-extension-rdp.git|4c65e497b7811cd4a068f1604962e805488f62ef|oe-recipes|onekvm-extension-rdp||onekvm-freerdp
+rdp|onekvm-extension-rdp|https://github.com/onekvm/onekvm-extension-rdp.git|1d8f05bbb802b1477959a7e5fef7403c72cacf1b|oe-recipes|onekvm-extension-rdp||onekvm-freerdp

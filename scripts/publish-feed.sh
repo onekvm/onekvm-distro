@@ -151,6 +151,7 @@ is_feed_package() {
 	# Apply the same policy to both deploy and retained IPKs, including legacy
 	# Core/host packages. Never retain these after a partial build.
 	case "$1" in
+		onekvm-extension-rdp_0.1.1-r0_*.ipk) return 1 ;; # AAC preview
 		*-dbg_*.ipk) return 1 ;;
 		*-src_*.ipk|*-doc_*.ipk|*-ptest_*.ipk) return 1 ;;
 		*.ipk) return 0 ;;
