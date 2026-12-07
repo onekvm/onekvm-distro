@@ -4,6 +4,7 @@ set -eu
 umask 077
 sys=${ONEKVM_SDIO_SYSFS:-/sys}
 state=${ONEKVM_SDIO_STATE:-/run/onekvm-sdio-idle}
+uptime_file=${ONEKVM_SDIO_UPTIME:-/proc/uptime}
 device_name=4320000.wifi-sd
 device=$sys/bus/platform/devices/$device_name
 driver=$sys/bus/platform/drivers/cvi
@@ -49,7 +50,7 @@ if [ "$mode" = retry ]; then
 else
     # The boot timer waits 60 seconds. A premature manual invocation cannot
     # shorten the module's initial enumeration window.
-    read -r uptime rest < /proc/uptime
+    read -r uptime rest < "$uptime_file"
     [ "${uptime%%.*}" -ge 60 ] || exit 0
 fi
 if has_card; then rm -f "$state/paused"; exit 0; fi

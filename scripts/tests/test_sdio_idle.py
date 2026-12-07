@@ -28,13 +28,20 @@ class Policy(unittest.TestCase):
             (node / name).touch()
         (self.device / 'driver').symlink_to(self.driver)
         self.state = self.root / 'state'
+        self.uptime = self.root / 'uptime'
+        self.uptime.write_text('120.00 120.00\n')
 
     def run_policy(self, mode='auto'):
         return subprocess.run(['sh', str(SCRIPT), mode], check=True,
-            env=dict(os.environ, ONEKVM_SDIO_SYSFS=str(self.sys), ONEKVM_SDIO_STATE=str(self.state)),
+            env=dict(os.environ, ONEKVM_SDIO_SYSFS=str(self.sys), ONEKVM_SDIO_STATE=str(self.state),
+                     ONEKVM_SDIO_UPTIME=str(self.uptime)),
             capture_output=True, timeout=15)
 
     def test_empty_optional_host_is_parked_once(self):
+        self.uptime.write_text('30.00 30.00\n')
+        self.run_policy()
+        self.assertEqual((self.driver / 'unbind').read_text(), '')
+        self.uptime.write_text('120.00 120.00\n')
         self.run_policy()
         self.assertEqual((self.driver / 'unbind').read_text(), self.device.name)
         self.assertTrue((self.state / 'paused').exists())
