@@ -122,11 +122,11 @@ health_p50=$(percentile 5 "$p50_rank")
 health_p95=$(percentile 5 "$p95_rank")
 
 result=PASS
-if [ "$total_p95" -gt "$MAX_TOTAL_P95_MS" ]; then
+if [ "$MAX_TOTAL_P95_MS" -gt 0 ] && [ "$total_p95" -gt "$MAX_TOTAL_P95_MS" ]; then
     echo "total P95 exceeded ${MAX_TOTAL_P95_MS}ms" >&2
     result=FAIL
 fi
-if [ "$health_p95" -gt "$MAX_HEALTH_P95_MS" ]; then
+if [ "$MAX_HEALTH_P95_MS" -gt 0 ] && [ "$health_p95" -gt "$MAX_HEALTH_P95_MS" ]; then
     echo "health-ready P95 exceeded ${MAX_HEALTH_P95_MS}ms" >&2
     result=FAIL
 fi

@@ -49,6 +49,11 @@ local_conf_header:
     # recovery or Web terminal session; no image may ship an empty password.
     EXTRA_IMAGE_FEATURES = "package-management ssh-server-dropbear"
 
+    MIRRORS:prepend = " \
+        (https?|ftp)://ftp[.]gnu[.]org/gnu/ https://ftpmirror.gnu.org/gnu/ \
+        (https?|ftp)://.*/.* https://downloads.yoctoproject.org/mirror/sources/ \
+    "
+
     BB_NUMBER_THREADS ??= "8"
     PARALLEL_MAKE ??= "-j 8"
     # Image conversion tasks contain the expanded zstd thread count. The OE
