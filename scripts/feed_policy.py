@@ -7,8 +7,12 @@ not an accidental partial publication.
 
 from fnmatch import fnmatchcase
 
-# Exact package names: similarly named Cloud integrations remain available.
-WITHDRAWN_PACKAGES = ("onekvm-extension-cloud",)
+WITHDRAWN_PACKAGES = (
+    "onekvm-extension-cloud",
+    "ffmpeg", "ffmpeg-*",
+    "libavcodec*", "libavdevice*", "libavfilter*", "libavformat*", "libavutil*",
+    "libswresample*", "libswscale*",
+)
 
 SYSTEM_IMAGE_PACKAGES = (
     "onekvm-core*", "onekvm-cli*", "onekvm-ui*",
@@ -34,7 +38,7 @@ def system_image_only(name):
 
 
 def withdrawn_from_feed(name):
-    return name in WITHDRAWN_PACKAGES
+    return any(fnmatchcase(name, pattern) for pattern in WITHDRAWN_PACKAGES)
 
 
 if __name__ == "__main__":

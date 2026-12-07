@@ -120,6 +120,16 @@ merged_settings() {
             } else if (key == "rust_cache_size") {
                 if (value !~ /^[1-9][0-9]*([KkMmGgTtPp]i?[Bb]?)?$/)
                     fail(key " must be a size such as 200G or 50GiB")
+            } else if (key == "sstate_mirrors") {
+                if (value == "off" || value == "none")
+                    value = ""
+                else if (value !~ /^(https?|file):\/\/[^ \t"'\''\\,;]+(,(https?|file):\/\/[^ \t"'\''\\,;]+)*$/)
+                    fail(key " must be off or comma-separated http(s)/file URLs")
+            } else if (key == "bb_hashserve_upstream") {
+                if (value == "off" || value == "none")
+                    value = ""
+                else if (value !~ /^(wss?:\/\/)?[A-Za-z0-9._-]+(:[0-9]+)(\/[A-Za-z0-9._\/-]*)?$/ && value !~ /^wss?:\/\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._\/-]*)?$/)
+                    fail(key " must be off, host:port, or ws(s)://...")
             } else if (key ~ /^debug\.[A-Za-z0-9._-]+$/) {
                 if (value == "" || value ~ /[ \t|,]/)
                     fail(key " needs current, off, a branch or an absolute path")

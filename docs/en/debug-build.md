@@ -87,6 +87,8 @@ starting a build.
 | `bb_pressure_max_memory` | Non-negative integer (default: `20000`; `0` disables) | `ONEKVM_BB_PRESSURE_MAX_MEMORY` |
 | `rust_cache` | `yes`, `no` (default: `yes`) | `ONEKVM_RUST_CACHE` |
 | `rust_cache_size` | Size such as `200G` or `50GiB` | `ONEKVM_RUST_CACHE_SIZE` |
+| `sstate_mirrors` | `off` or comma-separated `http(s)` / `file` base URLs | `ONEKVM_SSTATE_MIRRORS` |
+| `bb_hashserve_upstream` | `off`, `host:port`, or `ws(s)://...` | `ONEKVM_BB_HASHSERVE_UPSTREAM` |
 | `debug.<repo>` | See table below | `ONEKVM_DEBUG_WORKTREES` |
 
 Debug source values:

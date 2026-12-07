@@ -42,6 +42,7 @@ record['extra_env'] = {
         'ONEKVM_JOBS', 'ONEKVM_BB_NUMBER_THREADS', 'ONEKVM_PARALLEL_MAKE_JOBS',
         'ONEKVM_ZSTD_THREADS', 'ONEKVM_BB_PRESSURE_MAX_MEMORY',
         'ONEKVM_RUST_CACHE', 'ONEKVM_RUST_CACHE_SIZE',
+        'ONEKVM_SSTATE_MIRRORS', 'ONEKVM_BB_HASHSERVE_UPSTREAM',
         'ONEKVM_CONTAINER_ENGINE', 'KAS_WORK_DIR', 'KAS_IMAGE',
         'ONEKVM_SSTATE_DAYS', 'ONEKVM_PARSE_CACHE_DAYS',
         'ONEKVM_BUILDSTATS_DAYS', 'ONEKVM_SEED_GIT_MIRRORS',
@@ -74,6 +75,7 @@ for event in ('start', 'end'):
                      'ONEKVM_JOBS', 'ONEKVM_BB_NUMBER_THREADS', 'ONEKVM_PARALLEL_MAKE_JOBS',
                      'ONEKVM_ZSTD_THREADS', 'ONEKVM_BB_PRESSURE_MAX_MEMORY',
                      'ONEKVM_RUST_CACHE', 'ONEKVM_RUST_CACHE_SIZE',
+                     'ONEKVM_SSTATE_MIRRORS', 'ONEKVM_BB_HASHSERVE_UPSTREAM',
                      'ONEKVM_CONTAINER_ENGINE', 'KAS_WORK_DIR', 'KAS_IMAGE',
                      'ONEKVM_SSTATE_DAYS', 'ONEKVM_PARSE_CACHE_DAYS',
                      'ONEKVM_BUILDSTATS_DAYS', 'ONEKVM_SEED_GIT_MIRRORS',
@@ -462,6 +464,8 @@ component_local_mirror = no
             'ONEKVM_BB_PRESSURE_MAX_MEMORY=0\n'
             'ONEKVM_RUST_CACHE=0\n'
             'ONEKVM_RUST_CACHE_SIZE=40G\n'
+            'ONEKVM_SSTATE_MIRRORS=https://sstate.example.com/all\n'
+            'ONEKVM_BB_HASHSERVE_UPSTREAM=hashserv.example.com:8686\n'
             'ONEKVM_CONTAINER_ENGINE=podman\n'
             'KAS_WORK_DIR=/tmp/custom-oe\n'
             'KAS_IMAGE=example.invalid/kas:5.2\n'
@@ -479,6 +483,8 @@ component_local_mirror = no
         self.assertEqual(extra['ONEKVM_BB_PRESSURE_MAX_MEMORY'], '0')
         self.assertEqual(extra['ONEKVM_RUST_CACHE'], '0')
         self.assertEqual(extra['ONEKVM_RUST_CACHE_SIZE'], '40G')
+        self.assertEqual(extra['ONEKVM_SSTATE_MIRRORS'], 'https://sstate.example.com/all')
+        self.assertEqual(extra['ONEKVM_BB_HASHSERVE_UPSTREAM'], 'hashserv.example.com:8686')
         self.assertEqual(extra['ONEKVM_CONTAINER_ENGINE'], 'podman')
         self.assertEqual(extra['KAS_WORK_DIR'], '/tmp/custom-oe')
         self.assertEqual(extra['KAS_IMAGE'], 'example.invalid/kas:5.2')

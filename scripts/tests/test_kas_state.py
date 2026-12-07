@@ -324,6 +324,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         for key in ("ONEKVM_JOBS", "ONEKVM_BB_NUMBER_THREADS", "ONEKVM_PARALLEL_MAKE_JOBS",
                     "ONEKVM_ZSTD_THREADS", "ONEKVM_BB_PRESSURE_MAX_MEMORY",
                     "ONEKVM_RUST_CACHE", "ONEKVM_RUST_CACHE_SIZE",
+                    "ONEKVM_SSTATE_MIRRORS", "ONEKVM_BB_HASHSERVE_UPSTREAM",
                     "http_proxy", "https_proxy", "no_proxy", "all_proxy",
                     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"):
             env.pop(key, None)
@@ -336,11 +337,15 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         self.assertIn('BB_PRESSURE_MAX_MEMORY = "20000"', container["edition"])
         self.assertIn('ONEKVM_RUST_CACHE = "1"', container["edition"])
         self.assertIn('ONEKVM_RUST_CACHE_SIZE = "200G"', container["edition"])
+        self.assertNotIn("SSTATE_MIRRORS", container["edition"])
+        self.assertNotIn("BB_HASHSERVE_UPSTREAM", container["edition"])
 
         env.update(
             ONEKVM_JOBS="12", ONEKVM_PARALLEL_MAKE_JOBS="6", ONEKVM_ZSTD_THREADS="4",
             ONEKVM_BB_PRESSURE_MAX_MEMORY="0", ONEKVM_RUST_CACHE="no",
             ONEKVM_RUST_CACHE_SIZE="50GiB",
+            ONEKVM_SSTATE_MIRRORS="https://sstate.example.com/all/,https://backup.example.com/sstate",
+            ONEKVM_BB_HASHSERVE_UPSTREAM="wss://hashserv.example.com/ws",
             https_proxy="http://127.0.0.1:7890", NO_PROXY="localhost,127.0.0.1",
         )
         container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
@@ -350,11 +355,25 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         self.assertIn('BB_PRESSURE_MAX_MEMORY = ""', container["edition"])
         self.assertIn('ONEKVM_RUST_CACHE = "0"', container["edition"])
         self.assertIn('ONEKVM_RUST_CACHE_SIZE = "50GiB"', container["edition"])
+        self.assertIn(
+            'SSTATE_MIRRORS = "file://.* https://sstate.example.com/all/PATH;downloadfilename=PATH '
+            'file://.* https://backup.example.com/sstate/PATH;downloadfilename=PATH"',
+            container["edition"],
+        )
+        self.assertIn('BB_HASHSERVE_UPSTREAM = "wss://hashserv.example.com/ws"', container["edition"])
         args = container["args"]
         image_idx = next(i for i, a in enumerate(args) if a.startswith("ghcr.io/siemens/kas/"))
         pre_image = args[:image_idx]
         self.assertIn("https_proxy=http://127.0.0.1:7890", pre_image)
         self.assertIn("NO_PROXY=localhost,127.0.0.1", pre_image)
+
+        raw_mirror = "file://.* https://raw.example.com/PATH;downloadfilename=PATH"
+        container, _ = self.run_recording_docker(
+            dict(env, ONEKVM_SSTATE_MIRRORS=raw_mirror, ONEKVM_BB_HASHSERVE_UPSTREAM="off"),
+            "kas/nanokvm-sd.yml",
+        )
+        self.assertIn(f'SSTATE_MIRRORS = "{raw_mirror}"', container["edition"])
+        self.assertNotIn("BB_HASHSERVE_UPSTREAM", container["edition"])
 
         for name, bad, msg in (
             ("ONEKVM_JOBS", "0", "must be a positive integer"),
@@ -362,6 +381,9 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
             ("ONEKVM_BB_PRESSURE_MAX_MEMORY", "-1", "must be 0 or a positive integer"),
             ("ONEKVM_RUST_CACHE", "maybe", "must be 0 or 1"),
             ("ONEKVM_RUST_CACHE_SIZE", "bad size", "must be a size"),
+            ("ONEKVM_SSTATE_MIRRORS", "ftp://bad.example/sstate", "must start with http://"),
+            ("ONEKVM_SSTATE_MIRRORS", 'https://bad.example/"inject', "unsupported characters"),
+            ("ONEKVM_BB_HASHSERVE_UPSTREAM", "not-a-host", "must be host:port"),
         ):
             with self.subTest(name=name, bad=bad):
                 process = self.run_host(dict(env, **{name: bad}), "exit 99")

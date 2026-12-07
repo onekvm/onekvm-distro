@@ -31,6 +31,8 @@ for build_conf_value in $build_conf_values; do
         bb_pressure_max_memory=*) [ -n "${ONEKVM_BB_PRESSURE_MAX_MEMORY+set}" ] || ONEKVM_BB_PRESSURE_MAX_MEMORY=${build_conf_value#*=} ;;
         rust_cache=*) [ -n "${ONEKVM_RUST_CACHE+set}" ] || ONEKVM_RUST_CACHE=${build_conf_value#*=} ;;
         rust_cache_size=*) [ -n "${ONEKVM_RUST_CACHE_SIZE+set}" ] || ONEKVM_RUST_CACHE_SIZE=${build_conf_value#*=} ;;
+        sstate_mirrors=*) [ -n "${ONEKVM_SSTATE_MIRRORS+set}" ] || ONEKVM_SSTATE_MIRRORS=${build_conf_value#*=} ;;
+        bb_hashserve_upstream=*) [ -n "${ONEKVM_BB_HASHSERVE_UPSTREAM+set}" ] || ONEKVM_BB_HASHSERVE_UPSTREAM=${build_conf_value#*=} ;;
     esac
 done
 
@@ -130,6 +132,8 @@ ONEKVM_ZSTD_THREADS=${ONEKVM_ZSTD_THREADS:-$default_zstd_threads}
 ONEKVM_BB_PRESSURE_MAX_MEMORY=${ONEKVM_BB_PRESSURE_MAX_MEMORY-20000}
 ONEKVM_RUST_CACHE=${ONEKVM_RUST_CACHE:-1}
 ONEKVM_RUST_CACHE_SIZE=${ONEKVM_RUST_CACHE_SIZE:-200G}
+ONEKVM_SSTATE_MIRRORS=${ONEKVM_SSTATE_MIRRORS:-}
+ONEKVM_BB_HASHSERVE_UPSTREAM=${ONEKVM_BB_HASHSERVE_UPSTREAM:-}
 
 for count_var in ONEKVM_JOBS ONEKVM_BB_NUMBER_THREADS ONEKVM_PARALLEL_MAKE_JOBS ONEKVM_ZSTD_THREADS; do
     eval "value=\$$count_var"
@@ -151,6 +155,41 @@ if ! printf '%s\n' "$ONEKVM_RUST_CACHE_SIZE" | grep -Eq '^[1-9][0-9]*([KkMmGgTtP
     echo "ONEKVM_RUST_CACHE_SIZE must be a size such as 200G or 50GiB" >&2
     exit 2
 fi
+sstate_mirrors_value=
+case "$ONEKVM_SSTATE_MIRRORS" in
+    ''|off|none) ;;
+    *\"*|*\'*|*\\*|*\$*|*\`*)
+        echo "ONEKVM_SSTATE_MIRRORS contains unsupported characters" >&2
+        exit 2
+        ;;
+    'file://.* '*)
+        sstate_mirrors_value=$ONEKVM_SSTATE_MIRRORS
+        ;;
+    *)
+        for mirror_url in $(printf '%s' "$ONEKVM_SSTATE_MIRRORS" | tr ',' ' '); do
+            mirror_url=${mirror_url%/}
+            case "$mirror_url" in
+                http://*|https://*|file://*) ;;
+                *)
+                    echo "ONEKVM_SSTATE_MIRRORS entry must start with http://, https://, or file://: $mirror_url" >&2
+                    exit 2
+                    ;;
+            esac
+            sstate_mirrors_value="${sstate_mirrors_value:+$sstate_mirrors_value }file://.* ${mirror_url}/PATH;downloadfilename=PATH"
+        done
+        ;;
+esac
+bb_hashserve_upstream_value=
+case "$ONEKVM_BB_HASHSERVE_UPSTREAM" in
+    ''|off|none) ;;
+    *)
+        if ! printf '%s\n' "$ONEKVM_BB_HASHSERVE_UPSTREAM" | grep -Eq '^(wss?://)?[A-Za-z0-9._-]+(:[0-9]+)(/[A-Za-z0-9._/-]*)?$|^wss?://[A-Za-z0-9._-]+(/[A-Za-z0-9._/-]*)?$'; then
+            echo "ONEKVM_BB_HASHSERVE_UPSTREAM must be host:port or ws(s)://..." >&2
+            exit 2
+        fi
+        bb_hashserve_upstream_value=$ONEKVM_BB_HASHSERVE_UPSTREAM
+        ;;
+esac
 
 # The workspace repositories this machine reads (scripts/workspace-repos).
 # Components come from GitHub at their pinned commits, unless the local
@@ -308,6 +347,12 @@ fi
 	printf 'BB_PRESSURE_MAX_MEMORY = "%s"\n' "$bb_pressure_max_memory_value"
 	printf 'ONEKVM_RUST_CACHE = "%s"\n' "$ONEKVM_RUST_CACHE"
 	printf 'ONEKVM_RUST_CACHE_SIZE = "%s"\n' "$ONEKVM_RUST_CACHE_SIZE"
+	if [ -n "$sstate_mirrors_value" ]; then
+		printf 'SSTATE_MIRRORS = "%s"\n' "$sstate_mirrors_value"
+	fi
+	if [ -n "$bb_hashserve_upstream_value" ]; then
+		printf 'BB_HASHSERVE_UPSTREAM = "%s"\n' "$bb_hashserve_upstream_value"
+	fi
 } >"$KAS_STATE_DIR/onekvm-edition.conf"
 
 # Web UI dist is produced by the onekvm-ui recipe (npm), not here.

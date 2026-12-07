@@ -21,6 +21,8 @@
 #   bb_pressure_max_memory = <非负整数>    对应 ONEKVM_BB_PRESSURE_MAX_MEMORY（默认 20000，0 关闭）
 #   rust_cache = yes | no                  对应 ONEKVM_RUST_CACHE（默认 yes）
 #   rust_cache_size = <大小>               对应 ONEKVM_RUST_CACHE_SIZE（默认 200G）
+#   sstate_mirrors = <URL[,URL...]> | off  对应 ONEKVM_SSTATE_MIRRORS（可选远程 sstate 镜像）
+#   bb_hashserve_upstream = <地址> | off   对应 ONEKVM_BB_HASHSERVE_UPSTREAM（可选等价哈希上游）
 #   debug.<仓库> = <来源>                  调试源码，仓库名同 ONEKVM_DEBUG_WORKTREES
 #
 # 调试源码的来源：

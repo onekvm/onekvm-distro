@@ -98,20 +98,27 @@ zstd_threads = 4
 bb_pressure_max_memory = 0
 rust_cache = no
 rust_cache_size = 50GiB
+sstate_mirrors = https://sstate.example.com/all,https://backup.example.com/sstate
+bb_hashserve_upstream = hashserv.example.com:8686
 
 [onekvm-nanokvm-go]
 bb_number_threads = 6
 parallel_make_jobs = 8
 bb_pressure_max_memory = 15000
 rust_cache = yes
+sstate_mirrors = off
+bb_hashserve_upstream = off
 ''')
         self.assertEqual(self.values('onekvm-nanokvm'), [
             'jobs=12', 'zstd_threads=4', 'bb_pressure_max_memory=0',
             'rust_cache=0', 'rust_cache_size=50GiB',
+            'sstate_mirrors=https://sstate.example.com/all,https://backup.example.com/sstate',
+            'bb_hashserve_upstream=hashserv.example.com:8686',
         ])
         self.assertEqual(self.values('onekvm-nanokvm-go'), [
             'jobs=12', 'zstd_threads=4', 'bb_pressure_max_memory=15000',
             'rust_cache=1', 'rust_cache_size=50GiB',
+            'sstate_mirrors=', 'bb_hashserve_upstream=',
             'bb_number_threads=6', 'parallel_make_jobs=8',
         ])
 
@@ -129,6 +136,9 @@ rust_cache = yes
             ('[common]\nbb_pressure_max_memory = -5\n', 'bb_pressure_max_memory must be 0 or a positive integer'),
             ('[common]\nrust_cache = maybe\n', 'rust_cache must be yes or no'),
             ('[common]\nrust_cache_size = 50GBB\n', 'rust_cache_size must be a size'),
+            ('[common]\nsstate_mirrors = ftp://example.com/sstate\n', 'sstate_mirrors must be off or comma-separated'),
+            ('[common]\nsstate_mirrors = https://a.example/sstate https://b.example/sstate\n', 'sstate_mirrors must be off or comma-separated'),
+            ('[common]\nbb_hashserve_upstream = not-a-server\n', 'bb_hashserve_upstream must be off, host:port, or ws(s)://'),
             ('[common]\nunknown = 1\n', 'unknown setting unknown'),
             ('[onekvm-unknown]\nedition = pro\n', 'unknown machine section [onekvm-unknown]'),
             ('edition = pro\n', 'outside a [common] or [<machine>] section'),

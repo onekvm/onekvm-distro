@@ -65,7 +65,6 @@ RDEPENDS:${PN} = "\
     evtest \
     v4l-utils \
     media-ctl \
-    ffmpeg \
     libinput-bin \
     procps \
     psmisc \

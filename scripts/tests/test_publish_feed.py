@@ -195,6 +195,37 @@ class PublishFeedTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("withdrawn package in extension feed", result.stderr)
 
+    def test_withdrawn_ffmpeg_packages_are_removed_from_history_and_destination(self):
+        with tempfile.TemporaryDirectory(prefix="feed-ffmpeg-test-", dir=REPO / ".oe") as tmp:
+            root = Path(tmp)
+            ipks, env = self.feed_env(root)
+            withdrawn = ["ffmpeg", "ffmpeg-dev", "libavcodec62", "libavformat62",
+                         "libswresample6", "libswscale9"]
+            retained = ["libavahi-client3", "libopus0"]
+            history = root / "feed/main"
+            dest = root / "dest/nanokvm-pro/0.2.0/main"
+            history.mkdir(parents=True)
+            dest.mkdir(parents=True)
+            for name in withdrawn + retained:
+                package(ipks, name)
+                package(history, name, version="0.9")
+            (dest / "Packages").write_text("".join(
+                f"Package: {name}\nVersion: 0.9\nArchitecture: all\n\n" for name in withdrawn
+            ))
+            for name in withdrawn:
+                package(dest, name, version="0.9")
+            env["FEED_DEST"] = str(root / "dest")
+            command = [str(REPO / "scripts/publish-feed.sh"), "publish"]
+            for _ in range(2):
+                subprocess.run(command, env=env, check=True, capture_output=True)
+                index = (dest / "Packages").read_text()
+                for name in withdrawn:
+                    self.assertNotIn(f"Package: {name}\n", index)
+                    self.assertFalse(list(dest.glob(f"{name}_*.ipk")))
+                    self.assertFalse(list(history.glob(f"{name}_*.ipk")))
+                for name in retained:
+                    self.assertIn(f"Package: {name}\n", index)
+
     def test_transition_compares_highest_duplicate_version(self):
         with tempfile.TemporaryDirectory(prefix="feed-duplicate-test-") as tmp:
             root = Path(tmp)

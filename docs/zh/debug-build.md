@@ -78,6 +78,8 @@ debug.onekvm-ui = feat/my-branch
 | `bb_pressure_max_memory` | 非负整数（默认 `20000`，`0` 关闭） | `ONEKVM_BB_PRESSURE_MAX_MEMORY` |
 | `rust_cache` | `yes`、`no`（默认 `yes`） | `ONEKVM_RUST_CACHE` |
 | `rust_cache_size` | 大小，如 `200G`、`50GiB` | `ONEKVM_RUST_CACHE_SIZE` |
+| `sstate_mirrors` | `off` 或逗号分隔的 `http(s)` / `file` 镜像基础 URL | `ONEKVM_SSTATE_MIRRORS` |
+| `bb_hashserve_upstream` | `off`、`host:port` 或 `ws(s)://...` | `ONEKVM_BB_HASHSERVE_UPSTREAM` |
 | `debug.<仓库>` | 见下表 | `ONEKVM_DEBUG_WORKTREES` |
 
 调试源码的来源：
