@@ -52,6 +52,8 @@ local_conf_header:
     PREMIRRORS:prepend = " \
         https?://gmplib.org/download/gmp/ https://downloads.yoctoproject.org/mirror/sources/ \n \
         https?://gmplib.org/download/gmp/ https://ftpmirror.gnu.org/gnu/gmp/ \n \
+        https?://zlib.net/fossils/ https://downloads.yoctoproject.org/mirror/sources/ \n \
+        https?://zlib.net/ https://downloads.yoctoproject.org/mirror/sources/ \n \
     "
     MIRRORS:prepend = " \
         https?://ftp.gnu.org/gnu/ https://ftpmirror.gnu.org/gnu/ \n \
