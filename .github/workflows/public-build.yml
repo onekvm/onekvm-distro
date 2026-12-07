@@ -30,7 +30,7 @@ jobs:
 
     steps:
       - name: Check out distribution
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: workspace/onekvm-distro
           persist-credentials: false
@@ -42,7 +42,7 @@ jobs:
           docker info >/dev/null
 
       - name: Cache base OE layer repositories
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             workspace/onekvm-distro/.oe/bitbake
@@ -55,7 +55,7 @@ jobs:
 
       - name: Restore NanoKVM sstate cache
         id: sstate-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: workspace/onekvm-distro/.oe/sstate-cache
           key: public-nanokvm-sstate-v1-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-${{ hashFiles('workspace/onekvm-distro/meta-onekvm/recipes-onekvm/onekvm-core/**', 'workspace/onekvm-distro/meta-onekvm/recipes-onekvm/onekvm-ui/**') }}
@@ -71,13 +71,13 @@ jobs:
 
       - name: Save NanoKVM sstate cache
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.sstate-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: workspace/onekvm-distro/.oe/sstate-cache
           key: ${{ steps.sstate-cache.outputs.cache-primary-key }}
 
       - name: Upload test packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nanokvm-test-ipks
           path: |

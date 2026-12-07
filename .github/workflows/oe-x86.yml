@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: Check out distribution
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: workspace/onekvm-distro
           persist-credentials: false
@@ -73,7 +73,7 @@ jobs:
         run: make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 all
 
       - name: Upload release evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: onekvm-oe-x86-${{ github.run_id }}-${{ github.run_attempt }}
           path: workspace/onekvm-distro/.oe/release/ci-${{ github.run_id }}-${{ github.run_attempt }}/
@@ -82,7 +82,7 @@ jobs:
 
       - name: Upload failure diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: onekvm-oe-x86-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

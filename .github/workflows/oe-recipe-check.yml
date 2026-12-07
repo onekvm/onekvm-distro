@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out distribution
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: workspace/onekvm-distro
           persist-credentials: false
@@ -77,13 +77,13 @@ jobs:
       ONEKVM_SEED_GIT_MIRRORS: "0"
     steps:
       - name: Check out distribution
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: workspace/onekvm-distro
           persist-credentials: false
 
       - name: Cache base OE layer repositories
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             workspace/onekvm-distro/.oe/bitbake
@@ -127,13 +127,13 @@ jobs:
       ONEKVM_SEED_GIT_MIRRORS: "0"
     steps:
       - name: Check out distribution
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: workspace/onekvm-distro
           persist-credentials: false
 
       - name: Cache base OE layer repositories
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             workspace/onekvm-distro/.oe/bitbake

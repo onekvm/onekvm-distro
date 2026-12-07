@@ -58,9 +58,13 @@ inherit systemd
 PACKAGECONFIG ??= ""
 PACKAGECONFIG[crypto-diag] = ",,,"
 
+# The pinned preview still links FDK-AAC. New Core builds leave AAC to RDP.
+ONEKVM_CORE_LEGACY_AAC = "${@'1' if d.getVar('ONEKVM_CORE_SRCREV') == '6895b2164a6c479924876776d8516db35d3a05cb' and not d.getVar('EXTERNALSRC') else '0'}"
+ONEKVM_CORE_LEGACY_AAC_DEP = "${@' fdk-aac' if d.getVar('ONEKVM_CORE_LEGACY_AAC') == '1' else ''}"
+
 # The prebuilt executables need these libraries' shlib data too.
-DEPENDS += "alsa-lib libopus openssl lz4 fdk-aac"
-RDEPENDS:${PN} += "alsa-lib libopus openssl lz4 fdk-aac"
+DEPENDS += "alsa-lib libopus openssl lz4${ONEKVM_CORE_LEGACY_AAC_DEP}"
+RDEPENDS:${PN} += "alsa-lib libopus openssl lz4${ONEKVM_CORE_LEGACY_AAC_DEP}"
 
 # $1: directory holding Core's executables.
 onekvm_core_install_binaries() {
