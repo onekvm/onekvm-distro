@@ -77,7 +77,9 @@ class KasStateTests(unittest.TestCase):
         generator = REPO / "scripts/generate-component-kas.sh"
         subprocess.run([str(generator), str(lock), str(output)], check=True)
         config = output.read_text()
+        self.assertIn("\nrepos:\n  example:\n    url: https://github.com/onekvm/example.git\n", config)
         self.assertIn(f"    branch: release/preview\n    commit: {revision}\n", config)
+        self.assertIn("    layers:\n      oe-recipes:\n", config)
         for recipe in ("example", "example-runtime"):
             self.assertIn(
                 f'ONEKVM_COMPONENT_GIT_URI:pn-{recipe} = '
@@ -89,13 +91,30 @@ class KasStateTests(unittest.TestCase):
         subprocess.run([str(generator), str(lock), str(output), "1"], check=True)
         config = output.read_text()
         self.assertNotIn("release/preview", config)
-        self.assertIn('    url: file:///sources/example\n', config)
+        self.assertIn("\nrepos:\n  example:\n    url: file:///sources/example\n", config)
+        self.assertIn(f"    commit: {revision}\n    layers:\n      oe-recipes:\n", config)
         self.assertIn('"git:///sources/example;protocol=file;nobranch=1"', config)
 
         subprocess.run([str(generator), str(lock), str(output), "", "example"], check=True)
         config = output.read_text()
-        self.assertIn('    layers: {}\n', config)
+        self.assertIn("\nrepos: {}\n\nlocal_conf_header:\n", config)
+        self.assertNotIn("\n  example:\n", config)
         self.assertIn('BBLAYERS:append = " /sources/example/oe-recipes"', config)
+        for recipe in ("example", "example-runtime"):
+            self.assertIn(f'ONEKVM_COMPONENT_SRCREV:pn-{recipe} = "{revision}"', config)
+            self.assertIn(
+                f'ONEKVM_COMPONENT_GIT_URI:pn-{recipe} = "git:///sources/example;protocol=file;nobranch=1"',
+                config,
+            )
+
+        with lock.open("a") as records:
+            records.write(f"other|other|https://github.com/onekvm/other.git|{revision}|meta-other|other\n")
+        subprocess.run([str(generator), str(lock), str(output), "1", "example"], check=True)
+        config = output.read_text()
+        self.assertIn("\nrepos:\n  other:\n    url: file:///sources/other\n", config)
+        self.assertNotIn("\n  example:\n", config)
+        self.assertIn('BBLAYERS:append = " /sources/example/oe-recipes"', config)
+        self.assertNotIn("BBLAYERS:append = \" /sources/other/", config)
 
     def test_component_local_mirror_overrides_the_mmf_modules_source(self):
         mmf = next(line.split("|") for line in
@@ -172,7 +191,7 @@ class KasStateTests(unittest.TestCase):
              "git://github.com/onekvm/onekvm-screen-display.git;protocol=https;branch=main"),
             ("1", "", "file:///sources/onekvm-screen-display",
              "git:///sources/onekvm-screen-display;protocol=file;nobranch=1"),
-            ("", "onekvm-screen-display", "file:///sources/onekvm-screen-display",
+            ("", "onekvm-screen-display", None,
              "git:///sources/onekvm-screen-display;protocol=file;nobranch=1"),
         ):
             with self.subTest(mirror=mirror, debug=debug_repo):
@@ -183,15 +202,17 @@ class KasStateTests(unittest.TestCase):
                 env.update(ONEKVM_COMPONENT_LOCAL_MIRROR=mirror, ONEKVM_DEBUG_WORKTREES=debug_repo)
                 container, _ = self.run_recording_docker(env, "kas/nanokvm-pro-system.yml")
                 generated = config.read_text()
-                self.assertIn(f"  onekvm-screen-display:\n    url: {url}\n", generated)
+                if debug_repo:
+                    self.assertNotIn("\n  onekvm-screen-display:\n", generated)
+                    self.assertIn('BBLAYERS:append = " /sources/onekvm-screen-display/oe-recipes"',
+                                  generated)
+                else:
+                    self.assertIn(f"  onekvm-screen-display:\n    url: {url}\n", generated)
                 for recipe in recipes:
                     self.assertIn(f'ONEKVM_COMPONENT_SRCREV:pn-{recipe} = "{revision}"', generated)
                     self.assertIn(f'ONEKVM_COMPONENT_GIT_URI:pn-{recipe} = "{uri}"', generated)
                     self.assertEqual(f'EXTERNALSRC:pn-{recipe} = "/sources/onekvm-screen-display"'
                                      in container["debug"], bool(debug_repo))
-                if debug_repo:
-                    self.assertIn('BBLAYERS:append = " /sources/onekvm-screen-display/oe-recipes"',
-                                  generated)
         env.update(ONEKVM_COMPONENT_LOCAL_MIRROR="", ONEKVM_DEBUG_WORKTREES="")
         self.run_recording_docker(env, "kas/nanokvm-pro-firmware.yml")
         self.assertNotIn("  onekvm-screen-display:\n", config.read_text())

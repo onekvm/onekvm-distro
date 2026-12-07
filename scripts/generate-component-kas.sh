@@ -66,7 +66,6 @@ BEGIN {
     print "header:"
     print "  version: 21"
     print ""
-    print "repos:"
 }
 /^[[:space:]]*(#|$)/ { next }
 {
@@ -78,14 +77,16 @@ BEGIN {
     branch = $7
     debug = is_debug(repository)
     use_local = mirror_local != "" || debug || url == "file:///sources/" repository
-    print "  " repository ":"
-    print "    url: " (use_local ? "file:///sources/" repository : url)
-    if (!use_local && branch != "")
-        print "    branch: " branch
-    print "    commit: " commit
-    if (debug)
-        print "    layers: {}"
-    else {
+    # Debug layers are mounted from the workspace and need no kas checkout.
+    if (!debug) {
+        if (!have_repos)
+            print "repos:"
+        have_repos = 1
+        print "  " repository ":"
+        print "    url: " (use_local ? "file:///sources/" repository : url)
+        if (!use_local && branch != "")
+            print "    branch: " branch
+        print "    commit: " commit
         print "    layers:"
         print "      " layer ":"
     }
@@ -102,6 +103,8 @@ BEGIN {
     order[++count] = key
 }
 END {
+    if (!have_repos)
+        print "repos: {}"
     print ""
     print "local_conf_header:"
     print "  onekvm-component-lock: |"
