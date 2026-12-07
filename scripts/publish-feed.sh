@@ -2,11 +2,9 @@
 # Stage or publish a versioned OneKVM extension package feed.
 #
 # Layout (example for NanoKVM):
-#   <dest>/nanokvm/0.2.0/main/...                 # CPU arch + arch=all (e.g. riscv64_c906 + all)
-#   <dest>/nanokvm/0.2.0/onekvm/...               # machine packages (e.g. onekvm_nanokvm)
-#   <dest>/nanokvm/0.2.0/onekvm-extensions/...    # all onekvm-extension-*
-#   <dest>/nanokvm/0.2.0/feeds.conf.example
-#   <dest>/nanokvm/0.2.0/channel.json
+#   preview: <dest>/preview/nanokvm/0.2.0/{main,onekvm,onekvm-extensions}/...
+#   stable:  <dest>/nanokvm/0.2.0/{main,onekvm,onekvm-extensions}/...
+#   plus feeds.conf.example and channel.json in the version directory.
 #
 # This feed contains optional extensions and dependencies. Critical system
 # components are updated together through the signed sqfs system image; they
@@ -50,8 +48,8 @@ usage() {
 		"  ONEKVM_MACHINE   machine id (default: onekvm-nanokvm)" \
 		"  FEED_PRODUCT     short product folder (default: derived from machine)" \
 		"  FEED_VERSION     channel version (default: DISTRO_VERSION from onekvm.conf)" \
-		"  ONEKVM_RELEASE_CHANNEL  preview (default) or stable" \
-		"  FEED_BASE_URL    override channel origin (pkg-dev for preview, pkg for stable)" \
+		"  ONEKVM_RELEASE_CHANNEL  preview (default, /preview/<product>/<ver>) or stable (/<product>/<ver>)" \
+		"  FEED_BASE_URL    override channel origin (default: https://pkg.onekvm.org)" \
 		"  FEED_DEST        publish destination (dir, user@host:path, or rsync URL)" \
 		"  FEED_ROOT        override staged root (default: .oe/feeds/<channel>/<product>/<version>)" \
 		"  FEED_PORT        local serve port (default: 8080)" \
@@ -81,12 +79,14 @@ FEED_VERSION=${FEED_VERSION:-$(
 		"$REPO_DIR/meta-onekvm/conf/distro/onekvm.conf" | head -n 1
 )}
 ONEKVM_RELEASE_CHANNEL=${ONEKVM_RELEASE_CHANNEL:-preview}
+channel_origin=https://pkg.onekvm.org
 case "$ONEKVM_RELEASE_CHANNEL" in
-	preview) channel_origin=https://pkg-dev.onekvm.org ;;
-	stable) channel_origin=https://pkg.onekvm.org ;;
+	preview) FEED_CHANNEL_PREFIX=preview/ ;;
+	stable) FEED_CHANNEL_PREFIX= ;;
 	*) echo "ONEKVM_RELEASE_CHANNEL must be preview or stable" >&2; exit 2 ;;
 esac
 FEED_BASE_URL=${FEED_BASE_URL:-$channel_origin}
+FEED_REL_PATH=${FEED_CHANNEL_PREFIX}${FEED_PRODUCT}/${FEED_VERSION}
 FEED_PORT=${FEED_PORT:-8080}
 
 case "$FEED_PRODUCT" in
@@ -122,9 +122,18 @@ build_dir_host() {
 BUILD_DIR=${KAS_BUILD_DIR_HOST:-$(build_dir_host)}
 IPK_DIR=${DEPLOY_DIR_IPK:-$BUILD_DIR/tmp/deploy/ipk}
 FEED_ROOT=${FEED_ROOT:-$OE_DIR/feeds/$ONEKVM_RELEASE_CHANNEL/$FEED_PRODUCT/$FEED_VERSION}
-SIGNING_DIR=${SIGNING_DIR:-$REPO_DIR/${ONEKVM_KAS_STATE_REL:-.oe/$ONEKVM_MACHINE}/signing}
-GPG_HOME=${GPG_HOME:-$SIGNING_DIR/gnupg-p256}
-FEED_UID=${FEED_UID:-OneKVM Development Feed <dev-feed@onekvm.local>}
+if [ -n "${GPG_HOME:-}" ]; then
+	:
+elif [ -n "${SIGNING_DIR:-}" ] || [ -n "${ONEKVM_KAS_STATE_REL:-}" ]; then
+	SIGNING_DIR=${SIGNING_DIR:-$REPO_DIR/${ONEKVM_KAS_STATE_REL:-.oe/$ONEKVM_MACHINE}/signing}
+	GPG_HOME=$SIGNING_DIR/gnupg-p256
+elif [ -d "$OE_DIR/signing/release-p256" ]; then
+	GPG_HOME=$OE_DIR/signing/release-p256
+else
+	SIGNING_DIR=$REPO_DIR/.oe/$ONEKVM_MACHINE/signing
+	GPG_HOME=$SIGNING_DIR/gnupg-p256
+fi
+FEED_UID=${FEED_UID:-}
 
 find_indexer() {
 	if command -v opkg-make-index >/dev/null 2>&1; then
@@ -178,22 +187,34 @@ feed_channel_dir() {
 FEED_EXTENSIONS_DIR=onekvm-extensions
 FEED_MAIN_DIR=main
 
+resolve_signing_key() {
+	if [ ! -d "$GPG_HOME" ]; then
+		echo "missing GPG homedir $GPG_HOME (prepare signing key first)" >&2
+		exit 1
+	fi
+	if [ -n "$FEED_UID" ]; then
+		gpg --batch --homedir "$GPG_HOME" --with-colons --list-secret-keys "$FEED_UID" |
+			awk -F: '$1 == "sec" { if ($3 != 256 || $4 != 19 || $17 != "nistp256") exit 1; want=1; next } want && $1 == "fpr" { print $10; found=1; want=0 } END { if (found != 1) exit 1 }' || {
+			echo "OneKVM feeds require an ECDSA P-256 signing key" >&2
+			exit 1
+		}
+		return 0
+	fi
+	gpg --batch --homedir "$GPG_HOME" --with-colons --list-secret-keys |
+		awk -F: '$1 == "sec" { if ($3 == 256 && $4 == 19 && $17 == "nistp256") { want=1; count++ } else { bad=1 } next } want && $1 == "fpr" { fpr=$10; want=0 } END { if (bad || count != 1 || !fpr) exit 1; print fpr }' || {
+		echo "OneKVM feeds require a single ECDSA P-256 signing key in $GPG_HOME (or set FEED_UID)" >&2
+		exit 1
+	}
+}
+
 sign_index() {
 	directory=$1
 	[ -f "$directory/Packages" ] || {
 		echo "missing Packages index in $directory" >&2
 		exit 1
 	}
-	if [ ! -d "$GPG_HOME" ]; then
-		echo "missing GPG homedir $GPG_HOME (build onekvm-feed-key with make first)" >&2
-		exit 1
-	fi
-	gpg --batch --homedir "$GPG_HOME" --with-colons --list-keys "$FEED_UID" |
-		awk -F: '$1 == "pub" { if ($3 != 256 || $4 != 19 || $17 != "nistp256") exit 1; found=1 } END { if (!found) exit 1 }' || {
-		echo "OneKVM feeds require an ECDSA P-256 signing key" >&2
-		exit 1
-	}
-	gpg --batch --yes --homedir "$GPG_HOME" --local-user "$FEED_UID" \
+	signing_key=$(resolve_signing_key)
+	gpg --batch --yes --homedir "$GPG_HOME" --local-user "$signing_key" \
 		--digest-algo SHA256 --armor --detach-sign --output "$directory/Packages.asc" "$directory/Packages"
 }
 
@@ -231,7 +252,7 @@ write_channel_files() {
 	root=$1
 	channels=$2
 	has_extensions=$3
-	base=${FEED_BASE_URL%/}/$FEED_PRODUCT/$FEED_VERSION
+	base=${FEED_BASE_URL%/}/$FEED_REL_PATH
 	{
 		printf '%s\n' \
 			"# Example opkg feed for $FEED_PRODUCT $FEED_VERSION" \
@@ -437,48 +458,49 @@ publish_feed() {
 	}
 	case "$FEED_DEST" in
 		*://*|*:*)
-			# rsync needs parents to exist; create product/version remotely over SSH.
+			# rsync needs parents to exist; create channel/product/version remotely over SSH.
 			case "$FEED_DEST" in
 				*://*) ;;
 				*:*)
 					remote_host=${FEED_DEST%%:*}
 					remote_base=${FEED_DEST#*:}
-					ssh "$remote_host" "mkdir -p '$remote_base/$FEED_PRODUCT/$FEED_VERSION'"
+					ssh "$remote_host" "mkdir -p '$remote_base/$FEED_REL_PATH'"
 					;;
 			esac
 			# Check the actual destination as well: a fresh checkout may have no
 			# local feed history. Failure to read that history must stop publishing.
 			baseline=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-baseline.XXXXXX")
 			trap 'rm -rf "$baseline"' EXIT
-			rsync -a --include="/$FEED_PRODUCT/" \
-				--include="/$FEED_PRODUCT/$FEED_VERSION/" \
-				--include="/$FEED_PRODUCT/$FEED_VERSION/*/" \
-				--include="/$FEED_PRODUCT/$FEED_VERSION/*/Packages" --exclude='*' \
-				"$FEED_DEST/" "$baseline/"
-			check_transition "$baseline/$FEED_PRODUCT/$FEED_VERSION" "$FEED_ROOT"
-			rsync -a --delete "$FEED_ROOT"/ "$FEED_DEST/$FEED_PRODUCT/$FEED_VERSION/"
+			rsync -a --include='*/' --include='*/Packages' --exclude='*' \
+				"$FEED_DEST/$FEED_REL_PATH/" "$baseline/"
+			check_transition "$baseline" "$FEED_ROOT"
+			rsync -a --delete "$FEED_ROOT"/ "$FEED_DEST/$FEED_REL_PATH/"
 			rm -rf "$baseline"
 			trap - EXIT
 			;;
 		*)
-			dest=$FEED_DEST/$FEED_PRODUCT/$FEED_VERSION
+			dest=$FEED_DEST/$FEED_REL_PATH
 			mkdir -p "$dest"
 			check_transition "$dest" "$FEED_ROOT"
 			rsync -a --delete "$FEED_ROOT"/ "$dest/"
 			;;
 	esac
-	printf 'published feed: %s/%s/%s\n' "${FEED_DEST%/}" "$FEED_PRODUCT" "$FEED_VERSION"
+	printf 'published feed: %s/%s\n' "${FEED_DEST%/}" "$FEED_REL_PATH"
 }
 
 serve_feed() {
 	if [ ! -d "$FEED_ROOT" ]; then
 		stage_feed
 	fi
-	serve_root=$(CDPATH= cd -- "$FEED_ROOT/../.." && pwd)
-	printf 'serving %s on http://0.0.0.0:%s/%s/%s/\n' \
-		"$serve_root" "$FEED_PORT" "$FEED_PRODUCT" "$FEED_VERSION"
-	printf 'point a device feed at http://<host>:%s/%s/%s/<arch>\n' \
-		"$FEED_PORT" "$FEED_PRODUCT" "$FEED_VERSION"
+	if [ -n "$FEED_CHANNEL_PREFIX" ]; then
+		serve_root=$(CDPATH= cd -- "$FEED_ROOT/../../.." && pwd)
+	else
+		serve_root=$(CDPATH= cd -- "$FEED_ROOT/../.." && pwd)
+	fi
+	printf 'serving %s on http://0.0.0.0:%s/%s/\n' \
+		"$serve_root" "$FEED_PORT" "$FEED_REL_PATH"
+	printf 'point a device feed at http://<host>:%s/%s/<arch>\n' \
+		"$FEED_PORT" "$FEED_REL_PATH"
 	cd "$serve_root"
 	exec python3 -m http.server "$FEED_PORT" --bind 0.0.0.0
 }

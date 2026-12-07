@@ -373,6 +373,7 @@ Core 状态中的音频和虚拟介质字段来自配置，USB 的实际情况�
 
 ## 软件源
 
-`ONEKVM_RELEASE_CHANNEL` 选择软件源：`preview`（默认）用 `pkg-dev.onekvm.org`，
-`stable` 用 `pkg.onekvm.org`（`meta-onekvm/conf/distro/include/onekvm-package-feeds.inc`）。
-Pro 的目录为 `nanokvm-pro/${DISTRO_VERSION}`；使用未压缩 `Packages` 与分离签名。
+`ONEKVM_RELEASE_CHANNEL` 选择软件源路径，统一托管在 `pkg.onekvm.org`
+（`meta-onekvm/conf/distro/include/onekvm-package-feeds.inc`）：`preview`（默认）使用
+`preview/nanokvm-pro/${DISTRO_VERSION}`，`stable` 使用 `nanokvm-pro/${DISTRO_VERSION}`；
+均使用未压缩 `Packages` 与分离签名。

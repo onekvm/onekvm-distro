@@ -196,8 +196,9 @@ not set it. The full workflow, deployment limits and cache behavior are in
 
 ## Package feeds
 
-`ONEKVM_RELEASE_CHANNEL=preview` (default) uses `https://pkg-dev.onekvm.org`;
-`stable` uses `https://pkg.onekvm.org`. Images come with the `main`, `onekvm` and
+Both release channels use `https://pkg.onekvm.org`: `ONEKVM_RELEASE_CHANNEL=preview`
+(default) uses `/preview/<product>/<version>`, and `stable` uses
+`/<product>/<version>`. Images come with the `main`, `onekvm` and
 `onekvm-extensions` feeds for the same machine and system version, plus their trust
 prefixes.
 

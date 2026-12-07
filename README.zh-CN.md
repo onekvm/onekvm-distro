@@ -169,9 +169,9 @@ revision。`make dev repo create` 可从配方释放长期开发仓库。验证�
 
 ## 软件包源
 
-`ONEKVM_RELEASE_CHANNEL=preview`（默认）使用 `https://pkg-dev.onekvm.org`，`stable`
-使用 `https://pkg.onekvm.org`。镜像预装同机型、同系统版本的 `main`、`onekvm`、
-`onekvm-extensions` 源及信任前缀。
+两个发布通道统一使用 `https://pkg.onekvm.org`：`ONEKVM_RELEASE_CHANNEL=preview`（默认）
+路径为 `/preview/<product>/<version>`，`stable` 路径为 `/<product>/<version>`。镜像预装
+同机型、同系统版本的 `main`、`onekvm`、`onekvm-extensions` 源及信任前缀。
 
 ```sh
 make ONEKVM_RELEASE_CHANNEL=stable feed build

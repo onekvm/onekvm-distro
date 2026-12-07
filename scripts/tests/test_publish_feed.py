@@ -118,7 +118,7 @@ class PublishFeedTests(unittest.TestCase):
                 package(ipks, name)
                 package(history, name, version="0.9")
             # Exercise retirement of an already published package as well.
-            dest = root / "dest/nanokvm-pro/0.2.0/main"
+            dest = root / "dest/preview/nanokvm-pro/0.2.0/main"
             dest.mkdir(parents=True)
             (dest / "Packages").write_text("Package: onekvm-core\nVersion: 9\nArchitecture: all\n\n")
             (history / "Packages").write_text((dest / "Packages").read_text())
@@ -127,7 +127,7 @@ class PublishFeedTests(unittest.TestCase):
             for _ in range(2):  # Retained history cannot reintroduce system packages.
                 result = subprocess.run(command, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                published = root / "dest/nanokvm-pro/0.2.0"
+                published = root / "dest/preview/nanokvm-pro/0.2.0"
                 indexes = "".join(p.read_text() for p in published.glob("*/Packages"))
                 for name in system:
                     self.assertNotIn(f"Package: {name}\n", indexes)
@@ -156,7 +156,7 @@ class PublishFeedTests(unittest.TestCase):
             withdrawn = "onekvm-extension-cloud"
             retained = ["onekvm-extension-cloud-jetkvm", "onekvm-extension-cloudflare-tunnel"]
             history = root / "feed/onekvm-extensions"
-            dest = root / "dest/nanokvm-pro/0.2.0/onekvm-extensions"
+            dest = root / "dest/preview/nanokvm-pro/0.2.0/onekvm-extensions"
             history.mkdir(parents=True)
             dest.mkdir(parents=True)
             for name in [withdrawn] + retained:
@@ -203,7 +203,7 @@ class PublishFeedTests(unittest.TestCase):
                          "libswresample6", "libswscale9"]
             retained = ["libavahi-client3", "libopus0"]
             history = root / "feed/main"
-            dest = root / "dest/nanokvm-pro/0.2.0/main"
+            dest = root / "dest/preview/nanokvm-pro/0.2.0/main"
             history.mkdir(parents=True)
             dest.mkdir(parents=True)
             for name in withdrawn + retained:
@@ -234,7 +234,7 @@ class PublishFeedTests(unittest.TestCase):
             old = "0.1.1-r0"
             new = "0.1.2-r0"
             history = root / "feed/onekvm-extensions"
-            dest = root / "dest/nanokvm-pro/0.2.0/onekvm-extensions"
+            dest = root / "dest/preview/nanokvm-pro/0.2.0/onekvm-extensions"
             for directory in (history, dest):
                 directory.mkdir(parents=True)
                 package(directory, name, version=old)
@@ -280,7 +280,7 @@ class PublishFeedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="feed-destination-test-", dir=REPO / ".oe") as tmp:
             root = Path(tmp)
             _, env = self.feed_env(root)
-            dest = root / "dest/nanokvm-pro/0.2.0/main"
+            dest = root / "dest/preview/nanokvm-pro/0.2.0/main"
             dest.mkdir(parents=True)
             old_index = "Package: iperf3\nVersion: 3.21-r0\nArchitecture: all\n\n"
             (dest / "Packages").write_text(old_index)
@@ -306,7 +306,7 @@ class PublishFeedTests(unittest.TestCase):
                 DEPLOY_DIR_IPK=str(ipks.parent), GPG_HOME=str(self.signing),
                 PATH=f"{INDEXER.parent}:{env.get('PATH', '')}",
             )
-            for channel, origin in [("preview", "pkg-dev"), ("stable", "pkg")]:
+            for channel, prefix in [("preview", "preview/"), ("stable", "")]:
                 with self.subTest(channel=channel):
                     result = subprocess.run([
                         "make", "--no-print-directory", f"ENV_FILE={env_file}",
@@ -317,7 +317,7 @@ class PublishFeedTests(unittest.TestCase):
                     feed = root / "feeds" / channel / "nanokvm/0.2.0"
                     metadata = json.loads((feed / "channel.json").read_text())
                     self.assertEqual(metadata["release_channel"], channel)
-                    base = f"https://{origin}.onekvm.org/nanokvm/0.2.0"
+                    base = f"https://pkg.onekvm.org/{prefix}nanokvm/0.2.0"
                     self.assertEqual(metadata["base_url"], base)
                     self.assertIn(f"src onekvm-main {base}/main\n", (feed / "feeds.conf.example").read_text())
                     index = feed / "main/Packages"
@@ -329,6 +329,40 @@ class PublishFeedTests(unittest.TestCase):
                     self.assertIn(":signature packet: algo 19,", packets)
                     self.assertIn("digest algo 8,", packets)
             self.assertTrue((root / "feeds/preview/nanokvm/0.2.0/main/Packages").exists())
+
+    def test_release_key_and_channel_publish_paths(self):
+        with tempfile.TemporaryDirectory(prefix="feed-release-key-", dir=REPO / ".oe") as tmp:
+            root = Path(tmp)
+            ipks, env = self.feed_env(root)
+            release_gpg = root / "signing/release-p256"
+            release_gpg.mkdir(parents=True, mode=0o700)
+            uid = "OneKVM Release Feed <release@onekvm.org>"
+            subprocess.run([
+                "gpg", "--batch", "--homedir", str(release_gpg),
+                "--pinentry-mode", "loopback", "--passphrase", "",
+                "--quick-generate-key", uid, "nistp256", "sign", "0",
+            ], check=True, capture_output=True)
+            try:
+                env.pop("GPG_HOME", None)
+                env.pop("SIGNING_DIR", None)
+                env.pop("ONEKVM_KAS_STATE_REL", None)
+                env.update(OE_DIR=str(root), FEED_DEST=str(root / "dest"))
+                for channel, rel in [("preview", "preview/nanokvm-pro/0.2.0"), ("stable", "nanokvm-pro/0.2.0")]:
+                    with self.subTest(channel=channel):
+                        env["ONEKVM_RELEASE_CHANNEL"] = channel
+                        env["FEED_ROOT"] = str(root / "feeds" / channel / "nanokvm-pro/0.2.0")
+                        result = subprocess.run([str(REPO / "scripts/publish-feed.sh"), "publish"],
+                                                env=env, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        published = root / "dest" / rel
+                        index = published / "main/Packages"
+                        self.assertTrue(index.is_file())
+                        subprocess.run(["gpg", "--homedir", str(release_gpg), "--verify",
+                                        str(index) + ".asc", str(index)], check=True, capture_output=True)
+                        metadata = json.loads((published / "channel.json").read_text())
+                        self.assertEqual(metadata["base_url"], f"https://pkg.onekvm.org/{rel}")
+            finally:
+                subprocess.run(["gpgconf", "--homedir", str(release_gpg), "--kill", "all"], check=False)
 
     def test_development_dependencies_and_explicit_machine_are_published(self):
         with tempfile.TemporaryDirectory(prefix="feed-test-", dir=REPO / ".oe") as tmp:

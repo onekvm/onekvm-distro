@@ -494,8 +494,8 @@ symlinks are collected by dereferenced content.
 
 ## Package feeds
 
-`ONEKVM_RELEASE_CHANNEL` selects the package feed: `preview` (default) uses
-`pkg-dev.onekvm.org`, and `stable` uses `pkg.onekvm.org`
-(`meta-onekvm/conf/distro/include/onekvm-package-feeds.inc`). The Pro feed
-directory is `nanokvm-pro/${DISTRO_VERSION}`, using an uncompressed `Packages`
-index with a detached signature.
+`ONEKVM_RELEASE_CHANNEL` selects the feed path under `pkg.onekvm.org`
+(`meta-onekvm/conf/distro/include/onekvm-package-feeds.inc`): `preview`
+(default) uses `preview/nanokvm-pro/${DISTRO_VERSION}`, and `stable` uses
+`nanokvm-pro/${DISTRO_VERSION}`, both using an uncompressed `Packages` index
+with a detached signature.
