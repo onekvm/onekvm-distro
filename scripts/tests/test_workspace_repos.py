@@ -55,6 +55,7 @@ class WorkspaceRepoTests(unittest.TestCase):
                 self.assertIn(directory, listed, path)
 
     def test_setup_clones_and_creates_branches(self):
+        (REPO / ".oe").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="workspace-setup-test-", dir=REPO / ".oe") as tmp:
             root = Path(tmp)
             manifest = root / "workspace-repos"

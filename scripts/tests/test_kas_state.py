@@ -28,6 +28,7 @@ PY_SKIP_CHECKOUT = ("import sys\n"
 
 class KasStateTests(unittest.TestCase):
     def setUp(self):
+        (REPO / ".oe").mkdir(exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(prefix="kas-state-test-", dir=REPO / ".oe")
         self.root = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)

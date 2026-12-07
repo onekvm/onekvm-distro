@@ -467,7 +467,12 @@ class EtcPackageCopyTests(OverlayCase):
     def test_unreadable_records_keep_etc_and_finish_the_refresh(self):
         self.write(self.upper, 'etc/systemd/system/mmf.service')
         self.package('tuning', self.after, ['/etc/systemd/system/mmf.service\t0100644'])
-        # Only the /etc pass sets IMAGE_STATUS for awk.
+        # Make the record file unreadable so even standalone BusyBox awk fails
+        # (Ubuntu's busybox sh runs its built-in awk without consulting PATH).
+        unreadable = self.database / 'info/tuning.list'
+        unreadable.chmod(0o000)
+        self.addCleanup(lambda: unreadable.exists() and unreadable.chmod(0o644))
+        # Also stub awk for root runs where chmod 000 remains readable.
         real = shutil.which('awk', path=self.path().split(':', 1)[1])
         (self.bin / 'awk').write_text('#!/bin/sh\n[ -z "$IMAGE_STATUS" ] || exit 2\nexec %s "$@"\n' % real)
         (self.bin / 'awk').chmod(0o755)
