@@ -49,9 +49,15 @@ local_conf_header:
     # recovery or Web terminal session; no image may ship an empty password.
     EXTRA_IMAGE_FEATURES = "package-management ssh-server-dropbear"
 
+    PREMIRRORS:prepend = " \
+        https?://gmplib.org/download/gmp/ https://downloads.yoctoproject.org/mirror/sources/ \n \
+        https?://gmplib.org/download/gmp/ https://ftpmirror.gnu.org/gnu/gmp/ \n \
+    "
     MIRRORS:prepend = " \
-        (https?|ftp)://ftp[.]gnu[.]org/gnu/ https://ftpmirror.gnu.org/gnu/ \
-        (https?|ftp)://.*/.* https://downloads.yoctoproject.org/mirror/sources/ \
+        https?://ftp.gnu.org/gnu/ https://ftpmirror.gnu.org/gnu/ \n \
+        ftp://ftp.gnu.org/gnu/ https://ftpmirror.gnu.org/gnu/ \n \
+        https?://.*/.* https://downloads.yoctoproject.org/mirror/sources/ \n \
+        ftp://.*/.* https://downloads.yoctoproject.org/mirror/sources/ \n \
     "
 
     BB_NUMBER_THREADS ??= "8"
