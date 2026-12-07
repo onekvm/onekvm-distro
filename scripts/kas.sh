@@ -76,6 +76,8 @@ KAS_BUILD_DIR=${KAS_BUILD_DIR:-/work/build}
 KAS_IMAGE=${KAS_IMAGE:-ghcr.io/siemens/kas/kas:5.2}
 ONEKVM_EDITION=${ONEKVM_EDITION:-standard}
 ONEKVM_RELEASE_CHANNEL=${ONEKVM_RELEASE_CHANNEL:-preview}
+ONEKVM_RAUC_SIGNING=${ONEKVM_RAUC_SIGNING:-development}
+ONEKVM_RAUC_RELEASE_DIR=${ONEKVM_RAUC_RELEASE_DIR:-$KAS_WORK_DIR/signing/release-rauc}
 ONEKVM_DEBUG_WORKTREES=${ONEKVM_DEBUG_WORKTREES:-}
 ONEKVM_COMPONENT_LOCAL_MIRROR=${ONEKVM_COMPONENT_LOCAL_MIRROR:-}
 ONEKVM_DISABLE_COMPONENTS=${ONEKVM_DISABLE_COMPONENTS:-}
@@ -115,6 +117,10 @@ esac
 case "$ONEKVM_RELEASE_CHANNEL" in
 	preview|stable) ;;
 	*) echo "ONEKVM_RELEASE_CHANNEL must be preview or stable" >&2; exit 2 ;;
+esac
+case "$ONEKVM_RAUC_SIGNING" in
+	development|release) ;;
+	*) echo "ONEKVM_RAUC_SIGNING must be development or release" >&2; exit 2 ;;
 esac
 
 host_cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
@@ -353,7 +359,20 @@ fi
 	if [ -n "$bb_hashserve_upstream_value" ]; then
 		printf 'BB_HASHSERVE_UPSTREAM = "%s"\n' "$bb_hashserve_upstream_value"
 	fi
+	if [ "$ONEKVM_RAUC_SIGNING" = "release" ]; then
+		printf 'ONEKVM_RAUC_KEY_FILE = "/work/release-rauc/signer.key.pem"\n'
+		printf 'ONEKVM_RAUC_CERT_FILE = "/work/release-rauc/signer.cert.pem"\n'
+	fi
 } >"$KAS_STATE_DIR/onekvm-edition.conf"
+
+RELEASE_RAUC_MOUNT=
+if [ "$ONEKVM_RAUC_SIGNING" = "release" ]; then
+	if [ ! -s "$ONEKVM_RAUC_RELEASE_DIR/signer.key.pem" ] || [ ! -s "$ONEKVM_RAUC_RELEASE_DIR/signer.cert.pem" ]; then
+		echo "missing release RAUC signer under $ONEKVM_RAUC_RELEASE_DIR" >&2
+		exit 1
+	fi
+	RELEASE_RAUC_MOUNT="-v $ONEKVM_RAUC_RELEASE_DIR:/work/release-rauc:ro"
+fi
 
 # Web UI dist is produced by the onekvm-ui recipe (npm), not here.
 # bitbake only builds it when something depends on onekvm-ui.
@@ -1194,6 +1213,7 @@ run_container() {
         $DEBUG_RW_MOUNTS \
         -v "$KAS_WORK_DIR:/work:rw" \
         -v "$SIGNING_DIR:/work/signing:rw" \
+        $RELEASE_RAUC_MOUNT \
         -v "$KAS_STATE_DIR/onekvm-edition.conf:/work/onekvm-edition.conf:ro" \
         --workdir /repo \
         "$@"

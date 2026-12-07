@@ -68,3 +68,26 @@ class VerificationKeysTests(unittest.TestCase):
             run("gpgconf", "--homedir", str(machine / "gnupg-p256"), "--kill", "all")
             run("gpgconf", "--homedir", str(home), "--kill", "all")
             run("gpgconf", "--homedir", str(old), "--kill", "all")
+
+    def test_release_rauc_ca_is_p256_and_coexists_with_dev_ca(self):
+        release_ca = REPO / "meta-onekvm/recipes-core/rauc/files/release-rauc-ca.cert.pem"
+        self.assertTrue(release_ca.is_file())
+        details = run("openssl", "x509", "-in", str(release_ca), "-noout", "-text")
+        self.assertIn("ASN1 OID: prime256v1", details)
+        self.assertIn("ecdsa-with-SHA256", details)
+        self.assertIn("CA:TRUE", details)
+        with tempfile.TemporaryDirectory(prefix="ok-rauc-ca-") as tmp:
+            root = Path(tmp)
+            run(str(REPO / "scripts/prepare-verification-keys.sh"), str(root))
+            combined = root / "ca.cert.pem"
+            combined.write_text(release_ca.read_text() + (root / "rauc/ca.cert.pem").read_text())
+            msg = root / "manifest"
+            msg.write_text("OneKVM transition bundle\n")
+            cms = root / "dev.cms"
+            run("openssl", "cms", "-sign", "-binary", "-in", str(msg),
+                "-signer", str(root / "rauc/development-p256.cert.pem"),
+                "-inkey", str(root / "rauc/development-p256.key.pem"),
+                "-md", "sha256", "-outform", "DER", "-out", str(cms))
+            run("openssl", "cms", "-verify", "-binary", "-inform", "DER", "-in", str(cms),
+                "-content", str(msg), "-CAfile", str(combined), "-out", "/dev/null")
+            run("gpgconf", "--homedir", str(root / "gnupg-p256"), "--kill", "all")
