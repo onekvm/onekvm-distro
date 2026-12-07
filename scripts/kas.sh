@@ -1138,7 +1138,14 @@ CONTAINER_GROUPS=
 container_user=root
 container_user_id=$(id -u)
 case "$ONEKVM_CONTAINER_ENGINE" in
-    docker) ;;
+    docker)
+        if [ -c /dev/kvm ]; then
+            kvm_gid=$(stat -c '%g' /dev/kvm)
+            if [ "$kvm_gid" -ne 0 ]; then
+                CONTAINER_GROUPS="--group-add=$kvm_gid"
+            fi
+        fi
+        ;;
     podman)
         if [ "$container_user_id" -ne 0 ]; then
             CONTAINER_USERNS=--userns=keep-id
