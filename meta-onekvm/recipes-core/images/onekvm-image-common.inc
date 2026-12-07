@@ -5,6 +5,17 @@ IMAGE_LINGUAS = "en-us"
 
 IMAGE_FEATURES += "package-management ssh-server-dropbear"
 
+# The extension host creates dedicated service accounts at runtime.
+ROOTFS_RO_UNNEEDED:remove = "shadow base-passwd"
+ROOTFS_POSTUNINSTALL_COMMAND += "onekvm_assert_extension_account_tools"
+
+onekvm_assert_extension_account_tools() {
+    for tool in groupadd useradd; do
+        [ -x "${IMAGE_ROOTFS}${sbindir}/$tool" ] || \
+            bbfatal "OneKVM image is missing ${sbindir}/$tool required by the extension host"
+    done
+}
+
 # OneKVM performs its own application and slot identity checks before marking
 # a boot successful. The generic RAUC unit would mark the slot too early.
 BAD_RECOMMENDATIONS += "rauc-mark-good"
