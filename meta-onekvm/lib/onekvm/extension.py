@@ -747,6 +747,7 @@ def qa(d):
             "system.status",
             "video.encoded", "video.mjpeg", "video.encode", "video.configure", "video.ocr", "video.webrtc", "audio.encoded", "hid", "power",
             "video.edid.read", "video.edid.write",
+            "camera.h264",
             "auth",
         }
         if not isinstance(capabilities, list) or any(
