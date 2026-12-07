@@ -6,6 +6,7 @@
 # ONEKVM_WEB_BUILD_DIR. Building in a copy leaves an externalsrc tree
 # untouched. Call it from do_compile, which externalsrc already reruns when
 # the source tree changes.
+ONEKVM_NODE_NATIVE ??= "nodejs-bin-native"
 DEPENDS:append = " ${ONEKVM_NODE_NATIVE}"
 ONEKVM_WEB_BUILD_DIR ?= "${WORKDIR}/web-build"
 ONEKVM_WEB_SCRIPT ?= "build:web"

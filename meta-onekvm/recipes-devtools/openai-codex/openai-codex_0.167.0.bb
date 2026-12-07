@@ -4,6 +4,8 @@ LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=a3b5a15be5a5ec6f92aa27af75fae5f2"
 # Optional device package. The Codex runtime is intentionally not part of the
 # default image; it is installed on devices with enough storage and memory.
+COMPATIBLE_MACHINE = "^(onekvm-nanokvm|onekvm-nanokvm-pro|onekvm-nanokvm-go)$"
+EXCLUDE_FROM_WORLD = "1"
 
 V8_TARGET = "${@'aarch64-unknown-linux-musl' if d.getVar('TARGET_ARCH') == 'aarch64' else 'riscv64gc-unknown-linux-gnu'}"
 V8_NEEDS_SHIM = "${@'0' if d.getVar('TARGET_ARCH') == 'aarch64' else '1'}"

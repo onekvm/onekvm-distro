@@ -44,3 +44,4 @@ local_conf_header:
     BB_NUMBER_THREADS ??= "8"
     BB_NUMBER_PARSE_THREADS = "1"
     PARALLEL_MAKE ??= "-j 8"
+    BB_HASHSERVE_DB_DIR = "${SSTATE_DIR}"
