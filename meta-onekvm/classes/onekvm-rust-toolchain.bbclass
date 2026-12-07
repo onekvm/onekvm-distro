@@ -21,6 +21,8 @@ ONEKVM_RUST_STD_TARGETS = "aarch64-unknown-linux-musl armv7-unknown-linux-muslea
 ONEKVM_RUST_STD_PROFILER_TARGETS = "aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
 ONEKVM_RUST_NEEDS_PROFILER ??= "0"
 ONEKVM_RUST_STD_TARGET ??= ""
+# Some cargo recipes also name libstd-rs directly in DEPENDS.
+DEPENDS:remove:class-target = "${@'libstd-rs' if d.getVar('RUSTLIB_DEP') == 'onekvm-rust-std' else ''}"
 
 def onekvm_rust_official_target(d):
     oe_target = rust_base_triple(d, 'HOST')
