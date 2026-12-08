@@ -6,6 +6,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec
 inherit bundle
 
 RAUC_BUNDLE_VERSION = "${ONEKVM_BUILD_ID}"
+do_bundle[vardeps] += "ONEKVM_BUILD_ID"
 RAUC_BUNDLE_FORMAT = "verity"
 BUNDLE_EXTENSION = ".fwup"
 

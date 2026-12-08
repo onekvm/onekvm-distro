@@ -119,6 +119,19 @@ case "$ONEKVM_RELEASE_CHANNEL" in
 	preview|stable) ;;
 	*) echo "ONEKVM_RELEASE_CHANNEL must be preview or stable" >&2; exit 2 ;;
 esac
+if [ "$ONEKVM_RELEASE_CHANNEL" = preview ]; then
+	# Keep one timestamp for every task in this invocation. It is written to
+	# the generated edition fragment so BitBake and all image tasks agree.
+	ONEKVM_PREVIEW_TIMESTAMP=${ONEKVM_PREVIEW_TIMESTAMP:-$(date -u +%Y%m%dT%H%M%SZ)}
+	if [ "${#ONEKVM_PREVIEW_TIMESTAMP}" -ne 16 ] || \
+		! printf '%s\n' "$ONEKVM_PREVIEW_TIMESTAMP" | grep -Eq '^[0-9]{8}T[0-9]{6}Z$'; then
+		echo "ONEKVM_PREVIEW_TIMESTAMP must use YYYYMMDDTHHMMSSZ" >&2
+		exit 2
+	fi
+else
+	# A preview identifier must never leak into a stable release fragment.
+	ONEKVM_PREVIEW_TIMESTAMP=
+fi
 case "$ONEKVM_RAUC_SIGNING" in
 	development|release) ;;
 	*) echo "ONEKVM_RAUC_SIGNING must be development or release" >&2; exit 2 ;;
@@ -503,6 +516,9 @@ fi
 {
 	printf 'ONEKVM_EDITION = "%s"\n' "$ONEKVM_EDITION"
 	printf 'ONEKVM_RELEASE_CHANNEL = "%s"\n' "$ONEKVM_RELEASE_CHANNEL"
+	if [ "$ONEKVM_RELEASE_CHANNEL" = preview ]; then
+		printf 'ONEKVM_PREVIEW_TIMESTAMP = "%s"\n' "$ONEKVM_PREVIEW_TIMESTAMP"
+	fi
 	printf 'ONEKVM_RUST_TOOLCHAIN = "%s"\n' "$ONEKVM_RUST_TOOLCHAIN"
 	printf 'ONEKVM_GO_TOOLCHAIN = "%s"\n' "$ONEKVM_GO_TOOLCHAIN"
 	printf 'ONEKVM_NODE_TOOLCHAIN = "%s"\n' "$ONEKVM_NODE_TOOLCHAIN"

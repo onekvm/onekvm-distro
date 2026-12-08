@@ -23,6 +23,7 @@ PREFIX = {"nanokvm": "onekvm-nanokvm", "pro-sd": "onekvm-nanokvm-pro-sd",
           "pro-emmc": "onekvm-nanokvm-pro-emmc", "nanokvm-go-sd": "onekvm-nanokvm-go-sd",
           "picokvm-sd": "onekvm-picokvm-sd"}
 MAGIC = b"ONEKVM-IMG-SIG\0\0"
+RELEASE_IMAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.img$")
 
 
 def openssl(*args, **kwargs):
@@ -54,7 +55,7 @@ def stage(args):
     expected_profile = PROFILES[args.machine].get(args.profile, False)
     if expected_profile is False:
         raise ValueError("profile does not match the selected Make machine")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.img", args.image.name):
+    if not RELEASE_IMAGE_NAME.fullmatch(args.image.name):
         raise ValueError("the input must be a raw .img with a release filename")
     prefix = PREFIX[args.profile]
     if not (args.image.name == prefix + ".img" or args.image.name.startswith(prefix + "-")):

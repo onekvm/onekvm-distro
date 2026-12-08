@@ -42,6 +42,17 @@ onekvm_prepare_opkg_baseline() {
     [ -s "$baseline/status" ] || bbfatal "Missing image opkg baseline: $baseline"
     printf '%s\n' "${ONEKVM_BUILD_ID}" \
         >${IMAGE_ROOTFS}${datadir}/onekvm/build-id
+    printf '%s\n' "${ONEKVM_BUILD_ID}" \
+        >${IMAGE_ROOTFS}${sysconfdir}/onekvm-build-id
+    if [ -f ${IMAGE_ROOTFS}${sysconfdir}/os-release ]; then
+        if grep -q '^BUILD_ID=' ${IMAGE_ROOTFS}${sysconfdir}/os-release; then
+            sed -i "s#^BUILD_ID=.*#BUILD_ID=\"${ONEKVM_BUILD_ID}\"#" \
+                ${IMAGE_ROOTFS}${sysconfdir}/os-release
+        else
+            printf 'BUILD_ID="%s"\n' "${ONEKVM_BUILD_ID}" \
+                >>${IMAGE_ROOTFS}${sysconfdir}/os-release
+        fi
+    fi
 
     module_root=${IMAGE_ROOTFS}${nonarch_base_libdir}/modules
     if [ -d "$module_root" ]; then
