@@ -92,6 +92,8 @@ arch_from_machine() {
 
 FEED_PRODUCT=${FEED_PRODUCT:-$(product_from_machine "$ONEKVM_MACHINE")}
 FEED_ARCH=${FEED_ARCH:-$(arch_from_machine "$ONEKVM_MACHINE")}
+FEED_MACHINE_ARCH=${FEED_MACHINE_ARCH:-$(printf '%s' "$ONEKVM_MACHINE" | tr '-' '_')}
+FEED_INCLUDE_EXTENSIONS=${FEED_INCLUDE_EXTENSIONS:-1}
 FEED_VERSION=${FEED_VERSION:-$(
 	sed -n 's/^DISTRO_VERSION *= *"\([^"]*\)".*/\1/p' \
 		"$REPO_DIR/meta-onekvm/conf/distro/onekvm.conf" | head -n 1
@@ -183,10 +185,16 @@ is_feed_package() {
 	is_system_image_package "${1%%_*}" && return 1
 	is_withdrawn_package "${1%%_*}" && return 1
 	case "$1" in
+		*.debug[0-9][0-9][0-9][0-9]*) return 1 ;;
 		onekvm-extension-rdp_0.1.1-r0_*.ipk) return 1 ;; # AAC preview
 		*-dbg_*.ipk) return 1 ;;
 		*-src_*.ipk|*-doc_*.ipk|*-ptest_*.ipk) return 1 ;;
-		*.ipk) return 0 ;;
+		*.ipk)
+			if [ "$FEED_INCLUDE_EXTENSIONS" = "0" ] && is_extension_package "$1"; then
+				return 1
+			fi
+			return 0
+			;;
 		*) return 1 ;;
 	esac
 }
@@ -323,19 +331,16 @@ stage_feed() {
 	copied=0
 	metadata=0
 
-	for arch_dir in "$IPK_DIR"/*; do
+	for arch in all "$FEED_ARCH" "$FEED_MACHINE_ARCH"; do
+		arch_dir=$IPK_DIR/$arch
 		[ -d "$arch_dir" ] || continue
-		arch=$(basename "$arch_dir")
-		case "$arch" in
-			''|*[!A-Za-z0-9._+-]*) continue ;;
-		esac
 		for ipk in "$arch_dir"/*.ipk; do
 			[ -f "$ipk" ] || continue
 			name=$(basename "$ipk")
 			is_feed_package "$name" || continue
 			case "$arch" in
 				all) dest_sub=$SUBTREE_ALL ;;
-				onekvm_*) dest_sub=$SUBTREE_TARGET ;;
+				"$FEED_MACHINE_ARCH") dest_sub=$SUBTREE_TARGET ;;
 				*)
 					if is_extension_package "$name"; then
 						dest_sub=$SUBTREE_EXT
