@@ -83,9 +83,15 @@ print(json.dumps({'edition': (state / 'onekvm-edition.conf').read_text()}))
 
     def test_preview_and_stable_build_id_and_bundle_formats(self):
         distro = (REPO / "meta-onekvm/conf/distro/onekvm.conf").read_text()
+        build_id = (REPO / "meta-onekvm/classes/onekvm-build-id.bbclass").read_text()
         bundle = (REPO / "meta-onekvm/recipes-core/bundles/onekvm-rauc-bundle.inc").read_text()
-        self.assertIn('return "%s-preview-%s-%s"', distro)
-        self.assertIn('return "%s-%s-r%s"', distro)
+        # BitBake rejects Python functions in configuration files.
+        self.assertNotRegex(distro, r"(?m)^def ")
+        self.assertRegex(distro, r'(?m)^INHERIT \+= ".*\bonekvm-build-id\b')
+        self.assertIn('ONEKVM_BUILD_ID ?= "${@onekvm_build_id(d)}"', distro)
+        self.assertIn('return "%s-preview-%s-%s"', build_id)
+        self.assertIn('return "%s-%s-r%s"', build_id)
+        self.assertIn('onekvm_build_id[vardepsexclude] = "DATETIME"', build_id)
         self.assertIn('RAUC_BUNDLE_VERSION = "${ONEKVM_BUILD_ID}"', bundle)
 
         preview = f"0.2.0-preview-{TIMESTAMP}-onekvm-nanokvm"
