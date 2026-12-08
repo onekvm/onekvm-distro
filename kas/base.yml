@@ -6,21 +6,21 @@ build_system: oe
 repos:
   bitbake:
     url: https://git.openembedded.org/bitbake
-    tag: yocto-6.0.2
-    commit: acfe02fa38b5da9e6a36c6cedcf91d4fcbefbfbd
+    tag: yocto-6.0.5
+    commit: 6e260eb6ab1631607ea414d9ff8ede1155faa5d9
     layers: {}
 
   openembedded-core:
     url: https://git.openembedded.org/openembedded-core
-    tag: yocto-6.0.2
-    commit: 5d1aa5c806c061a2994f4decb59016610f093213
+    tag: yocto-6.0.5
+    commit: 16a03ed6c2db2fa1d7edac4f288a74958a00eb9f
     layers:
       meta:
 
   meta-openembedded:
     url: https://github.com/openembedded/meta-openembedded.git
     branch: wrynose
-    commit: 6bf0d8ad57b33950bab4c7f6c037e1ccb6f6e2eb
+    commit: e720cf76b3437f106682805e21e9dfcd0558d6ea
     layers:
       meta-oe:
       meta-python:

@@ -1,5 +1,5 @@
 # Official Go release that onekvm-go-toolchain builds every target Go recipe with.
-require recipes-devtools/go/go-binary-native_1.26.4.bb
+require recipes-devtools/go/go-binary-native_1.26.10.bb
 
 SUMMARY = "OneKVM private Go compiler for current network clients"
 PROVIDES = ""

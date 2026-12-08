@@ -43,7 +43,8 @@ None of the recipes below have a project-maintained source repository.
 | --- | --- | --- |
 | `cviruntime` (NanoKVM NPU) | Sophgo cviruntime | The runtime picks the first carveout ION heap by default; the patch prefers `onekvm-lazy-cma`'s `lazy-cma` heap and falls back to carveout if unavailable. |
 | GCC, binutils (`meta-onekvm-bsp`) | GNU | XTheadVector 0.7 support for RISC-V C906: GCC auto-vectorization, 0.7 instruction mnemonics, and XTheadZvamo plus integer-extension downgrade for `thead-c906-nanokvm`; binutils recognizes `v0p7` in Sipeed object files as XTheadVector. |
-| systemd, initramfs-framework, BusyBox, base-passwd, dropbear, util-linux, shadow, procps, opkg | OE upstream | Distro integration and compatibility fixes (musl, utmps, read-only root overlay, opkg signing and SHA-256, etc.). |
+| systemd, initramfs-framework, BusyBox, base-passwd, util-linux, shadow, procps, opkg | OE upstream | Distro integration and compatibility fixes (musl, utmps, read-only root overlay, opkg signing and SHA-256, etc.). |
+| Dropbear | Dropbear | 2026.94 includes the CVE-2019-6111 and CVE-2026-35385 fixes. The distro retains patches for PTY sessions and utmps session accounting on musl. |
 | opkg-utils | Yocto | Reads each package only once when `opkg-make-index` emits both md5 and sha256; every `do_rootfs` rebuilds the index across all dependency packages. |
 | RAUC | RAUC | Allows an install request to specify a one-shot certificate trust store while retaining signature, data integrity, and machine checks without modifying the global trust store; holds a userdata write lease during installation and boot marking on NanoKVM. |
 | utmps | skarnet | systemd socket-activation integration: reads kernel UID/GID from the connection, reuses the listening process, and exits on idle instead of relying on s6 credential environment variables so each query does not spawn a unit; reuses and prunes stale session records. |
