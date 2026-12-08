@@ -10,10 +10,12 @@ from feed_policy import system_image_only, withdrawn_from_feed
 
 def packages(root, parse_version):
     result = {}
-    for channel in ("main", "onekvm", "onekvm-extensions"):
-        index = root / channel / "Packages"
-        if not index.exists():
+    if not root.is_dir():
+        return result
+    for index in sorted(root.rglob("Packages")):
+        if not index.is_file():
             continue
+        channel = str(index.parent.relative_to(root))
         for stanza in index.read_text().split("\n\n"):
             fields = {}
             for line in stanza.splitlines():

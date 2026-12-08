@@ -1,10 +1,13 @@
 #!/bin/sh
-# Stage or publish a versioned OneKVM extension package feed.
+# Stage or publish a versioned OneKVM package feed with separated CPU-arch and target trees.
 #
-# Layout (example for NanoKVM):
-#   preview: <dest>/preview/nanokvm/0.2.0/{main,onekvm,onekvm-extensions}/...
-#   stable:  <dest>/nanokvm/0.2.0/{main,onekvm,onekvm-extensions}/...
-#   plus feeds.conf.example and channel.json in the version directory.
+# Layout under <dest>/<channel-prefix><version>/ (preview/0.2.0 or 0.2.0):
+#   packages/all/                      # arch=all packages (onekvm-feed-metadata, allarch extensions)
+#   packages/<arch>/main/              # CPU-arch runtime libraries & clients
+#   packages/<arch>/extensions/        # CPU-arch onekvm-extension-* packages
+#   targets/<product>/                 # MACHINE_ARCH packages (kernel modules, board extensions)
+#   targets/<product>/feeds.conf.example
+#   targets/<product>/channel.json
 #
 # This feed contains optional extensions and dependencies. Critical system
 # components are updated together through the signed sqfs system image; they
@@ -47,11 +50,12 @@ usage() {
 		"Environment:" \
 		"  ONEKVM_MACHINE   machine id (default: onekvm-nanokvm)" \
 		"  FEED_PRODUCT     short product folder (default: derived from machine)" \
+		"  FEED_ARCH        CPU package architecture (default: derived from machine)" \
 		"  FEED_VERSION     channel version (default: DISTRO_VERSION from onekvm.conf)" \
-		"  ONEKVM_RELEASE_CHANNEL  preview (default, /preview/<product>/<ver>) or stable (/<product>/<ver>)" \
+		"  ONEKVM_RELEASE_CHANNEL  preview (default, /preview/<ver>) or stable (/<ver>)" \
 		"  FEED_BASE_URL    override channel origin (default: https://pkg.onekvm.org)" \
 		"  FEED_DEST        publish destination (dir, user@host:path, or rsync URL)" \
-		"  FEED_ROOT        override staged root (default: .oe/feeds/<channel>/<product>/<version>)" \
+		"  FEED_ROOT        override staged version root (default: .oe/feeds/<channel>/<version>)" \
 		"  FEED_PORT        local serve port (default: 8080)" \
 		"  OE_DIR / KAS_BUILD_DIR / DEPLOY_DIR_IPK as usual"
 }
@@ -73,7 +77,21 @@ product_from_machine() {
 	esac
 }
 
+arch_from_machine() {
+	case "$1" in
+		onekvm-nanokvm) printf 'riscv64_c906\n' ;;
+		onekvm-nanokvm-pro|onekvm-nanokvm-go) printf 'aarch64_cortex-a53\n' ;;
+		onekvm-picokvm) printf 'arm_cortex-a7t2hf-neon-vfpv4\n' ;;
+		onekvm-qemux86-64) printf 'x86_64_generic-v3\n' ;;
+		*)
+			echo "unsupported ONEKVM_MACHINE=$1 (set FEED_ARCH explicitly)" >&2
+			exit 2
+			;;
+	esac
+}
+
 FEED_PRODUCT=${FEED_PRODUCT:-$(product_from_machine "$ONEKVM_MACHINE")}
+FEED_ARCH=${FEED_ARCH:-$(arch_from_machine "$ONEKVM_MACHINE")}
 FEED_VERSION=${FEED_VERSION:-$(
 	sed -n 's/^DISTRO_VERSION *= *"\([^"]*\)".*/\1/p' \
 		"$REPO_DIR/meta-onekvm/conf/distro/onekvm.conf" | head -n 1
@@ -86,11 +104,14 @@ case "$ONEKVM_RELEASE_CHANNEL" in
 	*) echo "ONEKVM_RELEASE_CHANNEL must be preview or stable" >&2; exit 2 ;;
 esac
 FEED_BASE_URL=${FEED_BASE_URL:-$channel_origin}
-FEED_REL_PATH=${FEED_CHANNEL_PREFIX}${FEED_PRODUCT}/${FEED_VERSION}
+FEED_REL_PATH=${FEED_CHANNEL_PREFIX}${FEED_VERSION}
 FEED_PORT=${FEED_PORT:-8080}
 
 case "$FEED_PRODUCT" in
 	''|*[!A-Za-z0-9._-]*) echo "invalid FEED_PRODUCT: $FEED_PRODUCT" >&2; exit 2 ;;
+esac
+case "$FEED_ARCH" in
+	''|*[!A-Za-z0-9._+-]*) echo "invalid FEED_ARCH: $FEED_ARCH" >&2; exit 2 ;;
 esac
 case "$FEED_VERSION" in
 	''|*[!A-Za-z0-9._+-]*) echo "invalid FEED_VERSION: $FEED_VERSION" >&2; exit 2 ;;
@@ -100,7 +121,7 @@ MACHINE_BUILD_DIR_onekvm_nanokvm=/work/build
 MACHINE_BUILD_DIR_onekvm_picokvm=/work/build-picokvm
 MACHINE_BUILD_DIR_onekvm_nanokvm_pro=/work/build-nanokvm-pro
 MACHINE_BUILD_DIR_onekvm_nanokvm_go=/work/build-nanokvm-go
-MACHINE_BUILD_DIR_onekvm_qemux86_64=/work/build
+MACHINE_BUILD_DIR_onekvm_qemux86_64=/work/build-qemux86-64
 
 # Outside the kas container, /work maps to OE_DIR.
 build_dir_host() {
@@ -121,7 +142,7 @@ build_dir_host() {
 
 BUILD_DIR=${KAS_BUILD_DIR_HOST:-$(build_dir_host)}
 IPK_DIR=${DEPLOY_DIR_IPK:-$BUILD_DIR/tmp/deploy/ipk}
-FEED_ROOT=${FEED_ROOT:-$OE_DIR/feeds/$ONEKVM_RELEASE_CHANNEL/$FEED_PRODUCT/$FEED_VERSION}
+FEED_ROOT=${FEED_ROOT:-$OE_DIR/feeds/$ONEKVM_RELEASE_CHANNEL/$FEED_VERSION}
 if [ -n "${GPG_HOME:-}" ]; then
 	:
 elif [ -n "${SIGNING_DIR:-}" ] || [ -n "${ONEKVM_KAS_STATE_REL:-}" ]; then
@@ -134,6 +155,12 @@ else
 	GPG_HOME=$SIGNING_DIR/gnupg-p256
 fi
 FEED_UID=${FEED_UID:-}
+
+SUBTREE_ALL=packages/all
+SUBTREE_MAIN=packages/$FEED_ARCH/main
+SUBTREE_EXT=packages/$FEED_ARCH/extensions
+SUBTREE_TARGET=targets/$FEED_PRODUCT
+MACHINE_SUBTREES="$SUBTREE_ALL $SUBTREE_MAIN $SUBTREE_EXT $SUBTREE_TARGET"
 
 find_indexer() {
 	if command -v opkg-make-index >/dev/null 2>&1; then
@@ -155,10 +182,6 @@ eval "$feed_policy"
 is_feed_package() {
 	is_system_image_package "${1%%_*}" && return 1
 	is_withdrawn_package "${1%%_*}" && return 1
-	# Include development libraries and static archives as well
-	# as runtime IPKs, so optional on-device build tools have complete deps.
-	# Apply the same policy to both deploy and retained IPKs, including legacy
-	# Core/host packages. Never retain these after a partial build.
 	case "$1" in
 		onekvm-extension-rdp_0.1.1-r0_*.ipk) return 1 ;; # AAC preview
 		*-dbg_*.ipk) return 1 ;;
@@ -174,18 +197,6 @@ is_extension_package() {
 		*) return 1 ;;
 	esac
 }
-
-# Map OE deploy arch directory → public feed channel directory.
-# arch=all merges into main with the tune packages.
-feed_channel_dir() {
-	case "$1" in
-		onekvm_*) printf 'onekvm\n' ;;
-		*) printf 'main\n' ;;
-	esac
-}
-
-FEED_EXTENSIONS_DIR=onekvm-extensions
-FEED_MAIN_DIR=main
 
 resolve_signing_key() {
 	if [ ! -d "$GPG_HOME" ]; then
@@ -222,18 +233,16 @@ index_directory() {
 	directory=$1
 	(
 		cd "$directory"
-		# -f keeps Filename fields relative; matches OE OPKG_MAKE_INDEX_EXTRA_PARAMS.
 		"$indexer" --checksum sha256 -f -p Packages .
 		rm -f Packages.stamps
 	)
 }
 
-# Icons + Installed-Size for extension IPKs and their companion runtime
-# packages (netbird, frpc, ...), which live in main/ not onekvm-extensions/.
 finalize_indexes() {
 	root=$1
 	python3 "$SCRIPT_DIR/enrich-extension-icons.py" "$root"
-	for directory in "$root"/*; do
+	for subtree in $MACHINE_SUBTREES; do
+		directory=$root/$subtree
 		[ -f "$directory/Packages" ] || continue
 		(
 			cd "$directory"
@@ -250,59 +259,46 @@ check_transition() {
 
 write_channel_files() {
 	root=$1
-	channels=$2
-	has_extensions=$3
+	target_dir=$root/$SUBTREE_TARGET
+	mkdir -p "$target_dir"
 	base=${FEED_BASE_URL%/}/$FEED_REL_PATH
 	{
 		printf '%s\n' \
-			"# Example opkg feed for $FEED_PRODUCT $FEED_VERSION" \
+			"# Example opkg feed for $FEED_PRODUCT $FEED_VERSION ($FEED_ARCH)" \
 			"# Install as /etc/opkg/onekvm-feed.conf on devices that already run this system version." \
-			"# Channels: main (tune + all), onekvm (machine), $FEED_EXTENSIONS_DIR." \
+			"# Shared packages live under packages/all and packages/$FEED_ARCH/{main,extensions};" \
+			"# machine-specific packages live under targets/$FEED_PRODUCT." \
 			"# Marketplace custom sources use /etc/opkg/onekvm-ext-{name}.conf (one source per file)." \
 			"# Critical system components are updated only through signed sqfs system images." \
 			"#"
-		# Use uncompressed Packages (src), not Packages.gz (src/gz). CDN edges often
-		# cache Packages.gz independently of Packages.asc; opkg then verifies the
-		# decompressed gz against a newer signature and fails with Bad signature.
-		# List name onekvm-metadata is required by the extension host; packages live in main/.
-		printf 'src onekvm-metadata %s/%s\n' "$base" "$FEED_MAIN_DIR"
-		for channel in $channels; do
-			printf 'src onekvm-%s %s/%s\n' "$channel" "$base" "$channel"
-		done
-		if [ "$has_extensions" = 1 ]; then
-			printf 'src onekvm-extensions %s/%s\n' "$base" "$FEED_EXTENSIONS_DIR"
-		fi
-	} >"$root/feeds.conf.example"
+		printf 'src onekvm-metadata %s/%s\n' "$base" "$SUBTREE_ALL"
+		printf 'src onekvm-all %s/%s\n' "$base" "$SUBTREE_ALL"
+		printf 'src onekvm-main %s/%s\n' "$base" "$SUBTREE_MAIN"
+		printf 'src onekvm-extensions %s/%s\n' "$base" "$SUBTREE_EXT"
+		printf 'src onekvm-target %s/%s\n' "$base" "$SUBTREE_TARGET"
+	} >"$target_dir/feeds.conf.example"
 
 	{
 		printf '{\n'
 		printf '  "format": "onekvm-feed-channel",\n'
-		printf '  "version": 1,\n'
+		printf '  "version": 2,\n'
 		printf '  "product": "%s",\n' "$FEED_PRODUCT"
+		printf '  "arch": "%s",\n' "$FEED_ARCH"
 		printf '  "system_version": "%s",\n' "$FEED_VERSION"
 		printf '  "machine": "%s",\n' "$ONEKVM_MACHINE"
 		printf '  "release_channel": "%s",\n' "$ONEKVM_RELEASE_CHANNEL"
 		printf '  "base_url": "%s",\n' "$base"
-		printf '  "channels": ['
-		first=1
-		for channel in $channels; do
-			if [ "$first" -eq 1 ]; then
-				first=0
-			else
-				printf ', '
-			fi
-			printf '"%s"' "$channel"
-		done
-		printf '],\n'
-		if [ "$has_extensions" = 1 ]; then
-			printf '  "extensions_path": "%s",\n' "$FEED_EXTENSIONS_DIR"
-		else
-			printf '  "extensions_path": null,\n'
-		fi
+		printf '  "feeds": {\n'
+		printf '    "metadata": "%s",\n' "$SUBTREE_ALL"
+		printf '    "all": "%s",\n' "$SUBTREE_ALL"
+		printf '    "main": "%s",\n' "$SUBTREE_MAIN"
+		printf '    "extensions": "%s",\n' "$SUBTREE_EXT"
+		printf '    "target": "%s"\n' "$SUBTREE_TARGET"
+		printf '  },\n'
 		printf '  "system_update": "sqfs",\n'
-		printf '  "notes": "Optional runtime and development IPKs (no dbg/src/doc/ptest or critical system components). Public dirs are main/onekvm plus %s/. Critical components and system version changes require a signed sqfs system update."\n' "$FEED_EXTENSIONS_DIR"
+		printf '  "notes": "Optional runtime and development IPKs separated by CPU architecture (packages/) and machine target (targets/). Critical system components require a signed sqfs system update."\n'
 		printf '}\n'
-	} >"$root/channel.json"
+	} >"$target_dir/channel.json"
 }
 
 stage_feed() {
@@ -322,13 +318,10 @@ stage_feed() {
 	trap 'rm -rf "$tmpdir"' EXIT
 
 	staged=$tmpdir/feed
-	mkdir -p "$staged"
+	prev_view=$tmpdir/prev
+	mkdir -p "$staged" "$prev_view"
 	copied=0
 	metadata=0
-	ext_copied=0
-	channels=
-	dest_ext=$staged/$FEED_EXTENSIONS_DIR
-	mkdir -p "$dest_ext"
 
 	for arch_dir in "$IPK_DIR"/*; do
 		[ -d "$arch_dir" ] || continue
@@ -336,93 +329,52 @@ stage_feed() {
 		case "$arch" in
 			''|*[!A-Za-z0-9._+-]*) continue ;;
 		esac
-		channel=$(feed_channel_dir "$arch")
-		dest_arch=$staged/$channel
-		mkdir -p "$dest_arch"
-		arch_copied=0
 		for ipk in "$arch_dir"/*.ipk; do
 			[ -f "$ipk" ] || continue
 			name=$(basename "$ipk")
 			is_feed_package "$name" || continue
-			if is_extension_package "$name"; then
-				# One combined extensions feed; last write wins on identical names.
-				cp --reflink=auto --sparse=always "$ipk" "$dest_ext/$name"
-				ext_copied=$((ext_copied + 1))
-			else
-				cp --reflink=auto --sparse=always "$ipk" "$dest_arch/$name"
-				arch_copied=$((arch_copied + 1))
-			fi
+			case "$arch" in
+				all) dest_sub=$SUBTREE_ALL ;;
+				onekvm_*) dest_sub=$SUBTREE_TARGET ;;
+				*)
+					if is_extension_package "$name"; then
+						dest_sub=$SUBTREE_EXT
+					else
+						dest_sub=$SUBTREE_MAIN
+					fi
+					;;
+			esac
+			mkdir -p "$staged/$dest_sub"
+			cp --reflink=auto --sparse=always "$ipk" "$staged/$dest_sub/$name"
 			copied=$((copied + 1))
 			case "$name" in
 				onekvm-feed-metadata_*.ipk) metadata=$((metadata + 1)) ;;
 			esac
 		done
-		if [ "$arch_copied" -eq 0 ]; then
-			rmdir "$dest_arch" 2>/dev/null || true
-		else
-			# Defer indexing until all OE arches that map to this channel are merged.
-			case " $channels " in
-				*" $channel "*) ;;
-				*) channels="$channels $channel" ;;
-			esac
-		fi
 	done
 
-	# A build directory is only a partial set of the packages published so far.
-	# Retain previous IPKs so publishing an application cannot remove optional
-	# tools, or select an older packagegroup merely because it was not rebuilt.
-	for channel in main onekvm "$FEED_EXTENSIONS_DIR"; do
-		previous=$FEED_ROOT/$channel
+	# Retain previously staged IPKs in this machine's 4 subtrees.
+	for subtree in $MACHINE_SUBTREES; do
+		previous=$FEED_ROOT/$subtree
 		[ -d "$previous" ] || continue
-		retained=0
-		retained_added=0
+		if [ -f "$previous/Packages" ]; then
+			mkdir -p "$prev_view/$subtree"
+			cp "$previous/Packages" "$prev_view/$subtree/Packages"
+		fi
 		for ipk in "$previous"/*.ipk; do
 			[ -f "$ipk" ] || continue
 			name=$(basename "$ipk")
 			is_feed_package "$name" || continue
-			mkdir -p "$staged/$channel"
-			if [ ! -f "$staged/$channel/$name" ]; then
-				cp --reflink=auto --sparse=always "$ipk" "$staged/$channel/$name"
+			mkdir -p "$staged/$subtree"
+			if [ ! -f "$staged/$subtree/$name" ]; then
+				cp --reflink=auto --sparse=always "$ipk" "$staged/$subtree/$name"
 				copied=$((copied + 1))
-				retained_added=$((retained_added + 1))
 			fi
-			retained=$((retained + 1))
-		done
-		[ "$retained" -gt 0 ] || continue
-		if [ "$channel" = "$FEED_EXTENSIONS_DIR" ]; then
-			ext_copied=$((ext_copied + retained_added))
-		else
-			case " $channels " in
-				*" $channel "*) ;;
-				*) channels="$channels $channel" ;;
+			case "$name" in
+				onekvm-feed-metadata_*.ipk) metadata=$((metadata + 1)) ;;
 			esac
-		fi
+		done
 	done
-
-	# Index each public channel once after merges. Sign after enrich so
-	# companion Installed-Size from main/ sees extension Depends.
-	indexed=
-	for channel in $channels; do
-		case " $indexed " in
-			*" $channel "*) continue ;;
-		esac
-		if [ -d "$staged/$channel" ] && ls "$staged/$channel"/*.ipk >/dev/null 2>&1; then
-			index_directory "$staged/$channel"
-			indexed="$indexed $channel"
-		fi
-	done
-
-	has_extensions=0
-	if [ "$ext_copied" -eq 0 ]; then
-		rmdir "$dest_ext" 2>/dev/null || rm -rf "$dest_ext"
-	else
-		index_directory "$dest_ext"
-		has_extensions=1
-	fi
-	finalize_indexes "$staged"
-
-	channels=$(printf '%s\n' $channels | LC_ALL=C sort | tr '\n' ' ')
-	channels=$(printf '%s' "$channels" | sed 's/[[:space:]]*$//')
 
 	[ "$copied" -gt 0 ] || {
 		echo "no runtime packages found under $IPK_DIR" >&2
@@ -434,29 +386,44 @@ stage_feed() {
 		exit 1
 	}
 
-	write_channel_files "$staged" "$channels" "$has_extensions"
-	check_transition "$FEED_ROOT" "$staged"
+	# Ensure every machine-owned subtree has a valid signed Packages index
+	# (even if empty, e.g. before any arch extensions exist) so opkg update succeeds.
+	for subtree in $MACHINE_SUBTREES; do
+		mkdir -p "$staged/$subtree"
+		if ls "$staged/$subtree"/*.ipk >/dev/null 2>&1; then
+			index_directory "$staged/$subtree"
+		else
+			: >"$staged/$subtree/Packages"
+		fi
+	done
 
-	mkdir -p "$(dirname "$FEED_ROOT")"
-	rm -rf "$FEED_ROOT"
-	mkdir -p "$(dirname "$FEED_ROOT")"
-	mv "$staged" "$FEED_ROOT"
-	rmdir "$tmpdir"
+	finalize_indexes "$staged"
+	write_channel_files "$staged"
+	check_transition "$prev_view" "$staged"
+
+	# Replace only this machine's 4 subtrees under FEED_ROOT, leaving other
+	# architectures and targets intact.
+	for subtree in $MACHINE_SUBTREES; do
+		mkdir -p "$(dirname "$FEED_ROOT/$subtree")"
+		rm -rf "$FEED_ROOT/$subtree"
+		mv "$staged/$subtree" "$FEED_ROOT/$subtree"
+	done
+	rm -rf "$tmpdir"
 	trap - EXIT
 
 	printf 'staged feed: %s\n' "$FEED_ROOT"
-	printf 'product=%s version=%s packages=%s channels=%s extensions=%s\n' \
-		"$FEED_PRODUCT" "$FEED_VERSION" "$copied" "$channels" "$ext_copied"
-	printf 'example feed config: %s/feeds.conf.example\n' "$FEED_ROOT"
+	printf 'product=%s arch=%s version=%s packages=%s\n' \
+		"$FEED_PRODUCT" "$FEED_ARCH" "$FEED_VERSION" "$copied"
+	printf 'example feed config: %s/%s/feeds.conf.example\n' "$FEED_ROOT" "$SUBTREE_TARGET"
 }
 
 fetch_http_baseline() {
 	base_url=$1
 	target_dir=$2
-	for channel in main onekvm "$FEED_EXTENSIONS_DIR"; do
-		url=$base_url/$channel/Packages
-		out=$target_dir/$channel/Packages
-		mkdir -p "$target_dir/$channel"
+	for subtree in $MACHINE_SUBTREES; do
+		url=$base_url/$subtree/Packages
+		out=$target_dir/$subtree/Packages
+		mkdir -p "$target_dir/$subtree"
 		http_code=$(curl -sS -o "$out.tmp" -w '%{http_code}' --max-time 20 "$url") || {
 			rm -f "$out.tmp"
 			echo "failed to read remote feed baseline from $url" >&2
@@ -468,7 +435,7 @@ fetch_http_baseline() {
 				;;
 			404)
 				rm -f "$out.tmp"
-				rmdir "$target_dir/$channel" 2>/dev/null || true
+				rmdir -p "$target_dir/$subtree" 2>/dev/null || true
 				;;
 			*)
 				rm -f "$out.tmp"
@@ -485,6 +452,19 @@ publish_feed() {
 		echo "FEED_DEST is required for publish (directory or rsync destination)" >&2
 		exit 2
 	}
+	# Build a view containing only this machine's 4 subtrees for transition checking.
+	subset=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-subset.XXXXXX")
+	baseline=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-baseline.XXXXXX")
+	empty_dir=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-empty.XXXXXX")
+	trap 'rm -rf "$subset" "$baseline" "$empty_dir"' EXIT
+
+	for subtree in $MACHINE_SUBTREES; do
+		if [ -f "$FEED_ROOT/$subtree/Packages" ]; then
+			mkdir -p "$subset/$subtree"
+			cp "$FEED_ROOT/$subtree/Packages" "$subset/$subtree/Packages"
+		fi
+	done
+
 	case "$FEED_DEST" in
 		*://*|*:*)
 			case "$FEED_DEST" in
@@ -493,40 +473,53 @@ publish_feed() {
 				*:/) remote_dest=${FEED_DEST}$FEED_REL_PATH ;;
 				*) remote_dest=${FEED_DEST%/}/$FEED_REL_PATH ;;
 			esac
-			# Create channel/product/version via rsync --mkpath so rrsync-restricted
-			# accounts work without requiring shell execution over SSH.
-			baseline=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-baseline.XXXXXX")
-			empty_dir=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-empty.XXXXXX")
 			rsync_err=$baseline/.rsync.err
-			trap 'rm -rf "$baseline" "$empty_dir"' EXIT
-			rsync -a --mkpath --chmod=Du=rwx,Dg=rx,Do=rx "$empty_dir/" "$remote_dest/"
-			# Check the actual destination as well: a fresh checkout may have no
-			# local feed history. Write-only rrsync servers reject rsync reads, so
-			# fall back to fetching the public HTTPS Packages indexes from FEED_BASE_URL.
-			if ! rsync -a --include='*/' --include='*/Packages' --exclude='*' \
-				"$remote_dest/" "$baseline/" 2>"$rsync_err"; then
-				if grep -qi 'write-only server' "$rsync_err"; then
-					fetch_http_baseline "${FEED_BASE_URL%/}/$FEED_REL_PATH" "$baseline"
-				else
-					cat "$rsync_err" >&2
-					exit 1
+			write_only=0
+			for subtree in $MACHINE_SUBTREES; do
+				rsync -a --mkpath --chmod=Du=rwx,Dg=rx,Do=rx "$empty_dir/" "$remote_dest/$subtree/"
+				if [ "$write_only" -eq 0 ]; then
+					mkdir -p "$baseline/$subtree"
+					if ! rsync -a --include='/Packages' --exclude='*' \
+						"$remote_dest/$subtree/" "$baseline/$subtree/" 2>"$rsync_err"; then
+						if grep -qi 'write-only server' "$rsync_err"; then
+							write_only=1
+						else
+							cat "$rsync_err" >&2
+							exit 1
+						fi
+					fi
 				fi
-			fi
+			done
 			rm -f "$rsync_err"
-			check_transition "$baseline" "$FEED_ROOT"
-			rsync -a --delete --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r \
-				"$FEED_ROOT"/ "$remote_dest/"
-			rm -rf "$baseline" "$empty_dir"
-			trap - EXIT
+			if [ "$write_only" -eq 1 ]; then
+				rm -rf "$baseline"
+				mkdir -p "$baseline"
+				fetch_http_baseline "${FEED_BASE_URL%/}/$FEED_REL_PATH" "$baseline"
+			fi
+			check_transition "$baseline" "$subset"
+			for subtree in $MACHINE_SUBTREES; do
+				rsync -a --delete --mkpath --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r \
+					"$FEED_ROOT/$subtree/" "$remote_dest/$subtree/"
+			done
 			;;
 		*)
 			dest=$FEED_DEST/$FEED_REL_PATH
-			mkdir -p "$dest"
-			check_transition "$dest" "$FEED_ROOT"
-			rsync -a --delete "$FEED_ROOT"/ "$dest/"
+			for subtree in $MACHINE_SUBTREES; do
+				if [ -f "$dest/$subtree/Packages" ]; then
+					mkdir -p "$baseline/$subtree"
+					cp "$dest/$subtree/Packages" "$baseline/$subtree/Packages"
+				fi
+			done
+			check_transition "$baseline" "$subset"
+			for subtree in $MACHINE_SUBTREES; do
+				mkdir -p "$dest/$subtree"
+				rsync -a --delete "$FEED_ROOT/$subtree/" "$dest/$subtree/"
+			done
 			;;
 	esac
-	printf 'published feed: %s/%s\n' "${FEED_DEST%/}" "$FEED_REL_PATH"
+	rm -rf "$subset" "$baseline" "$empty_dir"
+	trap - EXIT
+	printf 'published feed: %s/%s (%s, %s)\n' "${FEED_DEST%/}" "$FEED_REL_PATH" "$FEED_ARCH" "$FEED_PRODUCT"
 }
 
 serve_feed() {
@@ -534,14 +527,12 @@ serve_feed() {
 		stage_feed
 	fi
 	if [ -n "$FEED_CHANNEL_PREFIX" ]; then
-		serve_root=$(CDPATH= cd -- "$FEED_ROOT/../../.." && pwd)
-	else
 		serve_root=$(CDPATH= cd -- "$FEED_ROOT/../.." && pwd)
+	else
+		serve_root=$(CDPATH= cd -- "$FEED_ROOT/.." && pwd)
 	fi
 	printf 'serving %s on http://0.0.0.0:%s/%s/\n' \
 		"$serve_root" "$FEED_PORT" "$FEED_REL_PATH"
-	printf 'point a device feed at http://<host>:%s/%s/<arch>\n' \
-		"$FEED_PORT" "$FEED_REL_PATH"
 	cd "$serve_root"
 	exec python3 -m http.server "$FEED_PORT" --bind 0.0.0.0
 }

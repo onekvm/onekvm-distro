@@ -496,6 +496,8 @@ symlinks are collected by dereferenced content.
 
 `ONEKVM_RELEASE_CHANNEL` selects the feed path under `pkg.onekvm.org`
 (`meta-onekvm/conf/distro/include/onekvm-package-feeds.inc`): `preview`
-(default) uses `preview/nanokvm-pro/${DISTRO_VERSION}`, and `stable` uses
-`nanokvm-pro/${DISTRO_VERSION}`, both using an uncompressed `Packages` index
-with a detached signature.
+(default) uses `preview/${DISTRO_VERSION}`, and `stable` uses
+`${DISTRO_VERSION}`. Shared packages live under `packages/all` and
+`packages/aarch64_cortex-a53/{main,extensions}` (shared by Pro and Go), while
+board-specific packages live under `targets/nanokvm-pro`, all using an
+uncompressed `Packages` index with a detached signature.

@@ -196,11 +196,12 @@ not set it. The full workflow, deployment limits and cache behavior are in
 
 ## Package feeds
 
-Both release channels use `https://pkg.onekvm.org`: `ONEKVM_RELEASE_CHANNEL=preview`
-(default) uses `/preview/<product>/<version>`, and `stable` uses
-`/<product>/<version>`. Images come with the `main`, `onekvm` and
-`onekvm-extensions` feeds for the same machine and system version, plus their trust
-prefixes.
+Both release channels use `https://pkg.onekvm.org` with separated CPU-architecture
+and machine-target feeds: `ONEKVM_RELEASE_CHANNEL=preview` (default) uses
+`/preview/<version>/{packages,targets}/...`, and `stable` uses
+`/<version>/{packages,targets}/...`. Shared packages live under `packages/all` and
+`packages/<arch>/{main,extensions}`; machine-specific packages live under
+`targets/<product>`.
 
 ```sh
 make ONEKVM_RELEASE_CHANNEL=stable feed build

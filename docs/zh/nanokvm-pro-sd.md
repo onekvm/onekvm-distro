@@ -375,5 +375,6 @@ Core 状态中的音频和虚拟介质字段来自配置，USB 的实际情况�
 
 `ONEKVM_RELEASE_CHANNEL` 选择软件源路径，统一托管在 `pkg.onekvm.org`
 （`meta-onekvm/conf/distro/include/onekvm-package-feeds.inc`）：`preview`（默认）使用
-`preview/nanokvm-pro/${DISTRO_VERSION}`，`stable` 使用 `nanokvm-pro/${DISTRO_VERSION}`；
-均使用未压缩 `Packages` 与分离签名。
+`preview/${DISTRO_VERSION}`，`stable` 使用 `${DISTRO_VERSION}`；通用包按架构放在
+`packages/all` 与 `packages/aarch64_cortex-a53/{main,extensions}`（Pro 与 Go 共用），
+机型专属包放在 `targets/nanokvm-pro`；均使用未压缩 `Packages` 与分离签名。

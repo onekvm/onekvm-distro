@@ -265,9 +265,9 @@ def package_directories(path: Path) -> list[Path]:
     if (path / "Packages").is_file():
         return [path]
     return sorted(
-        child
-        for child in path.iterdir()
-        if child.is_dir() and (child / "Packages").is_file()
+        index.parent
+        for index in path.rglob("Packages")
+        if index.is_file()
     )
 
 

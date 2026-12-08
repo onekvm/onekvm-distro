@@ -25,12 +25,13 @@ do_install() {
         ${D}${systemd_system_unitdir}/onekvm-persistence-modules.service
     install -Dm0644 ${S}/persistence/feeds.conf \
         ${D}${sysconfdir}/opkg/onekvm-feed.conf
-    if [ -n "${ONEKVM_DEFAULT_FEED_URL}" ]; then
+    if [ -n "${ONEKVM_FEED_VERSION_URL}" ]; then
         printf '\n%s\n' \
-            'src onekvm-metadata ${ONEKVM_DEFAULT_FEED_URL}/main' \
-            'src onekvm-main ${ONEKVM_DEFAULT_FEED_URL}/main' \
-            'src onekvm-onekvm ${ONEKVM_DEFAULT_FEED_URL}/onekvm' \
-            'src onekvm-extensions ${ONEKVM_DEFAULT_FEED_URL}/onekvm-extensions' \
+            'src onekvm-metadata ${ONEKVM_FEED_VERSION_URL}/packages/all' \
+            'src onekvm-all ${ONEKVM_FEED_VERSION_URL}/packages/all' \
+            'src onekvm-main ${ONEKVM_FEED_VERSION_URL}/packages/${ONEKVM_FEED_ARCH}/main' \
+            'src onekvm-extensions ${ONEKVM_FEED_VERSION_URL}/packages/${ONEKVM_FEED_ARCH}/extensions' \
+            'src onekvm-target ${ONEKVM_FEED_VERSION_URL}/targets/${ONEKVM_FEED_PRODUCT}' \
             >> ${D}${sysconfdir}/opkg/onekvm-feed.conf
     fi
     install -Dm0644 ${D}${sysconfdir}/opkg/onekvm-feed.conf \
