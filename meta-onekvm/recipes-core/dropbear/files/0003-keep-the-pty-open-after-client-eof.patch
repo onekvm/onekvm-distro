@@ -11,7 +11,7 @@ Upstream-Status: Pending
 ---
 --- a/src/svr-chansession.c
 +++ b/src/svr-chansession.c
-@@ -945,10 +945,16 @@
+@@ -913,10 +913,16 @@
  		addchildpid(chansess, pid);
  
  		close(chansess->slave);

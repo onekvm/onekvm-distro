@@ -37,13 +37,12 @@ U-Boot 允许使用 OE patch；固定 `SRCREV` 须指向不含该改动的提交
 | `cviruntime`（NanoKVM NPU） | Sophgo cviruntime | 运行库默认选第一个 carveout ION 堆；补丁改为优先使用 onekvm-lazy-cma 的 `lazy-cma` 堆，找不到再回退 carveout。 |
 | GCC、binutils（`meta-onekvm-bsp`） | GNU | RISC-V C906 的 XTheadVector 0.7 支持：GCC 自动向量化、0.7 指令名、`thead-c906-nanokvm` 的 XTheadZvamo 和整数扩展降级；binutils 把 Sipeed 目标文件的 `v0p7` 识别为 XTheadVector。 |
 | systemd、initramfs-framework、BusyBox、base-passwd、util-linux、shadow、procps、opkg | OE 上游 | 发行版集成及兼容修复（musl、utmps、只读根 overlay、opkg 签名与 SHA-256 等）。 |
-| Dropbear | Dropbear | 2026.94 已包含 CVE-2019-6111 和 CVE-2026-35385 的修复。发行版保留 PTY 会话及 musl 上 utmps 会话记账的补丁。 |
+| Dropbear | Dropbear | 保持 PTY 在客户端 EOF 后可用；musl 上通过 utmps 记录 SSH 会话（含无 PTY 的命令会话）。 |
 | opkg-utils | Yocto | `opkg-make-index` 同时输出 md5 和 sha256 时每个包只读一次；每次 `do_rootfs` 都要为全部依赖包重建索引。 |
 | RAUC | RAUC | 安装请求可指定仅本次使用的证书信任库，保留签名、数据完整性和机型校验，不改全局信任库；NanoKVM 上安装和启动标记期间持有 userdata 写入租约。 |
 | utmps | skarnet | systemd socket 激活集成：从连接读取内核 UID/GID，复用监听进程并空闲退出，替代 s6 的凭据环境变量，避免每次查询创建 unit；复用并裁剪失效会话记录。 |
 | `openai-codex` | OpenAI | 目标环境兼容：riscv64 使用不带指针压缩沙箱的 rusty_v8 预编译库，避开当前 Rust 工具链不支持的 if-let guard 语法。 |
 | `pocketjs-native` | PocketJS（`pocket-nexus/pocketjs`） | 补丁位于 `meta-onekvm/recipes-devtools/pocketjs/files/`，按 `0001`–`0005` 顺序应用到官方 `9123a1d4`。保留 QuickJS 字节码、圆弧采样、字形下缘、流式贴图存储和共享 DOM／按需图片。编译器、屏幕 Rust 宿主和本地开发共用这套补丁。 |
-| curl | curl | 目标包使用 8.23.0，跳过该版本已包含的 OE 回移补丁。native 和 SDK 继续使用 OE 的 8.19.0 及其补丁。目标包的 ptest 超时补丁保留慢速测试机的 600 秒服务器等待。 |
 | wget | GNU | 去除版本信息中由 libuuid 引入的构建 sysroot 路径，保持包可复现。 |
 | android-tools | Android | ADB 调试会话直接启动 Bash；daemon 包显式依赖 Bash。 |
 | `python3-binwalk` | binwalk | Python 3.14 移除了 `imp` 模块，改用 `importlib` 加载用户模块和插件。 |
