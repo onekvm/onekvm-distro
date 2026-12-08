@@ -16,10 +16,39 @@ for tool in $qemu_tools; do
 done
 
 qemu_pid=
+qemu_accel=kvm
 ssh_fixture=
 ephemeral_feed_gpg=
 ssh_opts="-p 2222 -o BatchMode=yes -o ConnectTimeout=1 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 scp_opts="-O -P 2222 -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+
+resolve_qemu_accel() {
+    requested=${ONEKVM_QEMU_ACCEL:-auto}
+    case "$requested" in
+        kvm)
+            if [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+                echo "ONEKVM_QEMU_ACCEL=kvm requested, but /dev/kvm is not readable/writable" >&2
+                return 1
+            fi
+            qemu_accel=kvm
+            ;;
+        tcg)
+            qemu_accel=tcg
+            ;;
+        auto)
+            if [ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+                qemu_accel=kvm
+            else
+                qemu_accel=tcg
+                echo "note: /dev/kvm unavailable; falling back to QEMU TCG software emulation" >&2
+            fi
+            ;;
+        *)
+            echo "unsupported ONEKVM_QEMU_ACCEL: $requested (expected auto, kvm, or tcg)" >&2
+            return 1
+            ;;
+    esac
+}
 
 prepare_ssh_fixture() {
     if [ -z "$ssh_fixture" ]; then
@@ -134,6 +163,7 @@ start_qemu() {
     qemuboot=$2
     log=$3
     [ -z "$qemu_pid" ] || { echo "QEMU is already running" >&2; return 1; }
+    resolve_qemu_accel || return 1
     if [ "$qemu_mode" = host ]; then
         firmware="$(dirname -- "$qemuboot")/ovmf.qcow2"
         if [ ! -r "$firmware" ] && [ -n "${DEPLOY_DIR_IMAGE:-}" ]; then
@@ -143,6 +173,11 @@ start_qemu() {
             [ -r "$firmware" ] || { echo "Missing QEMU firmware: $firmware" >&2; return 1; }
             cp -- "$firmware" "$ssh_fixture/ovmf.qcow2"
         fi
+        if [ "$qemu_accel" = kvm ]; then
+            set -- -cpu host -enable-kvm
+        else
+            set -- -cpu max -accel tcg
+        fi
         qemu-system-x86_64 \
             -device virtio-net-pci,netdev=net0,mac=52:54:00:12:35:02 \
             -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
@@ -150,10 +185,12 @@ start_qemu() {
             -drive file="$image",if=virtio,format=qcow2 \
             -usb -device usb-tablet -usb -device usb-kbd \
             -drive if=pflash,format=qcow2,file="$ssh_fixture/ovmf.qcow2" \
-            -cpu host -machine q35,i8042=off -smp 4 -enable-kvm -m 2048 \
+            "$@" -machine q35,i8042=off -smp 4 -m 2048 \
             -serial mon:stdio -serial null -nographic >"$log" 2>&1 &
-    else
+    elif [ "$qemu_accel" = kvm ]; then
         runqemu "$image" "$qemuboot" nographic slirp ovmf kvm >"$log" 2>&1 &
+    else
+        runqemu "$image" "$qemuboot" nographic slirp ovmf >"$log" 2>&1 &
     fi
     qemu_pid=$!
 }
@@ -225,6 +262,9 @@ install_test_feed_trust() (
 
 wait_for_ssh() {
     limit=${1:-300}
+    if [ "$qemu_accel" = tcg ]; then
+        limit=$((limit * 4))
+    fi
     qemu_wait_attempt=0
     while [ "$qemu_wait_attempt" -lt "$limit" ]; do
         if ! kill -0 "$qemu_pid" 2>/dev/null; then
@@ -244,6 +284,9 @@ wait_for_ssh() {
 wait_for_healthy_slot() {
     expected_slot=${1:-}
     limit=${2:-900}
+    if [ "$qemu_accel" = tcg ]; then
+        limit=$((limit * 4))
+    fi
     qemu_wait_attempt=0
     while [ "$qemu_wait_attempt" -lt "$limit" ]; do
         if ! kill -0 "$qemu_pid" 2>/dev/null; then
@@ -266,6 +309,9 @@ wait_for_healthy_slot() {
 
 wait_for_qemu_exit() {
     limit=${1:-300}
+    if [ "$qemu_accel" = tcg ]; then
+        limit=$((limit * 4))
+    fi
     qemu_wait_attempt=0
     while kill -0 "$qemu_pid" 2>/dev/null && [ "$qemu_wait_attempt" -lt "$limit" ]; do
         qemu_wait_attempt=$((qemu_wait_attempt + 1))
