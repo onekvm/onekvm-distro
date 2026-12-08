@@ -79,6 +79,7 @@ ONEKVM_RELEASE_CHANNEL=${ONEKVM_RELEASE_CHANNEL:-preview}
 ONEKVM_RAUC_SIGNING=${ONEKVM_RAUC_SIGNING:-development}
 ONEKVM_RAUC_RELEASE_DIR=${ONEKVM_RAUC_RELEASE_DIR:-$KAS_WORK_DIR/signing/release-rauc}
 ONEKVM_DEBUG_WORKTREES=${ONEKVM_DEBUG_WORKTREES:-}
+ONEKVM_RELEASE_WORKTREES=${ONEKVM_RELEASE_WORKTREES:-}
 ONEKVM_COMPONENT_LOCAL_MIRROR=${ONEKVM_COMPONENT_LOCAL_MIRROR:-}
 ONEKVM_DISABLE_COMPONENTS=${ONEKVM_DISABLE_COMPONENTS:-}
 ONEKVM_DISABLE_DEV_REPOS=${ONEKVM_DISABLE_DEV_REPOS:-}
@@ -263,6 +264,7 @@ fi
 # branch may need a new worktree.
 DEBUG_SOURCES=$("$SCRIPT_DIR/build-config.sh" debug "$ONEKVM_BUILD_CONF" "$ONEKVM_MACHINE" \
     "$REPO_DIR/.oe/worktrees" "$ONEKVM_DEBUG_WORKTREES")
+DEBUG_REQUESTED_REPOS=$(printf '%s\n' "$DEBUG_SOURCES" | cut -d '|' -f 1 | paste -sd ',' -)
 DEBUG_SOURCES=$(printf '%s\n' "$DEBUG_SOURCES" | sed \
     -e 's/^onekvm-firmware-lt6911uxc|/onekvm-capture-firmware|/' \
     -e 's/^onekvm-nanokvm-recovery|/onekvm-recovery|/' \
@@ -275,6 +277,161 @@ is_debug_repo() {
     esac
     return 1
 }
+
+# Git resolves a repository's alternate object directories
+# (objects/info/alternates) before reading objects, and fails on objects
+# it cannot reach. Mount each one read-only at its host path, following
+# chains. A linked worktree's Git directory is mounted at its host path,
+# so its relative entries resolve there; a repository mounted under
+# /sources resolves relative entries inside the workspace, and only its
+# absolute entries need a mount.
+ALTERNATE_GIT_DIRS=' '
+ALTERNATE_GIT_MOUNTS=
+mount_git_alternates() {
+    pending_objects=$1
+    relative_alternates=$2
+    while [ -n "$pending_objects" ]; do
+        objects=${pending_objects%%|*}
+        case "$pending_objects" in
+            *'|'*) pending_objects=${pending_objects#*|} ;;
+            *) pending_objects= ;;
+        esac
+        if [ -r "$objects/info/alternates" ]; then
+            while IFS= read -r alternate; do
+                case "$alternate" in
+                    ''|'#'*) continue ;;
+                    /*) ;;
+                    *)
+                        [ "$relative_alternates" = yes ] || continue
+                        alternate=$objects/$alternate
+                        ;;
+                esac
+                alternate=$(CDPATH= cd -- "$alternate" 2>/dev/null && pwd) || continue
+                case "$alternate" in
+                    *[[:space:]]*|*'|'*)
+                        echo "Git alternate object path must not contain whitespace or |: $alternate" >&2
+                        exit 2
+                        ;;
+                esac
+                case "$ALTERNATE_GIT_DIRS" in
+                    *" $alternate "*) ;;
+                    *)
+                        ALTERNATE_GIT_DIRS="$ALTERNATE_GIT_DIRS$alternate "
+                        ALTERNATE_GIT_MOUNTS="$ALTERNATE_GIT_MOUNTS -v $alternate:$alternate:ro"
+                        pending_objects=${pending_objects:+$pending_objects|}$alternate
+                        ;;
+                esac
+            done <"$objects/info/alternates"
+        fi
+        relative_alternates=yes
+    done
+}
+
+# Release worktrees are checked-out extension repositories mounted read-only at
+# /sources. Their layer path defaults to oe-recipes and their HEAD supplies
+# the recipe source revision without inheriting externalsrc.
+RELEASE_SPECS=
+RELEASE_REPOS=
+RELEASE_GIT_MOUNTS=
+RELEASE_GIT_DIRS=' '
+RELEASE_RECIPES=' '
+is_release_repo() {
+    case ",$RELEASE_REPOS," in
+        *",$1,"*) return 0 ;;
+    esac
+    return 1
+}
+# Split the list without expanding glob characters in invalid entries.
+set -f
+release_entry=$(printf '%s' "$ONEKVM_RELEASE_WORKTREES" | tr ',' ' ')
+for release_spec in $release_entry; do
+    release_repo=${release_spec%%:*}
+    release_layer=${release_spec#*:}
+    if [ "$release_layer" = "$release_spec" ]; then
+        release_layer=oe-recipes
+    fi
+    case "$release_repo" in
+        ''|.|..|*[!A-Za-z0-9._-]*)
+            echo "invalid ONEKVM_RELEASE_WORKTREES repository: $release_repo" >&2
+            exit 2
+            ;;
+    esac
+    case "/$release_layer/" in
+        *[!A-Za-z0-9._/-]*|*//*|*/../*|*/./*)
+            echo "invalid ONEKVM_RELEASE_WORKTREES layer for $release_repo: $release_layer" >&2
+            exit 2
+            ;;
+    esac
+    case ",$DEBUG_REQUESTED_REPOS,$DEBUG_REPOS," in
+        *",$release_repo,"*)
+            echo "repository $release_repo cannot be listed in both ONEKVM_DEBUG_WORKTREES and ONEKVM_RELEASE_WORKTREES" >&2
+            exit 2
+            ;;
+    esac
+    if is_release_repo "$release_repo"; then
+        echo "duplicate repository in ONEKVM_RELEASE_WORKTREES: $release_repo" >&2
+        exit 2
+    fi
+    release_source_dir=$WORKSPACE_DIR/$release_repo
+    [ -d "$release_source_dir" ] || {
+        echo "release worktree does not exist: $release_source_dir" >&2
+        exit 1
+    }
+    [ -d "$release_source_dir/$release_layer" ] || {
+        echo "release worktree layer does not exist: $release_source_dir/$release_layer" >&2
+        exit 1
+    }
+    [ -e "$release_source_dir/.git" ] &&
+        release_sha=$(git -c safe.directory='*' -C "$release_source_dir" rev-parse --verify HEAD 2>/dev/null) || {
+        echo "release worktree has no Git HEAD: $release_source_dir" >&2
+        exit 1
+    }
+    case "$release_sha" in
+        *[!0-9a-f]*|'') echo "release worktree HEAD must be lowercase hexadecimal: $release_source_dir" >&2; exit 1 ;;
+    esac
+    [ "${#release_sha}" -eq 40 ] || {
+        echo "release worktree HEAD is not a 40-character commit: $release_source_dir" >&2
+        exit 1
+    }
+    recipe_files=$(find -L "$release_source_dir/$release_layer" -name '*.bb' -type f -printf '%f\n')
+    recipe_list=$(printf '%s\n' "$recipe_files" | sed 's/\.bb$//; s/_.*//' | LC_ALL=C sort -u)
+    for recipe in $recipe_list; do
+        case "$recipe" in
+            *[!A-Za-z0-9+.-]*)
+                echo "invalid recipe name in release worktree $release_repo: $recipe" >&2
+                exit 2
+                ;;
+        esac
+        case "$RELEASE_RECIPES" in
+            *" $recipe "*)
+                echo "recipe $recipe is provided by multiple release worktrees" >&2
+                exit 2
+                ;;
+        esac
+        RELEASE_RECIPES="$RELEASE_RECIPES$recipe "
+    done
+    recipe_list=$(printf '%s\n' "$recipe_list" | paste -sd ' ' -)
+    RELEASE_REPOS=${RELEASE_REPOS:+$RELEASE_REPOS,}$release_repo
+    RELEASE_SPECS="$RELEASE_SPECS$release_repo|$release_layer|$release_sha|$recipe_list
+"
+    if [ -f "$release_source_dir/.git" ]; then
+        release_common_dir=$(git -c safe.directory='*' -C "$release_source_dir" rev-parse --path-format=absolute --git-common-dir) || exit 2
+        case "$release_common_dir" in
+            *[[:space:]]*|*'|'*) echo "Git directory path must not contain whitespace or |: $release_common_dir" >&2; exit 2 ;;
+        esac
+        case "$RELEASE_GIT_DIRS" in
+            *" $release_common_dir "*) ;;
+            *)
+                RELEASE_GIT_DIRS="$RELEASE_GIT_DIRS$release_common_dir "
+                RELEASE_GIT_MOUNTS="$RELEASE_GIT_MOUNTS -v $release_common_dir:$release_common_dir:ro"
+                mount_git_alternates "$release_common_dir/objects" yes
+                ;;
+        esac
+    elif [ -d "$release_source_dir/.git" ]; then
+        mount_git_alternates "$release_source_dir/.git/objects" no
+    fi
+done
+set +f
 
 COMPONENT_LOCK=$REPO_DIR/kas/components.lock
 MACHINE_COMPONENT_LOCK=$REPO_DIR/kas/components-machines.lock
@@ -295,8 +452,9 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     else
         selected_private_lock=/dev/null
     fi
-    selected_components=$(awk -F '|' -v OFS='|' -v targets="${ONEKVM_COMPONENT_TARGETS:-}" \
-        -v debug="$DEBUG_REPOS" -v machine="$component_machine" '
+    effective_lock=$KAS_STATE_DIR/components.lock
+    awk -F '|' -v OFS='|' -v targets="${ONEKVM_COMPONENT_TARGETS:-}" \
+        -v debug="$DEBUG_REPOS" -v release="$RELEASE_REPOS" -v machine="$component_machine" '
         BEGIN {
             count = split(targets, requested, /[[:space:]]+/)
             for (i = 1; i <= count; ++i)
@@ -305,8 +463,12 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
             count = split(debug, worktrees, ",")
             for (i = 1; i <= count; ++i)
                 debug_repos[worktrees[i]] = 1
+            count = split(release, worktrees, ",")
+            for (i = 1; i <= count; ++i)
+                release_repos[worktrees[i]] = 1
         }
-        /^[[:space:]]*(#|$)/ { next }
+        /^[[:space:]]*(#|$)/ || $2 in release_repos { next }
+        FILENAME == ARGV[1] { print; next }
         {
             selected = $2 in debug_repos
             if (machine != "" && index("," $9 ",", "," machine ","))
@@ -319,12 +481,9 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
                 print
             }
         }
-    ' "$MACHINE_COMPONENT_LOCK" "$EXTENSION_COMPONENT_LOCK" "$selected_private_lock")
-    if [ -n "$selected_components" ]; then
-        COMPONENT_LOCK=$KAS_STATE_DIR/components.lock
-        cat "$REPO_DIR/kas/components.lock" >"$COMPONENT_LOCK"
-        printf '%s\n' "$selected_components" >>"$COMPONENT_LOCK"
-    fi
+    ' "$COMPONENT_LOCK" "$MACHINE_COMPONENT_LOCK" "$EXTENSION_COMPONENT_LOCK" "$selected_private_lock" \
+        >"$effective_lock"
+    COMPONENT_LOCK=$effective_lock
     local_components=$(awk -F '|' -v mirror="$ONEKVM_COMPONENT_LOCAL_MIRROR" '
         /^[[:space:]]*(#|$)/ { next }
         mirror != "" || $3 == "file:///sources/" $2 { print $2 }
@@ -425,6 +584,43 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     EXTRA_KAS_CONFIGS="$EXTRA_KAS_CONFIGS:/repo/$KAS_STATE_REL/onekvm-components.yml"
 fi
 
+RELEASE_CONFIG="$KAS_STATE_DIR/onekvm-release-worktrees.yml"
+if [ -n "$RELEASE_SPECS" ]; then
+    {
+        printf '%s\n' \
+            'header:' \
+            '  version: 21' \
+            '' \
+            'bblayers_conf_header:' \
+            '  onekvm-release-worktrees: |'
+        while IFS='|' read -r release_repo release_layer release_sha recipe_list; do
+            [ -n "$release_repo" ] || continue
+            printf '    BBLAYERS:append = " /sources/%s/%s"\n' \
+                "$release_repo" "$release_layer"
+        done <<EOF
+$RELEASE_SPECS
+EOF
+        printf '%s\n' \
+            '' \
+            'local_conf_header:' \
+            '  onekvm-release-worktrees: |'
+        while IFS='|' read -r release_repo release_layer release_sha recipe_list; do
+            [ -n "$release_repo" ] || continue
+            for recipe_pn in $recipe_list; do
+                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "%s"\n' \
+                    "$recipe_pn" "$release_sha"
+                printf '    ONEKVM_COMPONENT_GIT_URI:pn-%s = "git:///sources/%s;protocol=file;nobranch=1"\n' \
+                    "$recipe_pn" "$release_repo"
+            done
+        done <<EOF
+$RELEASE_SPECS
+EOF
+    } >"$RELEASE_CONFIG"
+    EXTRA_KAS_CONFIGS="$EXTRA_KAS_CONFIGS:/repo/$KAS_STATE_REL/onekvm-release-worktrees.yml"
+else
+    rm -f "$RELEASE_CONFIG"
+fi
+
 PRIVATE_LAYER_CONFIG="$KAS_STATE_DIR/onekvm-private-layer.yml"
 if [ -n "$PRIVATE_LAYER" ]; then
     printf '%s\n' \
@@ -478,6 +674,13 @@ if [ -z "$ONEKVM_DISABLE_DEV_REPOS" ] && [ -r "$REPO_DIR/.env" ]; then
             /*) ;;
             *) echo "development repository path must be absolute: $source_dir" >&2; exit 2 ;;
         esac
+        case "$RELEASE_RECIPES" in
+            *" $recipe "*)
+                printf 'development repository %s skipped; release worktree provides it\n' "$recipe" >&2
+                continue
+                ;;
+        esac
+
         [ -d "$source_dir" ] || {
             echo "mapped development repository does not exist: $source_dir" >&2
             echo "disable it with: make dev repo reset RECIPE=$recipe" >&2
@@ -579,56 +782,6 @@ if [ -n "$DEBUG_SOURCES" ]; then
         '  z-onekvm-debug-worktrees: |' \
         '    INHERIT += "externalsrc onekvm-debug-revision"' \
         >"$DEBUG_CONFIG"
-
-    # Git resolves a repository's alternate object directories
-    # (objects/info/alternates) before reading objects, and fails on objects
-    # it cannot reach. Mount each one read-only at its host path, following
-    # chains. A linked worktree's Git directory is mounted at its host path,
-    # so its relative entries resolve there; a repository mounted under
-    # /sources resolves relative entries inside the workspace, and only its
-    # absolute entries need a mount.
-    #   mount_debug_alternates <objects dir> <mount relative entries: yes|no>
-    mount_debug_alternates() {
-        pending_objects=$1
-        relative_alternates=$2
-        while [ -n "$pending_objects" ]; do
-            objects=${pending_objects%%|*}
-            case "$pending_objects" in
-                *'|'*) pending_objects=${pending_objects#*|} ;;
-                *) pending_objects= ;;
-            esac
-            if [ -r "$objects/info/alternates" ]; then
-                while IFS= read -r alternate; do
-                    case "$alternate" in
-                        ''|'#'*) continue ;;
-                        /*) ;;
-                        *)
-                            [ "$relative_alternates" = yes ] || continue
-                            alternate=$objects/$alternate
-                            ;;
-                    esac
-                    # Git reports a missing directory itself.
-                    alternate=$(CDPATH= cd -- "$alternate" 2>/dev/null && pwd) || continue
-                    case "$alternate" in
-                        *[[:space:]]*|*'|'*)
-                            echo "Git alternate object path must not contain whitespace or |: $alternate" >&2
-                            exit 2
-                            ;;
-                    esac
-                    case "$DEBUG_GIT_DIRS" in
-                        *" $alternate "*) ;;
-                        *)
-                            DEBUG_GIT_DIRS="$DEBUG_GIT_DIRS$alternate "
-                            DEBUG_RW_MOUNTS="$DEBUG_RW_MOUNTS -v $alternate:$alternate:ro"
-                            pending_objects=${pending_objects:+$pending_objects|}$alternate
-                            ;;
-                    esac
-                done <"$objects/info/alternates"
-            fi
-            # Mounted alternates sit at their host paths.
-            relative_alternates=yes
-        done
-    }
 
     DEBUG_SEEN=' '
     DEBUG_GIT_DIRS=' '
@@ -939,11 +1092,11 @@ if [ -n "$DEBUG_SOURCES" ]; then
                 *)
                     DEBUG_GIT_DIRS="$DEBUG_GIT_DIRS$common_dir "
                     DEBUG_RW_MOUNTS="$DEBUG_RW_MOUNTS -v $common_dir:$common_dir:rw"
-                    mount_debug_alternates "$common_dir/objects" yes
+                    mount_git_alternates "$common_dir/objects" yes
                     ;;
             esac
         elif [ -d "$source_dir/.git" ]; then
-            mount_debug_alternates "$source_dir/.git/objects" no
+            mount_git_alternates "$source_dir/.git/objects" no
         fi
         if [ "$source_spec" = current ]; then
             printf 'debug worktree: %s -> %s (tree %s, build %s)\n' \
@@ -1010,7 +1163,7 @@ fi
 # directories as read-write without opening the rest of the workspace.
 KERNEL_RW_MOUNTS=
 for kernel_tree in linux-6.18.y linux-6.18-sg200x linux-6.18-rv1106 linux-6.18-ax620e; do
-    if ! is_debug_repo "$kernel_tree" && [ -d "$WORKSPACE_DIR/$kernel_tree/.git" ]; then
+    if ! is_debug_repo "$kernel_tree" && ! is_release_repo "$kernel_tree" && [ -d "$WORKSPACE_DIR/$kernel_tree/.git" ]; then
         KERNEL_RW_MOUNTS="$KERNEL_RW_MOUNTS -v $WORKSPACE_DIR/$kernel_tree:/sources/$kernel_tree:rw"
     fi
 done
@@ -1018,7 +1171,7 @@ done
 # externalsrc records its source hash in Git metadata; keep source files read-only.
 SOURCE_GIT_RW_MOUNTS=
 source_tree=onekvm-extension-screen-display
-if ! is_debug_repo "$source_tree" && [ -d "$WORKSPACE_DIR/$source_tree/.git" ]; then
+if ! is_debug_repo "$source_tree" && ! is_release_repo "$source_tree" && [ -d "$WORKSPACE_DIR/$source_tree/.git" ]; then
     SOURCE_GIT_RW_MOUNTS="-v $WORKSPACE_DIR/$source_tree/.git:/sources/$source_tree/.git:rw"
 fi
 
@@ -1210,6 +1363,8 @@ run_container() {
         -v "$WORKSPACE_DIR:/sources:ro" \
         $KERNEL_RW_MOUNTS \
         $SOURCE_GIT_RW_MOUNTS \
+        $RELEASE_GIT_MOUNTS \
+        $ALTERNATE_GIT_MOUNTS \
         $DEBUG_RW_MOUNTS \
         -v "$KAS_WORK_DIR:/work:rw" \
         -v "$SIGNING_DIR:/work/signing:rw" \
