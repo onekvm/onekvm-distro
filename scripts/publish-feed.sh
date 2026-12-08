@@ -450,6 +450,35 @@ stage_feed() {
 	printf 'example feed config: %s/feeds.conf.example\n' "$FEED_ROOT"
 }
 
+fetch_http_baseline() {
+	base_url=$1
+	target_dir=$2
+	for channel in main onekvm "$FEED_EXTENSIONS_DIR"; do
+		url=$base_url/$channel/Packages
+		out=$target_dir/$channel/Packages
+		mkdir -p "$target_dir/$channel"
+		http_code=$(curl -sS -o "$out.tmp" -w '%{http_code}' --max-time 20 "$url") || {
+			rm -f "$out.tmp"
+			echo "failed to read remote feed baseline from $url" >&2
+			return 1
+		}
+		case "$http_code" in
+			200)
+				mv "$out.tmp" "$out"
+				;;
+			404)
+				rm -f "$out.tmp"
+				rmdir "$target_dir/$channel" 2>/dev/null || true
+				;;
+			*)
+				rm -f "$out.tmp"
+				echo "unexpected HTTP $http_code reading remote feed baseline from $url" >&2
+				return 1
+				;;
+		esac
+	done
+}
+
 publish_feed() {
 	stage_feed
 	[ -n "${FEED_DEST:-}" ] || {
@@ -458,24 +487,36 @@ publish_feed() {
 	}
 	case "$FEED_DEST" in
 		*://*|*:*)
-			# rsync needs parents to exist; create channel/product/version remotely over SSH.
 			case "$FEED_DEST" in
-				*://*) ;;
-				*:*)
-					remote_host=${FEED_DEST%%:*}
-					remote_base=${FEED_DEST#*:}
-					ssh "$remote_host" "mkdir -p '$remote_base/$FEED_REL_PATH'"
-					;;
+				*://*) remote_dest=${FEED_DEST%/}/$FEED_REL_PATH ;;
+				*:) remote_dest=${FEED_DEST}$FEED_REL_PATH ;;
+				*:/) remote_dest=${FEED_DEST}$FEED_REL_PATH ;;
+				*) remote_dest=${FEED_DEST%/}/$FEED_REL_PATH ;;
 			esac
-			# Check the actual destination as well: a fresh checkout may have no
-			# local feed history. Failure to read that history must stop publishing.
+			# Create channel/product/version via rsync --mkpath so rrsync-restricted
+			# accounts work without requiring shell execution over SSH.
 			baseline=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-baseline.XXXXXX")
-			trap 'rm -rf "$baseline"' EXIT
-			rsync -a --include='*/' --include='*/Packages' --exclude='*' \
-				"$FEED_DEST/$FEED_REL_PATH/" "$baseline/"
+			empty_dir=$(mktemp -d "${TMPDIR:-/tmp}/onekvm-feed-empty.XXXXXX")
+			rsync_err=$baseline/.rsync.err
+			trap 'rm -rf "$baseline" "$empty_dir"' EXIT
+			rsync -a --mkpath --chmod=Du=rwx,Dg=rx,Do=rx "$empty_dir/" "$remote_dest/"
+			# Check the actual destination as well: a fresh checkout may have no
+			# local feed history. Write-only rrsync servers reject rsync reads, so
+			# fall back to fetching the public HTTPS Packages indexes from FEED_BASE_URL.
+			if ! rsync -a --include='*/' --include='*/Packages' --exclude='*' \
+				"$remote_dest/" "$baseline/" 2>"$rsync_err"; then
+				if grep -qi 'write-only server' "$rsync_err"; then
+					fetch_http_baseline "${FEED_BASE_URL%/}/$FEED_REL_PATH" "$baseline"
+				else
+					cat "$rsync_err" >&2
+					exit 1
+				fi
+			fi
+			rm -f "$rsync_err"
 			check_transition "$baseline" "$FEED_ROOT"
-			rsync -a --delete "$FEED_ROOT"/ "$FEED_DEST/$FEED_REL_PATH/"
-			rm -rf "$baseline"
+			rsync -a --delete --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r \
+				"$FEED_ROOT"/ "$remote_dest/"
+			rm -rf "$baseline" "$empty_dir"
 			trap - EXIT
 			;;
 		*)
