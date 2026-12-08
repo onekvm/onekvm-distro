@@ -35,16 +35,6 @@ PREFERRED_PROVIDER_virtual/kernel = "linux-ax620e"
 PREFERRED_VERSION_linux-ax620e = "6.18%"
 KERNEL_IMAGETYPE = "Image"
 
-# One place for the AX620E kernel source revision. The recipe fetches it and
-# the release string carries its short hash (6.18.57-onekvm-<hash>). Only the
-# kernel recipe reads it while parsing; module recipes take the release from
-# the built kernel. When linux-6.18-ax620e is a debug worktree, scripts/kas.sh
-# sets ONEKVM_AX620E_KERNEL_REV for the kernel recipe through
-# onekvm-debug-revision.bbclass.
-ONEKVM_AX620E_SRCREV = "9c99e19b2299e4129ffec68899e882c443d7dd60"
-ONEKVM_AX620E_KERNEL_REV ?= "${@d.getVar('ONEKVM_AX620E_SRCREV')[:7]}"
-KERNEL_LOCALVERSION = "-onekvm-${ONEKVM_AX620E_KERNEL_REV}"
-
 # USB host disks without linking unused SCSI into Image, and the public
 # EIP-130 engine exported through the standard Linux Crypto API.
 MACHINE_ESSENTIAL_EXTRA_RDEPENDS += "kernel-module-usb-storage kernel-module-sd-mod kernel-module-axera-eip130 axera-eip130-firmware"

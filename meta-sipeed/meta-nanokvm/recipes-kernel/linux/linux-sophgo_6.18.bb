@@ -1,22 +1,21 @@
 SUMMARY = "Linux 6.18 SG2002 kernel for OneKVM NanoKVM"
 PR = "r2"
-HOMEPAGE = "https://github.com/onekvm/linux-6.18-sg200x"
+HOMEPAGE = "https://www.kernel.org/"
 LICENSE = "GPL-2.0-only"
-LIC_FILES_CHKSUM = "file://${SOPHGO_KERNEL_SOURCE}/COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
+LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
+
+require recipes-kernel/linux/linux-onekvm-lts.inc
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/${BPN}:"
 
 COMPATIBLE_MACHINE = "^onekvm-nanokvm$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
-SOPHGO_KERNEL_SRCREV = "c4b2e8a7b86f252e92f7084788670a73f4a74608"
-SOPHGO_KERNEL_SOURCE = "${S}/linux"
+SOPHGO_KERNEL_SOURCE = "${S}"
 SOPHGO_KERNEL_BUILD = "${B}"
 
-ONEKVM_KERNEL_FETCH_URI = "git://github.com/onekvm/linux-6.18-sg200x.git;protocol=https;branch=main;name=kernel;destsuffix=sdk/linux"
-
-SRC_URI = " \
-    ${ONEKVM_KERNEL_FETCH_URI} \
+SRC_URI += " \
+    file://0001-linux-sg200x-platform-support.patch \
     file://${SOPHGO_BOARD}_defconfig \
     file://onekvm-nanokvm-nfs.cfg \
     file://onekvm-nanokvm-nspawn.cfg \
@@ -25,25 +24,17 @@ SRC_URI = " \
     file://onekvm-nanokvm-f2fs.cfg \
     file://onekvm-nanokvm-xtheadvector.cfg \
     file://onekvm-nanokvm-sdio.cfg \
-    file://0004-onekvm-nanokvm-alpha-dt-fixup.patch;patchdir=linux \
-    file://0005-mmc-cv181x-use-live-clock.patch;patchdir=linux \
-    file://0006-nanokvm-optional-sdio.patch;patchdir=linux \
-    file://0003-usb-gadget-f_uac1-fix-configfs-name-writes.patch;patchdir=linux \
-    file://0008-usb-dwc2-restart-nonisoc-in-after-bna.patch;patchdir=linux \
-    file://0009-usb-dwc2-copy-sg-isoc-in-requests.patch;patchdir=linux \
-    file://0010-usb-dwc2-unmask-nak-only-while-isoc-in-waits.patch;patchdir=linux \
-    file://0011-usb-dwc2-report-missed-isoc-in.patch;patchdir=linux \
-    file://0012-usb-dwc2-signal-remote-wakeup.patch;patchdir=linux \
-    file://0013-net-stmmac-parse-cvitek-gmac-filters.patch;patchdir=linux \
+    file://0004-onekvm-nanokvm-alpha-dt-fixup.patch \
+    file://0005-mmc-cv181x-use-live-clock.patch \
+    file://0006-nanokvm-optional-sdio.patch \
+    file://0003-usb-gadget-f_uac1-fix-configfs-name-writes.patch \
+    file://0008-usb-dwc2-restart-nonisoc-in-after-bna.patch \
+    file://0009-usb-dwc2-copy-sg-isoc-in-requests.patch \
+    file://0010-usb-dwc2-unmask-nak-only-while-isoc-in-waits.patch \
+    file://0011-usb-dwc2-report-missed-isoc-in.patch \
+    file://0012-usb-dwc2-signal-remote-wakeup.patch \
+    file://0013-net-stmmac-parse-cvitek-gmac-filters.patch \
 "
-SRCREV_kernel = "${SOPHGO_KERNEL_SRCREV}"
-SRCREV_FORMAT = "kernel"
-
-# Keep the kernel fetch revision-addressed while avoiding its full history.
-BB_GIT_SHALLOW = "1"
-BB_GIT_SHALLOW_DEPTH = "1"
-
-S = "${UNPACKDIR}/sdk"
 B = "${WORKDIR}/build"
 
 PROVIDES += "virtual/kernel"
@@ -51,9 +42,8 @@ PROVIDES += "virtual/kernel"
 inherit cml1 deploy kernel-arch python3native
 require recipes-kernel/linux/onekvm-kernel-module-install.inc
 
-# This recipe deliberately uses the vendor SDK layout instead of inheriting
-# kernel.bbclass.  Point cml1's interactive task at the real kernel source and
-# out-of-tree build directory so `bitbake -c menuconfig virtual/kernel` works.
+# Point cml1's interactive task at the kernel source and out-of-tree build
+# directory so `bitbake -c menuconfig virtual/kernel` works.
 KCONFIG_CONFIG_ROOTDIR = "${SOPHGO_KERNEL_BUILD}"
 ONEKVM_KCONFIG_OEMAKE = 'ARCH="${ARCH}" CROSS_COMPILE="${TARGET_PREFIX}" HOSTCC="${BUILD_CC}" HOSTCFLAGS="${BUILD_CFLAGS}" HOSTLDFLAGS="${BUILD_LDFLAGS}"'
 KCONFIG_CONFIG_COMMAND = "-C ${SOPHGO_KERNEL_SOURCE} O=${SOPHGO_KERNEL_BUILD} LOCALVERSION= menuconfig ${ONEKVM_KCONFIG_OEMAKE}"

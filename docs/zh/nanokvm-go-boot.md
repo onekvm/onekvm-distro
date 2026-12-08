@@ -53,7 +53,7 @@ BootROM → boot.bin（OneKVM SPL，AArch64 EL3）
 | [ax620e_sdk](https://github.com/onekvm/ax620e_sdk) | `meta-sipeed/meta-nanokvm-go/recipes-bsp/firmware/go-sdk.inc` 的 `SRCREV` |
 | [onekvm-nanokvm-go-machine](https://github.com/onekvm/onekvm-nanokvm-go-machine)（`/init`、机型文件） | `meta-sipeed/meta-nanokvm-go/recipes-onekvm/onekvm-machine-nanokvm-go/go-source.inc` 的 `SRCREV` |
 | 官方 U-Boot | `meta-onekvm-bsp/recipes-bsp/u-boot/onekvm-u-boot-upstream.inc` 的 tag 与 `SRCREV` |
-| [linux-6.18-ax620e](https://github.com/onekvm/linux-6.18-ax620e) | `meta-sipeed/conf/machine/include/onekvm-ax620e.inc` 的 `ONEKVM_AX620E_SRCREV` |
+| [Linux 6.18 LTS](https://www.kernel.org/) | `meta-onekvm-bsp/recipes-kernel/linux/linux-onekvm-lts.inc` 的 `LINUX_VERSION` 和 `SRC_URI[sha256sum]`，以及 `linux-ax620e` 的补丁 |
 
 固件、FIT 和 SD 镜像的组合脚本（`package-firmware.py`、`package-fit.py`、`build-sd.py`）
 直接从构建容器的 `/sources/onekvm-nanokvm-go-machine/` 调用，配方用

@@ -1,18 +1,16 @@
 SUMMARY = "Linux 6.18 for Rockchip RV1106 (Luckfox PicoKVM)"
-HOMEPAGE = "https://github.com/onekvm/linux-6.18-rv1106"
+HOMEPAGE = "https://www.kernel.org/"
 
 require recipes-kernel/linux/linux-onekvm-mainline.inc
 
 COMPATIBLE_MACHINE = "^onekvm-picokvm$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
-SRC_URI += "git://github.com/onekvm/linux-6.18-rv1106.git;protocol=https;branch=bringup/rk-peripherals;destsuffix=linux \
-           file://onekvm-picokvm-nfs.cfg \
+SRC_URI += " \
+    file://0002-linux-rv1106-platform-support.patch \
+    file://0003-media-rockchip-kmpp.patch \
+    file://onekvm-picokvm-nfs.cfg \
 "
-# The RV1106 camera, ISP, KMPP and crypto drivers are on bringup/rk-peripherals,
-# not main yet. ONEKVM_DEBUG_WORKTREES=linux-6.18-rv1106 builds a local tree.
-SRCREV = "37a350d89172e5470309050682cb3a74b0ebbb74"
-LINUX_VERSION = "6.18.57"
 
 KBUILD_DEFCONFIG = "multi_v7_defconfig"
 ONEKVM_KERNEL_FRAGMENT = "arch/arm/configs/rv1106_onekvm.config"

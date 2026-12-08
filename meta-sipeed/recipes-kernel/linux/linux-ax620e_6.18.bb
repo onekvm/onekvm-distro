@@ -1,16 +1,32 @@
 SUMMARY = "Linux 6.18 for Axera AX620E (NanoKVM Pro / Go)"
-HOMEPAGE = "https://github.com/onekvm/linux-6.18-ax620e"
+HOMEPAGE = "https://www.kernel.org/"
 
 require recipes-kernel/linux/linux-onekvm-mainline.inc
 
 COMPATIBLE_MACHINE = "^(onekvm-nanokvm-pro|onekvm-nanokvm-go)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
-SRC_URI += "git://github.com/onekvm/linux-6.18-ax620e.git;protocol=https;branch=main;destsuffix=linux"
-LINUX_VERSION = "6.18.57"
-SRCREV = "${ONEKVM_AX620E_SRCREV}"
+SRC_URI += "file://0002-linux-ax620e-platform-support.patch"
 
-# Both machine source revisions already include the UAC1 configfs fix.
+KERNEL_LOCALVERSION = "-onekvm-${ONEKVM_AX620E_KERNEL_REV}"
+
+python () {
+    import hashlib
+    import oe.patch
+
+    # The debug revision class supplies the worktree commit for EXTERNALSRC.
+    if d.getVar('ONEKVM_AX620E_KERNEL_REV'):
+        return
+
+    # A BSP patch change must give the new kernel its own module directory.
+    revision = hashlib.sha256(d.getVarFlag('SRC_URI', 'sha256sum').encode())
+    for patch in oe.patch.src_patches(d, expand=False):
+        _, _, path, _, _, _ = bb.fetch2.decodeurl(patch)
+        bb.parse.mark_dependency(d, path)
+        with open(path, 'rb') as source:
+            revision.update(hashlib.sha256(source.read()).digest())
+    d.setVar('ONEKVM_AX620E_KERNEL_REV', revision.hexdigest()[:7])
+}
 
 KBUILD_DEFCONFIG:onekvm-nanokvm-pro = "ax630c_nanokvm_pro_defconfig"
 KBUILD_DEFCONFIG:onekvm-nanokvm-go = "ax620q_nanokvm_go_defconfig"

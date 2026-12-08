@@ -2,6 +2,7 @@ LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
 
 inherit kernel
+require linux-onekvm-lts.inc
 require onekvm-kernel-module-install.inc
 require onekvm-kernel-module-packages.inc
 
@@ -14,15 +15,9 @@ SRC_URI += "\
 
 DEPENDS += "openssl-native util-linux-native"
 
-LINUX_VERSION ?= "6.18.45"
-PV = "${LINUX_VERSION}"
 LINUX_VERSION_EXTENSION ?= "-onekvm"
 
-S = "${UNPACKDIR}/linux"
 B = "${WORKDIR}/build"
-
-BB_GIT_SHALLOW = "1"
-BB_GIT_SHALLOW_DEPTH = "1"
 
 KBUILD_DEFCONFIG ?= "defconfig"
 ONEKVM_KERNEL_FRAGMENT ?= ""

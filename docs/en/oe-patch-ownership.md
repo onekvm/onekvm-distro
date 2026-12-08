@@ -15,9 +15,15 @@ without a project-maintained source repository may keep patches.
 | Recipe | Upstream | Patches and reason for retention |
 | --- | --- | --- |
 | `u-boot` (NanoKVM), `onekvm-picokvm-uboot`, `onekvm-go-uboot`, `ax620e-uboot` | Official U-Boot; pinned tag in `meta-onekvm-bsp/recipes-bsp/u-boot/onekvm-u-boot-upstream.inc` | All use official upstream source; project changes are maintained exclusively as OE patches with no source fork. Patches live in board layers per machine: SG200x patches for NanoKVM (`meta-sipeed/meta-nanokvm`), RV1103B/RV1106 platform and board patches for PicoKVM (`meta-luckfox/meta-picokvm`), and shared AX620E SoC patches in `meta-sipeed` plus per-board patches for Go and Pro. Review each patch on U-Boot upgrades and drop any merged upstream. |
-| `linux-rv1106`, `linux-ax620e`, `linux-yocto` (x86_64) | OneKVM kernels and OE upstream kernel | Shared `meta-onekvm-bsp/recipes-kernel/linux/files/0001-usb-gadget-mass-storage-onekvm-msd.patch`: USB MSD DVD ISO profile and NBD direct-BIO. None of the three pinned sources include this change; `linux-sophgo` already includes it in source and does not apply this patch. |
-| `linux-ax620e` (NanoKVM Pro only) | OneKVM AX620E kernel | `0007-mmc-axera-sd-tuning-retry.patch`: resets the DLL after an SD tuning timeout and retries a full scan a bounded number of times. Pinned source (`ONEKVM_AX620E_SRCREV` in `meta-sipeed/conf/machine/include/onekvm-ax620e.inc`) does not include this fix; drop the patch once merged into source and the pinned revision is updated. |
-| `linux-sophgo` | OneKVM SG200x kernel | Alpha OLED/ATX pin ownership and PCIe optional SDIO (`0004`, `0006`), SD functional clock fix (`0005`), UAC1 configfs name fix (`0003`), DWC2 descriptor DMA interrupt-IN BNA recovery (`0008`), DWC2 isochronous-IN scatter-gather copy, NAK interrupt masking, and missed-transfer reporting needed for USB camera (`0009`–`0011`), DWC2 remote wakeup (`0012`), and CVITEK Ethernet reading device-tree multicast filter config to receive mDNS (`0013`). Pinned revision (`SOPHGO_KERNEL_SRCREV`) does not include these changes. `0005` and `0008` are already committed on `linux-6.18-sg200x` main; drop them when updating the pinned revision. |
+| `linux-sophgo` (NanoKVM) | kernel.org 6.18 LTS | SG200x platform and NanoKVM board patches live in `meta-sipeed/meta-nanokvm/recipes-kernel/linux/linux-sophgo/`. The platform patch includes this machine’s USB MSD changes. Later patches retain SD, OLED/ATX, USB gadget, and Ethernet fixes. |
+| `linux-ax620e` (NanoKVM Pro / Go) | kernel.org 6.18 LTS | AX620E platform and Pro / Go board patches live in `meta-sipeed/recipes-kernel/linux/linux-ax620e/`. SD tuning retry (`0007`) applies to Pro only. |
+| `linux-rv1106` (PicoKVM) | kernel.org 6.18 LTS | RV1106 platform, PicoKVM board, and KMPP encoder patches live in `meta-luckfox/meta-picokvm/recipes-kernel/linux/linux-rv1106/`. |
+| `linux-rv1106`, `linux-ax620e`, `linux-yocto` (x86_64) | kernel.org 6.18 LTS or OE upstream kernel | USB MSD DVD ISO profile and NBD direct-BIO share patch `0001` in `meta-onekvm-bsp/recipes-kernel/linux/files/`. |
+
+The three vendor kernels share the kernel.org version and SHA-256 in
+`meta-onekvm-bsp/recipes-kernel/linux/linux-onekvm-lts.inc`. Update both
+together, check the patches for each machine, and build its kernel and
+modules. The patch headers record the original fork commits used for the migration.
 
 ## Patches in component repositories
 
@@ -43,7 +49,7 @@ None of the recipes below have a project-maintained source repository.
 | utmps | skarnet | systemd socket-activation integration: reads kernel UID/GID from the connection, reuses the listening process, and exits on idle instead of relying on s6 credential environment variables so each query does not spawn a unit; reuses and prunes stale session records. |
 | `openai-codex` | OpenAI | Target compatibility: uses prebuilt `rusty_v8` libraries without the pointer-compression sandbox on riscv64, avoiding `if-let` guard syntax unsupported by the current Rust toolchain. |
 | `pocketjs-native` | PocketJS (`pocket-nexus/pocketjs`) | Patches in `meta-onekvm/recipes-devtools/pocketjs/files/` applied in order `0001`–`0005` on top of official `9123a1d4`. Preserves QuickJS bytecode, arc sampling, glyph descenders, streaming texture storage, and shared DOM / on-demand images. Shared by the compiler, screen Rust host, and local development. |
-| curl | curl | Replaces the OE ptest timeout patch for the upgraded version while keeping the 600-second server wait for slow test hosts. |
+| curl | curl | The 8.23.0 target package skips OE backports already included in that release. Native and SDK builds use OE's 8.19.0 and its patches. The target ptest patch keeps the 600-second server wait for slow test hosts. |
 | wget | GNU | Strips the build sysroot path introduced by libuuid from version output to keep the package reproducible. |
 | android-tools | Android | Launches Bash directly for ADB debug sessions; the daemon package explicitly depends on Bash. |
 | `python3-binwalk` | binwalk | Python 3.14 removed the `imp` module; switches user module and plugin loading to `importlib`. |

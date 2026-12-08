@@ -54,7 +54,7 @@ Pinned revisions:
 | [ax620e_sdk](https://github.com/onekvm/ax620e_sdk) | `SRCREV` in `meta-sipeed/meta-nanokvm-go/recipes-bsp/firmware/go-sdk.inc` |
 | [onekvm-nanokvm-go-machine](https://github.com/onekvm/onekvm-nanokvm-go-machine) (`/init`, machine files) | `SRCREV` in `meta-sipeed/meta-nanokvm-go/recipes-onekvm/onekvm-machine-nanokvm-go/go-source.inc` |
 | Upstream U-Boot | Tag and `SRCREV` in `meta-onekvm-bsp/recipes-bsp/u-boot/onekvm-u-boot-upstream.inc` |
-| [linux-6.18-ax620e](https://github.com/onekvm/linux-6.18-ax620e) | `ONEKVM_AX620E_SRCREV` in `meta-sipeed/conf/machine/include/onekvm-ax620e.inc` |
+| [Linux 6.18 LTS](https://www.kernel.org/) | `LINUX_VERSION` and `SRC_URI[sha256sum]` in `meta-onekvm-bsp/recipes-kernel/linux/linux-onekvm-lts.inc`, plus the `linux-ax620e` patches |
 
 Assembly scripts for firmware, FIT, and SD images (`package-firmware.py`, `package-fit.py`,
 `build-sd.py`) are invoked directly from `/sources/onekvm-nanokvm-go-machine/` inside the build

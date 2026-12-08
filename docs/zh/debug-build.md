@@ -144,12 +144,11 @@ make CONF= build package onekvm-ui          # 本次不读配置文件
 
 ### AX620E 内核 release
 
-NanoKVM Pro／Go 的内核 release 为 `<内核版本>-onekvm-<7 位提交>`。`uname -r`、
-`/lib/modules/<release>/`、模块包名和 vermagic 都使用它。固定构建取
-`meta-sipeed/conf/machine/include/onekvm-ax620e.inc` 中 `ONEKVM_AX620E_SRCREV`
-的前 7 位；该变量也是配方 `SRCREV` 的唯一来源。调试 `linux-6.18-ax620e` 时取工作树
-`HEAD` 的前 7 位，已跟踪文件有未提交改动时加 `-dirty`。模块配方从已构建的内核
-读取 release，内核换提交不改 `local.conf`，不会触发全量解析。
+NanoKVM Pro／Go 的内核 release 为 `<内核版本>-onekvm-<7 位哈希>`。`uname -r`、
+`/lib/modules/<release>/`、模块包名和 vermagic 都使用它。固定构建用 kernel.org
+源码包的校验值和 `linux-ax620e` 按顺序应用到该机型的补丁计算后缀。
+调试 `linux-6.18-ax620e` 时取工作树 `HEAD` 的前 7 位，已跟踪文件有未提交改动时
+加 `-dirty`。模块配方从已构建的内核读取 release。
 
 ## 组件锁与本地 mirror
 

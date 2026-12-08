@@ -168,15 +168,13 @@ trigger repackaging.
 
 ### AX620E kernel release
 
-The NanoKVM Pro / Go kernel release is `<kernel-version>-onekvm-<7-char-commit>`.
-`uname -r`, `/lib/modules/<release>/`, module package names, and vermagic all use
-it. Pinned builds take the first 7 characters of `ONEKVM_AX620E_SRCREV` in
-`meta-sipeed/conf/machine/include/onekvm-ax620e.inc`, which is also the single
-source for recipe `SRCREV`. When debugging `linux-6.18-ax620e`, it uses the first
-7 characters of worktree `HEAD`, appending `-dirty` when tracked files have
-uncommitted changes. Module recipes read the release from the built kernel;
-changing the kernel commit does not modify `local.conf` and does not trigger a
-full re-parse.
+The NanoKVM Pro / Go kernel release is `<kernel-version>-onekvm-<7-char-hash>`.
+`uname -r`, `/lib/modules/<release>/`, module package names, and vermagic all
+use it. Pinned builds derive the suffix from the kernel.org tarball checksum
+and the ordered patches applied by `linux-ax620e` for the selected machine.
+When debugging `linux-6.18-ax620e`, the suffix uses the first 7 characters of
+worktree `HEAD` and adds `-dirty` for uncommitted changes to tracked files.
+Module recipes read the release from the built kernel.
 
 ## Component locks and local mirror
 
