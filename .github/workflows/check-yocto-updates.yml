@@ -1,0 +1,58 @@
+name: Check Yocto Wrynose updates
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: yocto-wrynose-update
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      update: ${{ steps.check.outputs.update }}
+      latest_tag: ${{ steps.check.outputs.latest_tag }}
+      summary: ${{ steps.check.outputs.summary }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Check upstream Yocto pins
+        id: check
+        run: python3 scripts/check-yocto-updates.py --check
+
+  update:
+    needs: check
+    if: needs.check.outputs.update == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Update pinned Yocto repositories
+        run: python3 scripts/check-yocto-updates.py --update
+
+      - name: Open or update the Yocto update pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ github.token }}
+          base: master
+          branch: automation/yocto-updates
+          delete-branch: true
+          commit-message: "build(yocto): update Wrynose pins to ${{ needs.check.outputs.latest_tag }}"
+          title: "build(yocto): update Wrynose pins to ${{ needs.check.outputs.latest_tag }}"
+          body: |
+            This pull request was opened by the daily Yocto Wrynose update check.
+
+            ${{ needs.check.outputs.summary }}
+
+            Please reconcile any affected `.bbappend` files and run `make check layers` plus build verification before merging.

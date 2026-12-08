@@ -1,0 +1,96 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+yocto = load("check-yocto-updates")
+kernel = load("check-kernel-updates")
+
+
+class UpstreamUpdateTests(unittest.TestCase):
+    def test_versions_are_compared_numerically(self):
+        self.assertGreater(kernel.parse_version("6.18.68"), kernel.parse_version("6.18.67"))
+        payload = json.dumps({"releases": [
+            {"moniker": "stable", "version": "6.18.9"},
+            {"moniker": "stable", "version": "6.18.68"},
+            {"moniker": "stable", "version": "6.18.67"},
+            {"moniker": "stable", "version": "6.19.1"},
+        ]})
+        self.assertEqual(kernel.parse_releases(payload, "6.18"), "6.18.68")
+
+    def test_yocto_tag_dereference_and_common_tag(self):
+        oe = "\n".join([
+            "1111111111111111111111111111111111111111 refs/tags/yocto-6.0.5",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/yocto-6.0.5^{}",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/yocto-6.0.6",
+            "cccccccccccccccccccccccccccccccccccccccc refs/tags/yocto-6.0.6^{}",
+        ])
+        bitbake = "\n".join([
+            "2222222222222222222222222222222222222222 refs/tags/yocto-6.0.5",
+            "dddddddddddddddddddddddddddddddddddddddd refs/tags/yocto-6.0.5^{}",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee refs/tags/yocto-6.0.6",
+            "ffffffffffffffffffffffffffffffffffffffff refs/tags/yocto-6.0.6^{}",
+        ])
+        self.assertEqual(yocto.latest_common_tag(oe, bitbake, "6.0"),
+                         ("yocto-6.0.6", "c" * 40, "f" * 40))
+        with self.assertRaises(yocto.UpdateCheckError):
+            yocto.latest_common_tag("a" * 40 + " refs/tags/yocto-6.0.7\n", bitbake, "6.0")
+
+    def test_kas_update_round_trip_preserves_comments(self):
+        source = """repos:\n  bitbake:\n    url: https://example/bitbake\n    tag: yocto-6.0.5 # pin\n    commit: oldbitbake\n    layers: {}\n  openembedded-core:\n    url: https://example/oe\n    tag: yocto-6.0.5\n    commit: oldoe\n    layers:\n      meta:\n  meta-openembedded:\n    url: https://example/meta\n    branch: wrynose\n    commit: oldmeta\n    layers: {}\n  meta-rauc:\n    url: https://example/rauc\n    branch: wrynose\n    commit: oldrauc\n    layers: {}\n"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "base.yml"
+            path.write_text(source)
+            self.assertEqual(yocto.parse_kas_pins(path)["bitbake"]["tag"], "yocto-6.0.5")
+            yocto.update_kas_file(path, {
+                "bitbake": {"tag": "yocto-6.0.6", "commit": "newbitbake"},
+                "openembedded-core": {"tag": "yocto-6.0.6", "commit": "newoe"},
+                "meta-openembedded": {"commit": "newmeta"},
+                "meta-rauc": {"commit": "newrauc"},
+            })
+            updated = path.read_text()
+            self.assertIn("tag: yocto-6.0.6 # pin", updated)
+            self.assertIn("commit: newbitbake", updated)
+            self.assertIn("# pin", updated)
+
+    def test_kernel_update_round_trip(self):
+        source = 'LINUX_VERSION = "6.18.67"\nSRC_URI[sha256sum] = "' + "a" * 64 + '"\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "linux.inc"
+            path.write_text(source)
+            self.assertEqual(kernel.parse_kernel_pin(path), ("6.18.67", "a" * 64))
+            kernel.update_kernel_file(path, "6.18.68", "b" * 64)
+            self.assertEqual(kernel.parse_kernel_pin(path), ("6.18.68", "b" * 64))
+
+    def test_sha256_parser_rejects_missing_checksum(self):
+        self.assertEqual(kernel.parse_sha256sums("a" * 64 + "  *linux-6.18.68.tar.xz\n", "6.18.68"), "a" * 64)
+        with self.assertRaises(kernel.UpdateCheckError):
+            kernel.parse_sha256sums("a" * 64 + "  *linux-6.18.67.tar.xz\n", "6.18.68")
+
+    def test_kernel_check_uses_releases_and_checksum(self):
+        releases = json.dumps({"releases": [{"moniker": "stable", "version": "6.18.68"}]})
+        checksum = "b" * 64 + "  linux-6.18.68.tar.xz\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "linux.inc"
+            path.write_text('LINUX_VERSION = "6.18.67"\nSRC_URI[sha256sum] = "' + "a" * 64 + '"\n')
+            with mock.patch.object(kernel, "fetch_text", side_effect=[releases, checksum]):
+                result = kernel.check(path)
+            self.assertTrue(result["update"])
+            self.assertEqual(result["sha256"], "b" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

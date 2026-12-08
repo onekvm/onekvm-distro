@@ -1,0 +1,59 @@
+name: Check Linux 6.18 LTS updates
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: kernel-lts-update
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      update: ${{ steps.check.outputs.update }}
+      current: ${{ steps.check.outputs.current }}
+      latest: ${{ steps.check.outputs.latest }}
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Check the latest Linux LTS release
+        id: check
+        run: python3 scripts/check-kernel-updates.py --check
+
+  update:
+    needs: check
+    if: needs.check.outputs.update == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Update the Linux LTS pin
+        run: python3 scripts/check-kernel-updates.py --update
+
+      - name: Open or update the Linux LTS pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ github.token }}
+          base: master
+          branch: automation/kernel-lts-update
+          delete-branch: true
+          commit-message: "build(kernel): update Linux LTS to ${{ needs.check.outputs.latest }}"
+          title: "build(kernel): update Linux LTS to ${{ needs.check.outputs.latest }}"
+          body: |
+            This pull request was opened by the daily Linux 6.18 LTS update check.
+
+            The release changelog is https://cdn.kernel.org/pub/linux/kernel/v6.x/ChangeLog-${{ needs.check.outputs.latest }}.
+
+            Please verify that vendor kernel patches apply cleanly across all machines before merging.
