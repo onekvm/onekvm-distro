@@ -21,9 +21,19 @@ lives in [`meta-onekvm/lib/onekvm/extension.py`](../../meta-onekvm/lib/onekvm/ex
 | `kas/components.lock` | Components required by system images | Every build |
 | `kas/components-machines.lock` | Machine-specific system components | Matching machine configuration, or when a requested recipe or debug source matches |
 | `kas/components-extensions.lock` | Public optional extensions | When a requested recipe, extension, or debug source matches |
+| `kas/components-local.lock` | Extensions developed on this machine; ignored by Git and optional | Same as the optional lock |
 
 When the optional private layer is present, the build entry point also reads its
 component lock using the same rules as the optional lock.
+
+`kas/components-local.lock` builds extension repositories that are not in the
+locks above, such as a third-party developer's own extension: keep the
+repository in the workspace (next to `onekvm-distro`), add one line to this file,
+and build it with `make build extension <key>` without changing a tracked lock.
+Use `file:///sources/<repo>` as the URL; when you only build the debug source,
+the commit may be 40 zeros. A repository must not also appear in another lock.
+Set `ONEKVM_LOCAL_COMPONENT_LOCK=<absolute path>` to use another file;
+`make config show` prints the path in use.
 
 Each line is `|`-delimited:
 

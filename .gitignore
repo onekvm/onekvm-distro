@@ -4,6 +4,7 @@ __pycache__/
 /.env
 /build.conf
 /build.*.conf
+/kas/components-local.lock
 bitbake-cookerdaemon.log
 *.img
 *.img.xz

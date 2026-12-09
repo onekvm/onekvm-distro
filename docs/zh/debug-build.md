@@ -119,8 +119,9 @@ make CONF= build package onekvm-ui          # 本次不读配置文件
 配方直接读取的仓库；调试组件仓库前先自行克隆到工作区。
 
 - **组件仓库**：`kas/components.lock`、`kas/components-machines.lock`、`kas/components-extensions.lock`（以及可选
-  私有层的组件锁）登记的每个仓库都可直接使用。覆盖的配方取该行的 `recipes` 列，
-  组件 layer 也改从工作树加载。新增组件只需登记到锁中。
+  私有层的组件锁和不进 Git 的 `kas/components-local.lock`）登记的每个仓库都可直接使用。覆盖的配方取该行的 `recipes` 列，
+  组件 layer 也改从工作树加载。新增组件只需登记到锁中；自己开发、不打算登记的扩展写入
+  `kas/components-local.lock`，见[组件自带 OpenEmbedded 配方](component-owned-oe-recipes.md)。
 - **其他仓库**：内核、machine、视频后端、驱动、U-Boot 等的映射写在
   `scripts/kas.sh` 的 `case "$source_repo"` 中。
 

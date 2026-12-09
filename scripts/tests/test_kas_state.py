@@ -45,6 +45,8 @@ class KasStateTests(unittest.TestCase):
         env.pop("ONEKVM_STATE_LOCK", None)
         # A developer's build.conf must not change these tests.
         env["ONEKVM_BUILD_CONF"] = ""
+        # Nor may a developer's own extension lock.
+        env["ONEKVM_LOCAL_COMPONENT_LOCK"] = str(self.root / "components-local.lock")
         # The stubs stand in for docker whatever this host runs.
         env["ONEKVM_CONTAINER_ENGINE"] = "docker"
         # Nor may they touch the real download mirrors or sstate cache.
@@ -672,6 +674,47 @@ print(json.dumps({
                     self.assertIn(f"    url: file:///sources/{private}", generated)
                     self.assertIn(f'ONEKVM_COMPONENT_GIT_URI:pn-sample-helper = '
                                   f'"git:///sources/{private};protocol=file;nobranch=1"', generated)
+
+    def test_local_lock_adds_requested_and_debug_extensions(self):
+        workspace = self.root / "workspace"
+        workspace.mkdir()
+        entries = subprocess.check_output(
+            [str(REPO / "scripts/workspace-repos.sh"), "onekvm-nanokvm"], text=True
+        )
+        for entry in entries.splitlines():
+            directory = entry.split("|", 1)[0]
+            (workspace / directory).symlink_to(WORKSPACE / directory)
+        repository = "onekvm-extension-hello"
+        layer = workspace / repository / "oe-recipes"
+        (layer / "conf").mkdir(parents=True)
+        (layer / "conf/layer.conf").write_text("")
+        subprocess.run(["git", "init", "-q", str(workspace / repository)], check=True)
+        (self.root / "components-local.lock").write_text(
+            "# key|repository|URL|commit|layer|recipes\n"
+            f"hello|{repository}|file:///sources/{repository}|{'3' * 40}|oe-recipes|onekvm-extension-hello\n"
+        )
+        state = self.root / "local"
+        for targets, debug, present in (
+            ("onekvm-extension-hello", "", True),
+            ("", "", False),
+            ("", repository, True),
+        ):
+            with self.subTest(targets=targets, debug=debug):
+                env = self.env("local", "local")
+                env.update(ONEKVM_WORKSPACE_DIR=str(workspace),
+                           ONEKVM_DISABLE_COMPONENTS="", ONEKVM_DISABLE_PRIVATE_LAYER="1",
+                           ONEKVM_DISABLE_DEV_REPOS="1", ONEKVM_COMPONENT_LOCAL_MIRROR="",
+                           ONEKVM_DEBUG_WORKTREES=debug, ONEKVM_COMPONENT_TARGETS=targets)
+                self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+                generated = (state / "onekvm-components.yml").read_text()
+                self.assertEqual("ONEKVM_COMPONENT_SRCREV:pn-onekvm-extension-hello" in generated, present)
+                if debug:
+                    self.assertNotIn(f"  {repository}:\n", generated)
+                    self.assertIn(f'BBLAYERS:append = " /sources/{repository}/oe-recipes"', generated)
+                    worktrees = (state / "onekvm-debug-worktrees.yml").read_text()
+                    self.assertIn(f'EXTERNALSRC:pn-onekvm-extension-hello = "/sources/{repository}"', worktrees)
+                elif present:
+                    self.assertIn(f"  {repository}:\n    url: file:///sources/{repository}\n", generated)
 
     def test_rootless_podman_keeps_the_caller_uid(self):
         binaries = self.root / "bin"
