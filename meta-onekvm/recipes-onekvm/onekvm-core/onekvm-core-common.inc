@@ -12,7 +12,7 @@ ONEKVM_EDITION ??= "standard"
 
 # Rust rewrite of cmd/onekvm on refactor/rust-onekvm-server.
 # Video/HID stay C ABI plugins; WebRTC is crates.io webrtc 0.12.
-ONEKVM_CORE_SRCREV = "560cbb9ec28dc8c6fa7d7226d2aae4a6f0fbd88c"
+ONEKVM_CORE_SRCREV = "2ed0fb051409def944df07059d3914b2a2344093"
 
 # Prebuilt release archive of this Core revision for one machine and edition.
 ONEKVM_CORE_BIN_VERSION = "${PV}-g${@d.getVar('ONEKVM_CORE_SRCREV')[:12]}"
