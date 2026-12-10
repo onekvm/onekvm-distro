@@ -5,7 +5,7 @@
 # on userdata. NFS development roots set ONEKVM_ROOT_OVERLAY = "0".
 ONEKVM_ROOT_OVERLAY ?= "1"
 # A boot partition line placed after the root, for example
-# "/dev/mmcblk1p1 /boot vfat defaults,noatime,nofail 0 2".
+# "/dev/mmcblk1p1 /boot vfat defaults,noatime,nofail,fmask=0177,dmask=0077 0 2".
 ONEKVM_FSTAB_BOOT ?= ""
 # Size of the /tmp tmpfs; empty keeps /tmp on the root.
 ONEKVM_FSTAB_TMP_SIZE ?= "16M"

@@ -1,4 +1,4 @@
-PARTLABEL=esp             /boot      vfat      defaults,noatime           0  2
+PARTLABEL=esp             /boot      vfat      defaults,noatime,fmask=0177,dmask=0077  0  2
 PARTLABEL=userdata        /data      auto      defaults,noatime           0  2
 proc                      /proc      proc      defaults                   0  0
 devpts                    /dev/pts   devpts    mode=0620,ptmxmode=0666,gid=5 0  0
