@@ -675,15 +675,9 @@ print(json.dumps({
                     self.assertIn(f'ONEKVM_COMPONENT_GIT_URI:pn-sample-helper = '
                                   f'"git:///sources/{private};protocol=file;nobranch=1"', generated)
 
-    def test_local_lock_adds_requested_and_debug_extensions(self):
+    def local_extension_workspace(self):
+        """Return a workspace holding only an extension listed in the local lock."""
         workspace = self.root / "workspace"
-        workspace.mkdir()
-        entries = subprocess.check_output(
-            [str(REPO / "scripts/workspace-repos.sh"), "onekvm-nanokvm"], text=True
-        )
-        for entry in entries.splitlines():
-            directory = entry.split("|", 1)[0]
-            (workspace / directory).symlink_to(WORKSPACE / directory)
         repository = "onekvm-extension-hello"
         layer = workspace / repository / "oe-recipes"
         (layer / "conf").mkdir(parents=True)
@@ -693,6 +687,10 @@ print(json.dumps({
             "# key|repository|URL|commit|layer|recipes\n"
             f"hello|{repository}|file:///sources/{repository}|{'3' * 40}|oe-recipes|onekvm-extension-hello\n"
         )
+        return workspace, repository
+
+    def test_local_lock_adds_requested_and_debug_extensions(self):
+        workspace, repository = self.local_extension_workspace()
         state = self.root / "local"
         for targets, debug, present in (
             ("onekvm-extension-hello", "", True),
@@ -715,6 +713,16 @@ print(json.dumps({
                     self.assertIn(f'EXTERNALSRC:pn-onekvm-extension-hello = "/sources/{repository}"', worktrees)
                 elif present:
                     self.assertIn(f"  {repository}:\n    url: file:///sources/{repository}\n", generated)
+
+    def test_local_lock_maps_debug_worktree_recipes_without_components(self):
+        workspace, repository = self.local_extension_workspace()
+        env = self.env("local-off", "local-off")
+        env.update(ONEKVM_WORKSPACE_DIR=str(workspace), ONEKVM_DISABLE_COMPONENTS="1",
+                   ONEKVM_DISABLE_PRIVATE_LAYER="1", ONEKVM_DISABLE_DEV_REPOS="1",
+                   ONEKVM_DEBUG_WORKTREES=repository)
+        self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        worktrees = (self.root / "local-off/onekvm-debug-worktrees.yml").read_text()
+        self.assertIn(f'EXTERNALSRC:pn-onekvm-extension-hello = "/sources/{repository}"', worktrees)
 
     def test_rootless_podman_keeps_the_caller_uid(self):
         binaries = self.root / "bin"

@@ -52,6 +52,8 @@ jobs:
             scripts.tests.test_kas_state.KasStateTests.test_component_local_mirror_overrides_the_mmf_modules_source \
             scripts.tests.test_kas_state.KasStateTests.test_standalone_screen_sdk_source_uses_the_screen_pin_and_mirror \
             scripts.tests.test_kas_state.KasStateTests.test_machine_components_are_filtered_by_machine \
+            scripts.tests.test_kas_state.KasStateTests.test_local_lock_adds_requested_and_debug_extensions \
+            scripts.tests.test_kas_state.KasStateTests.test_local_lock_maps_debug_worktree_recipes_without_components \
             scripts.tests.test_kas_state.KasStateTests.test_build_tuning_and_proxy_forwarding
 
   parse:
