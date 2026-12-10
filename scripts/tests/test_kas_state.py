@@ -1,9 +1,11 @@
 """Exercise kas locking without starting a container or a BitBake build."""
 
 from pathlib import Path
+import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -969,7 +971,7 @@ debug.linux-6.18-ax620e = {source}
                       (self.root / "conf/revisions/linux-ax620e").read_text().splitlines())
         self.assertEqual(kernel["AX620E_KERNEL_REV"], head)
         self.assertRegex(kernel["PR_SUFFIX"], r'^\.debug[0-9]{14}$')
-        self.assertRegex(kernel["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}-[0-9]{14}$')
+        self.assertRegex(kernel["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}$')
         uboot = (self.root / "conf/revisions/onekvm-go-uboot").read_text()
         self.assertNotIn("AX620E_KERNEL_REV", uboot)
         # The worktree's Git directory is reachable by its absolute path, and
@@ -1046,7 +1048,7 @@ debug.linux-6.18-ax620e = {source}
                       first["debug"])
         self.assertNotIn("PR:append", first["debug"])
         self.assertRegex(initial_revision["PR_SUFFIX"], r'^\.debug[0-9]{14}$')
-        self.assertRegex(initial_revision["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}-[0-9]{14}$')
+        self.assertRegex(initial_revision["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}$')
         written = revision.stat().st_mtime_ns
 
         # An unchanged source leaves the file, and its mtime, as it was.
@@ -1061,16 +1063,23 @@ debug.linux-6.18-ax620e = {source}
         self.assertGreater(edited_revision["PR_SUFFIX"], initial_revision["PR_SUFFIX"])
         self.assertEqual(edited_revision["DEBUG_BUILD_ID"], initial_revision["DEBUG_BUILD_ID"])
 
-        # The tree contents stay the same when the edit is committed, but the
-        # checkout is now at a different HEAD and needs a fresh directory.
+        # Committing already-built content leaves the revision and outputs intact.
         self.git("commit", "-qam", "edit", cwd=source)
         fourth, committed_revision = build()
         self.assertEqual(fourth["debug"], first["debug"])
-        self.assertGreater(committed_revision["PR_SUFFIX"], edited_revision["PR_SUFFIX"])
-        self.assertNotEqual(committed_revision["DEBUG_BUILD_ID"], edited_revision["DEBUG_BUILD_ID"])
+        self.assertEqual(committed_revision, edited_revision)
+
+        self.git("checkout", "-q", "--detach", "HEAD^", cwd=source)
+        _, older_revision = build()
+        self.assertGreater(older_revision["PR_SUFFIX"], committed_revision["PR_SUFFIX"])
+        self.assertEqual(older_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+        self.git("switch", "-q", "main", cwd=source)
+        _, branch_revision = build()
+        self.assertGreater(branch_revision["PR_SUFFIX"], older_revision["PR_SUFFIX"])
+        self.assertEqual(branch_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
 
         # A second checkout of the same commit still has a different identity.
-        # Returning to the first one must not revive any of its old outputs.
+        # Returning to the first one reuses that checkout's own outputs.
         other = self.root / "same-commit"
         self.git("worktree", "add", "-q", "--detach", str(other), "HEAD", cwd=source)
         env["ONEKVM_DEBUG_WORKTREES"] = f"onekvm-u-boot={other}"
@@ -1082,11 +1091,123 @@ debug.linux-6.18-ax620e = {source}
         sixth, returned_revision = build()
         self.assertEqual(sixth["debug"], first["debug"])
         self.assertGreater(returned_revision["PR_SUFFIX"], other_revision["PR_SUFFIX"])
-        self.assertNotEqual(returned_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+        self.assertEqual(returned_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
 
         env["ONEKVM_DEBUG_WORKTREES"] = "onekvm-u-boot=off"
         pinned, _ = build()
         self.assertFalse(any("onekvm-debug-worktrees.yml" in arg for arg in pinned["args"]))
+
+    def test_non_git_debug_source_configures_again_when_content_changes(self):
+        source = self.root / "non-git-source"
+        source.mkdir()
+        file = source / "boot.c"
+        file.write_text("one\n")
+        env = self.env("non-git", "non-git")
+        env.update(ONEKVM_DEBUG_WORKTREES=f"onekvm-u-boot={source}")
+        revision = self.root / "non-git/revisions/onekvm-go-uboot"
+        self.run_recording_docker(dict(env), "kas/nanokvm-sd.yml")
+        first = dict(line.split("=", 1) for line in revision.read_text().splitlines())
+        file.write_text("two\n")
+        os.utime(file, (1_600_000_000, 1_600_000_000))
+        self.run_recording_docker(dict(env), "kas/nanokvm-sd.yml")
+        second = dict(line.split("=", 1) for line in revision.read_text().splitlines())
+        self.assertEqual(second["DEBUG_BUILD_ID"], first["DEBUG_BUILD_ID"])
+        self.assertEqual(second["DEBUG_SOURCE_PATH"], str(source.resolve()))
+        self.assertNotEqual(second["DEBUG_NON_GIT_TREE"], first["DEBUG_NON_GIT_TREE"])
+
+    def test_bitbake_expands_the_debug_build_id_before_assigning_b(self):
+        bitbake = REPO / ".oe/bitbake/lib"
+        oe = REPO / ".oe/openembedded-core/meta"
+        if not (bitbake / "bb/parse").is_dir() or not (oe / "classes/externalsrc.bbclass").is_file():
+            self.skipTest("BitBake and OE-Core checkouts are needed for the parser test")
+
+        source = self.root / "source"
+        source.mkdir()
+        env = self.env("parse", "parse")
+        env.update(ONEKVM_DEBUG_WORKTREES=f"onekvm-u-boot={source}")
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        # Translate the generated fragment to recipe syntax and host paths.
+        # Exercise both real anonymous functions with BitBake's parser.
+        recipe = self.root / "onekvm-go-uboot.bb"
+        lines = [line.strip() for line in container["debug"].splitlines()
+                 if line.startswith("    ")]
+        recipe.write_text("\n".join(line.replace('INHERIT += "', "inherit ").removesuffix('"')
+                                    if line.startswith("INHERIT") else
+                                    line.replace("/sources/onekvm-u-boot", str(source))
+                                    .replace("/repo/", f"{REPO}/") for line in lines) + "\n")
+        script = '''
+import bb.data
+import bb.parse
+import bb.siggen
+import sys
+
+recipe, workdir, bbpath, build_id = sys.argv[1:]
+d = bb.data.init()
+pn = "onekvm-go-uboot"
+for key, value in dict(BBPATH=bbpath, __bbclasstype="recipe", TOPDIR=workdir,
+                       WORKDIR=workdir, PN=pn, BPN=pn, OVERRIDES=f"pn-{pn}",
+                       PV="1", SRC_URI="").items():
+    d.setVar(key, value)
+bb.parse.siggen = bb.siggen.SignatureGenerator(d)
+d = bb.parse.handle(recipe, d)[""]
+assert d.getVar("B") == f"{workdir}/onekvm-debug-build/{pn}/{build_id}", d.getVar("B")
+assert {"ONEKVM_DEBUG_BUILD_ID", "ONEKVM_DEBUG_NON_GIT_TREE", "ONEKVM_DEBUG_CACHE_EPOCH"} <= set(
+    d.getVarFlag("do_configure", "vardeps").split())
+assert d.getVar("ONEKVM_DEBUG_CACHE_EPOCH") == "pruned"
+assert d.getVar("B") in d.getVarFlag("do_configure", "cleandirs").split()
+'''
+        build_id = hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:24]
+        work = self.root / "work"
+        stamp = work / ".onekvm-pruned-debug-builds" / build_id
+        stamp.parent.mkdir(parents=True)
+        stamp.write_text("pruned")
+        result = subprocess.run([sys.executable, "-c", script, str(recipe), str(work),
+                                 f"{REPO / 'meta-onekvm'}:{oe}", build_id],
+                                env={**os.environ, "PYTHONPATH": f"{bitbake}:{oe / 'lib'}"},
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_prune_debug_builds_keeps_live_and_unidentified_sources(self):
+        env = self.env("prune-debug", "prune-debug")
+        env["KAS_WORK_DIR"] = str(self.root / "oe")
+        build = Path(env["KAS_WORK_DIR"]) / env["KAS_BUILD_DIR"].removeprefix("/work/")
+        parents = build / "tmp/work/arch/pn/1.0/onekvm-debug-build/pn"
+        live = self.root / "live"
+        live.mkdir()
+        missing = self.root / "removed"
+
+        def cache_for(source):
+            cache = parents / hashlib.sha256(os.fsencode(source)).hexdigest()[:24]
+            cache.mkdir(parents=True)
+            (cache / ".onekvm-debug-source").write_text(f"{source}\n")
+            return cache
+
+        keep = cache_for(live)
+        remove = cache_for(missing)
+        state = REPO / env["ONEKVM_KAS_STATE_REL"]
+        head = "1" * 40
+        prefix = hashlib.sha256(os.fsencode(f"{state}\nrepo\n{missing}\n{head}\n")).hexdigest()[:24]
+        legacy = parents / f"{prefix}-20260101000000"
+        legacy.mkdir()
+        unknown = parents / ("f" * 24)
+        unknown.mkdir()
+
+        command = [str(REPO / "scripts/kas.sh"), "--prune-debug-builds"]
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
+        self.assertFalse(remove.exists())
+        stamps = build / ".onekvm-pruned-debug-builds"
+        self.assertRegex((stamps / remove.name).read_text(), r"^[0-9a-f]{32}$")
+        self.assertFalse((stamps / keep.name).exists())
+        self.assertTrue(all(path.is_dir() for path in (keep, legacy, unknown)))
+
+        env.update(LEGACY_DEBUG_REPO="repo", LEGACY_DEBUG_HEAD=head, LEGACY_DEBUG_SOURCE=str(live))
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("legacy debug source still exists", result.stderr)
+        env["LEGACY_DEBUG_SOURCE"] = str(missing)
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
+        self.assertFalse(legacy.exists())
+        self.assertTrue(all(path.is_dir() for path in (keep, unknown)))
 
     def test_direct_call_takes_the_machine_from_build_conf(self):
         conf = self.root / "build.conf"

@@ -3,11 +3,15 @@ COMMAND_TARGET_dev/shell := _dev-shell
 COMMAND_TARGET_dev/repo/create := _dev-repo-create
 COMMAND_TARGET_dev/repo/list := _dev-repo-list
 COMMAND_TARGET_dev/repo/reset := _dev-repo-reset
+COMMAND_TARGET_dev/prune-debug-builds := _dev-prune-debug-builds
 
-.PHONY: _dev-shell _dev-repo-create _dev-repo-list _dev-repo-reset
+.PHONY: _dev-shell _dev-repo-create _dev-repo-list _dev-repo-reset _dev-prune-debug-builds
 
 _dev-shell: _selected-machine
 	KAS_BUILD_DIR=$(SELECTED_BUILD_DIR) $(KAS) shell $(SELECTED_KAS)
+
+_dev-prune-debug-builds: _selected-machine
+	KAS_BUILD_DIR=$(SELECTED_BUILD_DIR) $(KAS) --prune-debug-builds
 
 _dev-repo-create: _selected-machine
 	@ONEKVM_REPO_DIR='$(REPO_DIR)' \

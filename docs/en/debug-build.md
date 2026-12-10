@@ -316,10 +316,25 @@ form `<recipe-PR>.debug<UTC-timestamp>`.
 - OE does not generate sstate for `externalsrc` recipes. Subsequent builds reuse
   task stamps when source is unchanged.
 
-Changing the worktree path or `HEAD` selects a fresh build directory, so older
-source timestamps still trigger a rebuild. Edits in the same worktree at the
-same `HEAD` reuse incremental outputs. To remove previous build directories,
-run `bitbake -c clean <PN>` inside `make dev shell`.
+Each worktree's physical path has its own build directory. Edits and checkouts
+within it use incremental compilation. Committing already-built content reuses
+the existing tasks. Absolute source paths without Git metadata reconfigure and
+rebuild on content changes, including copies that preserve older timestamps.
+
+The first build with the path-based directory populates its cache. Run
+`make dev prune-debug-builds` to remove the selected machine's debug outputs
+whose source directories have been removed. Older commit-based caches lack a
+record of their source. For a known, removed source, supply the original
+repository name, canonical absolute path, and full commit:
+
+```sh
+LEGACY_DEBUG_REPO=onekvm-ui LEGACY_DEBUG_SOURCE=/path/to/removed-worktree \
+    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 make dev prune-debug-builds
+```
+
+Use `LEGACY_DEBUG_HEAD=-` for an old source without Git metadata. Use the same
+distro checkout and machine settings that created the old cache. Unidentified
+legacy caches and caches with existing sources are kept.
 
 ## Caches and toolchains
 

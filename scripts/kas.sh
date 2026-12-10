@@ -271,6 +271,13 @@ if [ "${1:-}" = "--host-command" ]; then
     }
     exec "$@"
 fi
+if [ "${1:-}" = "--prune-debug-builds" ]; then
+    case "$KAS_BUILD_DIR" in
+        /work/*) exec python3 "$SCRIPT_DIR/prune-debug-builds.py" \
+            "$KAS_WORK_DIR/${KAS_BUILD_DIR#/work/}" "$KAS_STATE_DIR" ;;
+        *) echo "cannot locate the host build directory for $KAS_BUILD_DIR" >&2; exit 2 ;;
+    esac
+fi
 
 # Debug sources from build.conf and ONEKVM_DEBUG_WORKTREES, one
 # "repository|spec|path" line each. Resolve them under the locks: a configured
@@ -1015,8 +1022,7 @@ if [ -n "$DEBUG_SOURCES" ]; then
             source_head=$(git -C "$source_dir" rev-parse -q --verify HEAD || true)
         fi
         source_path=$(CDPATH= cd -P -- "$source_dir" && pwd -P)
-        source_identity=$(printf '%s\n' "$KAS_STATE_DIR" "$source_repo" "$source_path" "$source_head" |
-            sha256sum | cut -c1-24)
+        source_identity=$(printf '%s' "$source_path" | sha256sum | cut -c1-24)
         tree_id=$(
             debug_index=$(mktemp "$KAS_STATE_DIR/onekvm-debug-index.XXXXXX")
             trap 'rm -f "$debug_index"' EXIT HUP INT TERM
@@ -1043,12 +1049,12 @@ if [ -n "$DEBUG_SOURCES" ]; then
         old_tree_id=
         old_build_id=
         old_source_identity=
-        source_build_id=
+        legacy_build_id=
         if [ -r "$state_file" ]; then
-            read -r old_tree_id old_build_id old_source_identity source_build_id <"$state_file" || true
+            read -r old_tree_id old_build_id old_source_identity legacy_build_id <"$state_file" || true
         fi
         if [ "$tree_id" = "$old_tree_id" ] && [ -n "$old_build_id" ] &&
-            [ "$source_identity" = "$old_source_identity" ] && [ -n "$source_build_id" ]; then
+            [ "$source_identity" = "$old_source_identity" ] && [ -z "$legacy_build_id" ]; then
             build_id=$old_build_id
         else
             build_id=$(date -u +%Y%m%d%H%M%S)
@@ -1060,14 +1066,8 @@ if [ -n "$DEBUG_SOURCES" ]; then
                     fi
                     ;;
             esac
-            # Each source switch gets a fresh build directory, even when
-            # returning to a checkout. Edits in the same checkout at the
-            # same HEAD retain the incremental compiler outputs.
-            if [ "$source_identity" != "$old_source_identity" ] || [ -z "$source_build_id" ]; then
-                source_build_id="$source_identity-$build_id"
-            fi
             state_tmp="$state_file.tmp.$$"
-            printf '%s %s %s %s\n' "$tree_id" "$build_id" "$source_identity" "$source_build_id" >"$state_tmp"
+            printf '%s %s %s\n' "$tree_id" "$build_id" "$source_identity" >"$state_tmp"
             mv "$state_tmp" "$state_file"
         fi
 
@@ -1095,8 +1095,13 @@ if [ -n "$DEBUG_SOURCES" ]; then
                         "$recipe" "$recipe" >>"$DEBUG_CONFIG"
                     printf '    EXTERNALSRC_SYMLINKS:pn-%s = ""\n' \
                         "$recipe" >>"$DEBUG_CONFIG"
-                    revision="${revision}DEBUG_BUILD_ID=$source_build_id
+                    revision="${revision}DEBUG_BUILD_ID=$source_identity
+DEBUG_SOURCE_PATH=$source_path
 "
+                    if [ ! -e "$source_dir/.git" ]; then
+                        revision="${revision}DEBUG_NON_GIT_TREE=$tree_id
+"
+                    fi
                     ;;
             esac
             if [ "$source_repo" = onekvm-extension-hid-macro ]; then

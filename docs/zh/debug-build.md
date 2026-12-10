@@ -265,9 +265,21 @@ IPK 位于 `make config show` 显示的 build 目录下：
   `oe-devtool-tree-sha1-*`。
 - OE 不为 externalsrc 配方生成 sstate。源码不变时后续构建复用 task stamp。
 
-工作树路径或 `HEAD` 变化时，配方使用新的编译目录，即使新源码的文件时间更早也会
-重新编译。在同一工作树和 `HEAD` 上编辑可继续增量编译。旧编译目录可通过
-`make dev shell` 中的 `bitbake -c clean <PN>` 清除。
+每个工作树的实际路径对应一个编译目录。切到另一工作树时使用它自己的产物。在同一
+工作树内编辑或检出其他提交可增量编译，只提交已经构建过的内容会复用任务。没有
+Git 元数据的绝对路径来源在内容变化后重新配置和编译，支持保留旧时间戳的源码副本。
+
+首次使用按路径区分的编译目录时，配方会构建一次。运行 `make dev prune-debug-builds`
+可清理当前机型中源码目录已删除的调试产物。旧版按提交生成的目录没有记录来源。已知
+原来源且它已删除时，可用原仓库名、规范绝对路径和完整提交号清理旧目录：
+
+```sh
+LEGACY_DEBUG_REPO=onekvm-ui LEGACY_DEBUG_SOURCE=/path/to/removed-worktree \
+    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 make dev prune-debug-builds
+```
+
+旧来源没有 Git 元数据时用 `LEGACY_DEBUG_HEAD=-`。使用创建旧目录时的 distro 检出和
+机型设置。来源未知的旧目录和仍有源码的目录会保留。
 
 ## 缓存与工具链
 
