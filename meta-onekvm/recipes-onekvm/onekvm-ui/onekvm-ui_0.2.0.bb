@@ -5,7 +5,7 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
 PR = "r76"
 
 SRC_URI = "git://github.com/onekvm/onekvm-ui.git;protocol=https;branch=master"
-SRCREV = "184405339f17c333e162c10ac1180cddfdfce474"
+SRCREV = "5c5d3bc42c492af71273ad1b0b5ca15a378e2c63"
 
 DEPENDS = "python3-pillow-native"
 inherit python3native deploy onekvm-web
