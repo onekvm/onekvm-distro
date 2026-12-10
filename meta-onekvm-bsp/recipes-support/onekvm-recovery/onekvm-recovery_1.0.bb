@@ -6,7 +6,7 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=8a5a0a588995e3e2c2bfa68f5413df57"
 PR = "r24"
 
 SRC_URI = "git://github.com/onekvm/onekvm-recovery.git;protocol=https;branch=main"
-SRCREV = "1ee24b619deac0771723377ca8a1f39409869063"
+SRCREV = "fa2c0b9b868814b1eb20e9a6fe0398e0c8ccfdda"
 
 # A machine without Ethernet can carry only the offline firmware tools in
 # its initramfs. Web Recovery puts its archive on the boot partition.
@@ -26,7 +26,7 @@ ONEKVM_RECOVERY_IMAGE_CERT = "${@'image-publishers.cert.pem' if d.getVar('ONEKVM
 SRC_URI:append = "${@' file://' + d.getVar('ONEKVM_RECOVERY_IMAGE_CERT') if d.getVar('ONEKVM_RECOVERY_PAYLOAD') == '1' and d.getVar('ONEKVM_RECOVERY_FIRMWARE') == '1' else ''}"
 
 DEPENDS += "${@'openssl xz xz-native zlib' if d.getVar('ONEKVM_RECOVERY_PAYLOAD') == '1' else ''}"
-DEPENDS += "${@'openssl-native onekvm-ui json-c' if d.getVar('ONEKVM_RECOVERY_WEB') == '1' else ''}"
+DEPENDS += "${@'onekvm-ui json-c' if d.getVar('ONEKVM_RECOVERY_WEB') == '1' else ''}"
 
 COMPATIBLE_MACHINE = "^(onekvm-nanokvm|onekvm-nanokvm-pro|onekvm-nanokvm-go|onekvm-picokvm)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
@@ -53,6 +53,7 @@ do_compile() {
     if [ "${ONEKVM_RECOVERY_WEB}" = 1 ]; then
         ${CC} ${CPPFLAGS} ${CFLAGS} -DHAVE_OPENSSL \
             ${S}/src/onekvm-recovery-web.c ${S}/src/recovery-display.c ${S}/src/recovery-image.c ${S}/src/recovery-sha256.c ${S}/src/recovery-network.c \
+            ${S}/src/recovery-tls.c \
             ${LDFLAGS} -lssl -lcrypto -ljson-c -lz -llzma -o onekvm-recovery-web
         ${CC} ${CPPFLAGS} ${CFLAGS} -DRECOVERY_NETWORK_MAIN \
             ${S}/src/recovery-network.c ${S}/src/recovery-sha256.c \
@@ -60,10 +61,6 @@ do_compile() {
         ${CC} ${CPPFLAGS} ${CFLAGS} \
             ${S}/src/onekvm-recovery-oled.c ${S}/src/recovery-display.c ${S}/src/recovery-image.c \
             ${LDFLAGS} -lz -llzma -o onekvm-recovery-oled
-        openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
-            -subj "/CN=OneKVM Recovery/" \
-            -keyout recovery-key.pem -out recovery-cert.pem
-
         mkdir -p ${B}/ui-recovery
         if [ ! -f ${DEPLOY_DIR_IMAGE}/onekvm-ui-recovery-dist.tar.gz ]; then
             bbfatal "missing OneKVM recovery UI artifact from onekvm-ui"
@@ -86,8 +83,7 @@ do_compile() {
         "$payload/usr/sbin" \
         "$payload/usr/lib" \
         "$payload/usr/lib/onekvm-initramfs" \
-        "$payload/usr/share/onekvm-recovery" \
-        "$payload/etc/onekvm-recovery"
+        "$payload/usr/share/onekvm-recovery"
     install -m0755 onekvm-recovery-sha256 "$payload/usr/sbin/onekvm-recovery-sha256"
     install -m0755 onekvm-recovery-image "$payload/usr/sbin/onekvm-recovery-image"
     install -m0755 ${S}/initramfs/onekvm-recovery-install-fwup \
@@ -103,8 +99,6 @@ do_compile() {
         done
         install -m0644 ${B}/ui-recovery/index.html \
             "$payload/usr/share/onekvm-recovery/index.html"
-        install -m0600 recovery-key.pem "$payload/etc/onekvm-recovery/key.pem"
-        install -m0644 recovery-cert.pem "$payload/etc/onekvm-recovery/cert.pem"
         install -m0644 ${DEPLOY_DIR_IMAGE}/onekvm-storage-layout.sh "$payload/usr/lib/onekvm-initramfs/storage-layout.sh"
         for module in ${ONEKVM_RECOVERY_MODULES}; do
             install -m0644 ${DEPLOY_DIR_IMAGE}/${module%%:*} "$payload/usr/lib/onekvm-initramfs/${module#*:}"
