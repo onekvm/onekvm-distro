@@ -344,7 +344,8 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
 
     def test_build_tuning_and_proxy_forwarding(self):
         env = self.env("tuning", "tuning")
-        for key in ("ONEKVM_JOBS", "ONEKVM_BB_NUMBER_THREADS", "ONEKVM_PARALLEL_MAKE_JOBS",
+        for key in ("ONEKVM_CONTAINER_PIDS_LIMIT", "ONEKVM_JOBS",
+                    "ONEKVM_BB_NUMBER_THREADS", "ONEKVM_PARALLEL_MAKE_JOBS",
                     "ONEKVM_ZSTD_THREADS", "ONEKVM_BB_PRESSURE_MAX_MEMORY",
                     "ONEKVM_RUST_CACHE", "ONEKVM_RUST_CACHE_SIZE",
                     "ONEKVM_SSTATE_MIRRORS", "ONEKVM_BB_HASHSERVE_UPSTREAM",
@@ -354,6 +355,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         cpus = os.cpu_count() or 8
         expected_zstd = min(cpus, 8)
         container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        self.assertIn("--pids-limit=-1", container["args"])
         self.assertIn(f'BB_NUMBER_THREADS = "{cpus}"', container["edition"])
         self.assertIn(f'PARALLEL_MAKE = "-j {cpus}"', container["edition"])
         self.assertIn(f'ZSTD_THREADS = "{expected_zstd}"', container["edition"])
@@ -364,6 +366,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         self.assertNotIn("BB_HASHSERVE_UPSTREAM", container["edition"])
 
         env.update(
+            ONEKVM_CONTAINER_PIDS_LIMIT="4096",
             ONEKVM_JOBS="12", ONEKVM_PARALLEL_MAKE_JOBS="6", ONEKVM_ZSTD_THREADS="4",
             ONEKVM_BB_PRESSURE_MAX_MEMORY="0", ONEKVM_RUST_CACHE="no",
             ONEKVM_RUST_CACHE_SIZE="50GiB",
@@ -387,6 +390,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         args = container["args"]
         image_idx = next(i for i, a in enumerate(args) if a.startswith("ghcr.io/siemens/kas/"))
         pre_image = args[:image_idx]
+        self.assertIn("--pids-limit=4096", pre_image)
         self.assertIn("https_proxy=http://127.0.0.1:7890", pre_image)
         self.assertIn("NO_PROXY=localhost,127.0.0.1", pre_image)
 

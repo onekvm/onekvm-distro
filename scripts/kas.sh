@@ -1375,6 +1375,7 @@ run_container() {
     "$ONEKVM_CONTAINER_ENGINE" run \
         --rm \
         --init \
+        --pids-limit="${ONEKVM_CONTAINER_PIDS_LIMIT:--1}" \
         $CONTAINER_USERNS \
         $CONTAINER_GROUPS \
         $DOCKER_TTY \
