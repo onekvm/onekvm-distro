@@ -457,6 +457,11 @@ LOCAL_COMPONENT_LOCK=${ONEKVM_LOCAL_COMPONENT_LOCK:-$REPO_DIR/kas/components-loc
 DEBUG_MACHINE_COMPONENT_LOCK=/dev/null
 DEBUG_EXTENSION_COMPONENT_LOCK=/dev/null
 DEBUG_LOCAL_COMPONENT_LOCK=/dev/null
+recall_dependency=
+if is_debug_repo onekvm-extension-screen-elements &&
+    ! is_debug_repo onekvm-extension-recall && ! is_release_repo onekvm-extension-recall; then
+    recall_dependency=onekvm-extension-recall
+fi
 if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     # The fixed base layers are shared by the machine configurations. Match
     # the other layers by machine, requested recipes, providers or debug repos.
@@ -472,7 +477,8 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     fi
     effective_lock=$KAS_STATE_DIR/components.lock
     awk -F '|' -v OFS='|' -v targets="${ONEKVM_COMPONENT_TARGETS:-}" \
-        -v debug="$DEBUG_REPOS" -v release="$RELEASE_REPOS" -v machine="$component_machine" '
+        -v debug="$DEBUG_REPOS" -v release="$RELEASE_REPOS" -v machine="$component_machine" \
+        -v recall="$recall_dependency" '
         BEGIN {
             count = split(targets, requested, /[[:space:]]+/)
             for (i = 1; i <= count; ++i)
@@ -488,7 +494,7 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
         /^[[:space:]]*(#|$)/ || $2 in release_repos { next }
         FILENAME == ARGV[1] { print; next }
         {
-            selected = $2 in debug_repos
+            selected = $2 in debug_repos || $2 == recall
             if (machine != "" && index("," $9 ",", "," machine ","))
                 selected = 1
             count = split($6 "," $8, recipes, ",")
@@ -517,6 +523,22 @@ else
     DEBUG_MACHINE_COMPONENT_LOCK=$MACHINE_COMPONENT_LOCK
     DEBUG_EXTENSION_COMPONENT_LOCK=$EXTENSION_COMPONENT_LOCK
     DEBUG_LOCAL_COMPONENT_LOCK=$LOCAL_COMPONENT_LOCK
+fi
+component_layer_selected() {
+    [ -z "$ONEKVM_DISABLE_COMPONENTS" ] &&
+        awk -F '|' -v repo="$1" '
+            !/^[[:space:]]*(#|$)/ && $2 == repo { found = 1 }
+            END { exit !found }
+        ' "$COMPONENT_LOCK"
+}
+if [ -n "$recall_dependency" ] && ! component_layer_selected "$recall_dependency" &&
+    [ -e "$WORKSPACE_DIR/$recall_dependency/.git" ]; then
+    # Recall supplies both runtime packages. Its unpinned recipe uses main.
+    recall_source=$("$SCRIPT_DIR/build-config.sh" debug "" "$ONEKVM_MACHINE" \
+        "$REPO_DIR/.oe/worktrees" "$recall_dependency=main")
+    DEBUG_SOURCES="$DEBUG_SOURCES
+$recall_source"
+    DEBUG_REPOS="$DEBUG_REPOS,$recall_dependency"
 fi
 
 {
@@ -1059,13 +1081,6 @@ if [ -n "$DEBUG_SOURCES" ]; then
             if [ "$source_repo" = onekvm-extension-terminal ]; then
                 printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
                     "$recipe" >>"$DEBUG_CONFIG"
-                if [ "$recipe" = onekvm-extension-codex ]; then
-                    # The target devices already have these runtimes. Build
-                    # only the launcher IPK, preserving its install dependencies.
-                    printf '    ASSUME_PROVIDED += "onekvm-core onekvm-ui onekvm-extension-host onekvm-extension-mcp openai-codex"\n' >>"$DEBUG_CONFIG"
-                    printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
-                        "$recipe" >>"$DEBUG_CONFIG"
-                fi
             fi
             case "$source_repo" in
                 onekvm-extension-cloud|onekvm-extension-example|onekvm-extension-screen-diff|onekvm-extension-mqtt)
@@ -1075,15 +1090,6 @@ if [ -n "$DEBUG_SOURCES" ]; then
                         "$recipe" >>"$DEBUG_CONFIG"
                     ;;
             esac
-            if [ "$source_repo" = onekvm-extension-screen-elements ]; then
-                # Recall and its model package are not in components.lock yet.
-                # The device already has both. Keep the IPK dependency, but do
-                # not rebuild Recall for this debug package.
-                printf '    ASSUME_PROVIDED += "onekvm-extension-recall onekvm-recall-models"\n' \
-                    >>"$DEBUG_CONFIG"
-                printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-            fi
             if [ "$source_repo" = linux-6.18-sg200x ]; then
                 printf '%s\n' \
                     '    SOPHGO_KERNEL_SOURCE:pn-linux-sophgo = "${S}"' \
@@ -1122,12 +1128,15 @@ if [ -n "$DEBUG_SOURCES" ]; then
                 "$source_repo" "$source_spec" "$source_dir" "$recipe_list" "$tree_id" "$build_id" >&2
         fi
     done
-    # Unlocked component layers are not generated from components.lock. Add them
-    # only for this debug worktree. A release lock must not duplicate them.
+    # Add local debug layers that the component lock did not already select.
     unlocked_layers=
     for unlocked in onekvm-extension-carplay onekvm-extension-example onekvm-extension-recall onekvm-extension-screen-elements onekvm-extension-screen-diff onekvm-extension-mqtt; do
         case "$DEBUG_SEEN" in
-            *" $unlocked "*) unlocked_layers="$unlocked_layers $unlocked" ;;
+            *" $unlocked "*)
+                if ! component_layer_selected "$unlocked"; then
+                    unlocked_layers="$unlocked_layers $unlocked"
+                fi
+                ;;
         esac
     done
     if [ -n "$unlocked_layers" ]; then

@@ -526,28 +526,102 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("BBLAYERS", result.stdout)
 
-    def test_terminal_worktree_also_builds_codex_without_rebuilding_device_runtimes(self):
-        binaries = self.root / "bin"
-        binaries.mkdir()
-        docker = binaries / "docker"
-        docker.write_text('#!/bin/sh\n' + SH_SKIP_CHECKOUT + 'cat "$ONEKVM_KAS_TEST_DEBUG_CONFIG"\n')
-        docker.chmod(0o755)
+    def test_terminal_worktree_keeps_terminal_and_codex_runtime_dependencies(self):
+        workspace = self.root / "workspace"
+        terminal = workspace / "onekvm-extension-terminal"
+        terminal.mkdir(parents=True)
+        self.git("init", "-q", cwd=terminal)
         env = self.env("codex", "codex")
         env.update(
-            ONEKVM_DISABLE_COMPONENTS="1", ONEKVM_DISABLE_DEV_REPOS="1",
-            ONEKVM_DEBUG_WORKTREES="onekvm-extension-terminal",
-            ONEKVM_KAS_TEST_DEBUG_CONFIG=str(self.root / "codex/onekvm-debug-worktrees.yml"),
-            PATH=f"{binaries}:{env.get('PATH', '')}",
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DEBUG_WORKTREES=terminal.name,
+            ONEKVM_COMPONENT_TARGETS="onekvm-extension-firewall",
         )
-        result = subprocess.run(
-            [str(REPO / "scripts/kas.sh"), "shell", "kas/nanokvm-sd.yml", "-c", "true"],
-            env=env, capture_output=True, text=True, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
         for recipe in ("terminal", "codex"):
-            self.assertIn(f'EXTERNALSRC:pn-onekvm-extension-{recipe} = "/sources/onekvm-extension-terminal"', result.stdout)
-        self.assertIn('ASSUME_PROVIDED += "onekvm-core onekvm-ui onekvm-extension-host onekvm-extension-mcp openai-codex"', result.stdout)
-        self.assertNotIn('RDEPENDS:', result.stdout)
+            self.assertIn(
+                f'EXTERNALSRC:pn-onekvm-extension-{recipe} = "/sources/{terminal.name}"', config)
+            self.assertIn(
+                f'ONEKVM_COMPONENT_SRCREV:pn-onekvm-extension-{recipe} = "{"0" * 40}"', config)
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
+    def test_screen_elements_worktree_preserves_recall_runtime_dependencies(self):
+        workspace = self.root / "workspace"
+        repos = ("onekvm-extension-screen-elements", "onekvm-extension-recall")
+        for repo in repos:
+            (workspace / repo).mkdir(parents=True)
+            self.git("init", "-q", cwd=workspace / repo)
+        env = self.env("screen-elements", "screen-elements")
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DEBUG_WORKTREES=",".join(repos),
+            ONEKVM_COMPONENT_TARGETS="onekvm-extension-screen-elements onekvm-extension-firewall",
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
+        for repo in repos:
+            self.assertIn(f'EXTERNALSRC:pn-{repo} = "/sources/{repo}"', config)
+            self.assertIn(f'BBLAYERS:append = " /sources/{repo}/oe-recipes"', config)
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
+    def test_screen_elements_only_worktree_loads_recall_from_main(self):
+        workspace = self.root / "workspace"
+        screen_elements = workspace / "onekvm-extension-screen-elements"
+        recall = workspace / "onekvm-extension-recall"
+        screen_elements.mkdir(parents=True)
+        recall.mkdir()
+        self.git("init", "-q", cwd=screen_elements)
+        self.git("init", "-q", "-b", "main", cwd=recall)
+        self.git("commit", "-q", "--allow-empty", "-m", "recall main", cwd=recall)
+        self.git("switch", "-q", "-c", "local-feature", cwd=recall)
+        recall_main = self.root / "recall-main"
+        self.git("worktree", "add", "-q", str(recall_main), "main", cwd=recall)
+        env = self.env("screen-elements-only", "screen-elements-only")
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DEBUG_WORKTREES=screen_elements.name,
+            ONEKVM_COMPONENT_TARGETS=screen_elements.name,
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
+        for repo in (screen_elements.name, recall.name):
+            self.assertIn(f'EXTERNALSRC:pn-{repo} = "/sources/{repo}"', config)
+            self.assertEqual(config.count(f'BBLAYERS:append = " /sources/{repo}/oe-recipes"'), 1)
+        self.assertIn(f"{recall_main}:/sources/{recall.name}:rw", container["mounts"])
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
+    def test_screen_elements_only_worktree_uses_locked_recall_layer(self):
+        workspace = self.root / "workspace"
+        screen_elements = workspace / "onekvm-extension-screen-elements"
+        screen_elements.mkdir(parents=True)
+        self.git("init", "-q", cwd=screen_elements)
+        env = self.env("locked-recall", "locked-recall")
+        Path(env["ONEKVM_LOCAL_COMPONENT_LOCK"]).write_text(
+            f"recall|onekvm-extension-recall|https://example.invalid/recall.git|{'1' * 40}|"
+            "oe-recipes|onekvm-extension-recall\n"
+        )
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DISABLE_COMPONENTS="",
+            ONEKVM_COMPONENT_LOCAL_MIRROR="",
+            ONEKVM_DEBUG_WORKTREES=screen_elements.name,
+            ONEKVM_COMPONENT_TARGETS=screen_elements.name,
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        components = (self.root / "locked-recall/onekvm-components.yml").read_text()
+        self.assertIn("  onekvm-extension-recall:\n", components)
+        self.assertNotIn("onekvm-extension-recall", container["debug"])
 
     def test_u_boot_worktree_builds_only_the_go_u_boot(self):
         binaries = self.root / "bin"
