@@ -1067,24 +1067,14 @@ if [ -n "$DEBUG_SOURCES" ]; then
                         "$recipe" >>"$DEBUG_CONFIG"
                 fi
             fi
-            if [ "$source_repo" = onekvm-extension-example ] || [ "$source_repo" = onekvm-extension-screen-diff ] || [ "$source_repo" = onekvm-extension-mqtt ]; then
-                # Unpublished local components have no release pin yet. The
-                # debug source is already selected through EXTERNALSRC.
-                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-            fi
-            if [ "$source_repo" = onekvm-extension-cloud ]; then
-                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-                # Debug IPK only: do not rebuild onekvm-core or the extension host.
-                # The test device already has both. The host pin is often local-only, and
-                # fetching it from GitHub fails before this package compiles.
-                printf '    ASSUME_PROVIDED += "onekvm-core onekvm-extension-host"\n' >>"$DEBUG_CONFIG"
-                printf '    RDEPENDS:%s:pn-%s = "onekvm-extension-host"\n' \
-                    "$recipe" "$recipe" >>"$DEBUG_CONFIG"
-                printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-            fi
+            case "$source_repo" in
+                onekvm-extension-cloud|onekvm-extension-example|onekvm-extension-screen-diff|onekvm-extension-mqtt)
+                    # Unpublished local components have no release pin yet. The
+                    # debug source is already selected through EXTERNALSRC.
+                    printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
+                        "$recipe" >>"$DEBUG_CONFIG"
+                    ;;
+            esac
             if [ "$source_repo" = onekvm-extension-screen-elements ]; then
                 # Recall and its model package are not in components.lock yet.
                 # The device already has both. Keep the IPK dependency, but do

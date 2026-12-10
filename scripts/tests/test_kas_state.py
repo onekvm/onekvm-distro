@@ -724,6 +724,25 @@ print(json.dumps({
         worktrees = (self.root / "local-off/onekvm-debug-worktrees.yml").read_text()
         self.assertIn(f'EXTERNALSRC:pn-onekvm-extension-hello = "/sources/{repository}"', worktrees)
 
+    def test_cloud_and_host_debug_worktrees_preserve_runtime_dependencies(self):
+        workspace = self.root / "workspace"
+        repos = ("onekvm-extension-cloud", "onekvm-extension-host")
+        for repo in repos:
+            (workspace / repo).mkdir(parents=True)
+            self.git("init", "-q", cwd=workspace / repo)
+        env = self.env("cloud-host", "cloud-host")
+        env.update(ONEKVM_WORKSPACE_DIR=str(workspace),
+                   ONEKVM_DISABLE_PRIVATE_LAYER="1",
+                   ONEKVM_DEBUG_WORKTREES=",".join(repos),
+                   ONEKVM_COMPONENT_TARGETS="onekvm-extension-firewall")
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
+        for repo in repos:
+            self.assertIn(f'EXTERNALSRC:pn-{repo} = "/sources/{repo}"', config)
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
     def test_rootless_podman_keeps_the_caller_uid(self):
         binaries = self.root / "bin"
         binaries.mkdir(exist_ok=True)
