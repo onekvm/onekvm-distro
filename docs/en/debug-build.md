@@ -27,7 +27,7 @@ Three layers are independent of each other:
 | --- | --- | --- |
 | Machine state | `.oe/<machine>/` | Generated kas fragments, revision files, signing material |
 | OE build | `MACHINE_BUILD_DIR_<machine>` in `mk/machines.mk` (`/work/build*` in container, `.oe/build*` on host) | Parse cache, sysroots, build and deploy outputs |
-| Debug build directory | `${WORKDIR}/onekvm-debug-build/<PN>` | Build directory for `externalsrc` recipes, set by the entry point |
+| Debug build directory | `${WORKDIR}/onekvm-debug-build/<PN>/<ID>` | `externalsrc` build output for the selected worktree |
 
 `ONEKVM_KAS_STATE_REL` changes only the machine state directory and must stay
 under `.oe/`. It does not replace the build lock keyed by `KAS_BUILD_DIR`.
@@ -301,12 +301,12 @@ form `<recipe-PR>.debug<UTC-timestamp>`.
 - `scripts/kas.sh` computes a tree ID over the entire worktree using a temporary
   Git index. Tracked, staged, new, and deleted files all change the ID; Git-ignored
   files are excluded. The real Git index is untouched.
-- Each recipe's last tree ID and build number are stored under
-  `.oe/<machine>/debug-worktrees/`. Unchanged content reuses the same revision;
-  changes receive a monotonically increasing UTC timestamp.
-- Source-dependent values (debug/dev revision suffix, network extension source
-  revision, AX620E kernel release suffix) are written to
-  `.oe/<machine>/revisions/<PN>` instead of `local.conf`.
+- Each recipe's last tree ID, worktree identity, and build number are stored
+  under `.oe/<machine>/debug-worktrees/`. A change in content or identity gets
+  a monotonically increasing UTC timestamp. Otherwise the revision is reused.
+- Source-dependent values (debug/dev revision suffix, debug build directory ID,
+  network extension source revision, AX620E kernel release suffix) are written
+  to `.oe/<machine>/revisions/<PN>`.
   `meta-onekvm/classes/onekvm-debug-revision.bbclass` reads the file and registers
   it as a parse dependency so source changes only re-parse that recipe.
 - The generated fragment `.oe/<machine>/onekvm-debug-worktrees.yml` injects
@@ -316,11 +316,10 @@ form `<recipe-PR>.debug<UTC-timestamp>`.
 - OE does not generate sstate for `externalsrc` recipes. Subsequent builds reuse
   task stamps when source is unchanged.
 
-Switching a recipe to a different source tree keeps the same build directory.
-Because `make` in C/CMake recipes checks file mtimes, files in the new tree that
-are older than existing build outputs will not recompile. Either `touch` the new
-tree's sources before switching or run `bitbake -c clean <PN>` inside
-`make dev shell`, and verify that the artifact hash changed.
+Changing the worktree path or `HEAD` selects a fresh build directory, so older
+source timestamps still trigger a rebuild. Edits in the same worktree at the
+same `HEAD` reuse incremental outputs. To remove previous build directories,
+run `bitbake -c clean <PN>` inside `make dev shell`.
 
 ## Caches and toolchains
 

@@ -965,10 +965,11 @@ debug.linux-6.18-ax620e = {source}
         # The kernel release suffix goes to the kernel's revision file, so a new
         # kernel commit leaves local.conf unchanged.
         self.assertNotIn("ONEKVM_AX620E_KERNEL_REV", container["debug"])
-        kernel = (self.root / "conf/revisions/linux-ax620e").read_text().splitlines()
-        self.assertEqual(kernel[0], f"AX620E_KERNEL_REV={head}")
-        self.assertRegex(kernel[1], r'^PR_SUFFIX=\.debug[0-9]{14}$')
-        self.assertEqual(len(kernel), 2)
+        kernel = dict(line.split("=", 1) for line in
+                      (self.root / "conf/revisions/linux-ax620e").read_text().splitlines())
+        self.assertEqual(kernel["AX620E_KERNEL_REV"], head)
+        self.assertRegex(kernel["PR_SUFFIX"], r'^\.debug[0-9]{14}$')
+        self.assertRegex(kernel["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}-[0-9]{14}$')
         uboot = (self.root / "conf/revisions/onekvm-go-uboot").read_text()
         self.assertNotIn("AX620E_KERNEL_REV", uboot)
         # The worktree's Git directory is reachable by its absolute path, and
@@ -1033,24 +1034,59 @@ debug.linux-6.18-ax620e = {source}
         env.pop("ONEKVM_DEBUG_WORKTREES", None)
         revision = self.root / "revision/revisions/onekvm-go-uboot"
 
-        first, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
-        self.assertIn('INHERIT += "externalsrc onekvm-debug-revision"', first["debug"])
+        def build():
+            container, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
+            values = dict(line.split("=", 1) for line in revision.read_text().splitlines())
+            return container, values
+
+        first, initial_revision = build()
+        self.assertIn('INHERIT += "onekvm-debug-revision externalsrc"', first["debug"])
+        self.assertIn('EXTERNALSRC_BUILD:pn-onekvm-go-uboot = '
+                      '"${WORKDIR}/onekvm-debug-build/onekvm-go-uboot/${ONEKVM_DEBUG_BUILD_ID}"',
+                      first["debug"])
         self.assertNotIn("PR:append", first["debug"])
-        build = revision.read_text()
-        self.assertRegex(build, r'^PR_SUFFIX=\.debug[0-9]{14}\n$')
+        self.assertRegex(initial_revision["PR_SUFFIX"], r'^\.debug[0-9]{14}$')
+        self.assertRegex(initial_revision["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}-[0-9]{14}$')
         written = revision.stat().st_mtime_ns
 
         # An unchanged source leaves the file, and its mtime, as it was.
-        second, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
+        second, _ = build()
         self.assertEqual(second["debug"], first["debug"])
         self.assertEqual(revision.stat().st_mtime_ns, written)
 
-        # A source change gets a new build number without touching local.conf.
+        # Local edits keep incremental outputs and get a new package revision.
         (source / "boot.c").write_text("two\n")
-        third, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
+        third, edited_revision = build()
         self.assertEqual(third["debug"], first["debug"])
-        self.assertNotEqual(revision.read_text(), build)
-        self.assertRegex(revision.read_text(), r'^PR_SUFFIX=\.debug[0-9]{14}\n$')
+        self.assertGreater(edited_revision["PR_SUFFIX"], initial_revision["PR_SUFFIX"])
+        self.assertEqual(edited_revision["DEBUG_BUILD_ID"], initial_revision["DEBUG_BUILD_ID"])
+
+        # The tree contents stay the same when the edit is committed, but the
+        # checkout is now at a different HEAD and needs a fresh directory.
+        self.git("commit", "-qam", "edit", cwd=source)
+        fourth, committed_revision = build()
+        self.assertEqual(fourth["debug"], first["debug"])
+        self.assertGreater(committed_revision["PR_SUFFIX"], edited_revision["PR_SUFFIX"])
+        self.assertNotEqual(committed_revision["DEBUG_BUILD_ID"], edited_revision["DEBUG_BUILD_ID"])
+
+        # A second checkout of the same commit still has a different identity.
+        # Returning to the first one must not revive any of its old outputs.
+        other = self.root / "same-commit"
+        self.git("worktree", "add", "-q", "--detach", str(other), "HEAD", cwd=source)
+        env["ONEKVM_DEBUG_WORKTREES"] = f"onekvm-u-boot={other}"
+        fifth, other_revision = build()
+        self.assertEqual(fifth["debug"], first["debug"])
+        self.assertIn(f"{other}:/sources/onekvm-u-boot:rw", fifth["mounts"])
+        self.assertNotEqual(other_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+        env["ONEKVM_DEBUG_WORKTREES"] = f"onekvm-u-boot={source}"
+        sixth, returned_revision = build()
+        self.assertEqual(sixth["debug"], first["debug"])
+        self.assertGreater(returned_revision["PR_SUFFIX"], other_revision["PR_SUFFIX"])
+        self.assertNotEqual(returned_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+
+        env["ONEKVM_DEBUG_WORKTREES"] = "onekvm-u-boot=off"
+        pinned, _ = build()
+        self.assertFalse(any("onekvm-debug-worktrees.yml" in arg for arg in pinned["args"]))
 
     def test_direct_call_takes_the_machine_from_build_conf(self):
         conf = self.root / "build.conf"

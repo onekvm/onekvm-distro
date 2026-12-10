@@ -693,7 +693,7 @@ if [ -z "$ONEKVM_DISABLE_DEV_REPOS" ] && [ -r "$REPO_DIR/.env" ]; then
         '' \
         'local_conf_header:' \
         '  onekvm-dev-repos: |' \
-        '    INHERIT += "externalsrc onekvm-debug-revision"' \
+        '    INHERIT += "onekvm-debug-revision externalsrc"' \
         >"$DEV_REPO_CONFIG"
 
     dev_repo_count=0
@@ -824,13 +824,14 @@ if [ -n "$DEBUG_SOURCES" ]; then
     DEBUG_STATE_DIR="$KAS_STATE_DIR/debug-worktrees"
     mkdir -p "$REPO_DIR/.oe" "$DEBUG_STATE_DIR"
 
+    # Read per-recipe build IDs before externalsrc expands EXTERNALSRC_BUILD.
     printf '%s\n' \
         'header:' \
         '  version: 21' \
         '' \
         'local_conf_header:' \
         '  z-onekvm-debug-worktrees: |' \
-        '    INHERIT += "externalsrc onekvm-debug-revision"' \
+        '    INHERIT += "onekvm-debug-revision externalsrc"' \
         >"$DEBUG_CONFIG"
 
     DEBUG_SEEN=' '
@@ -1009,6 +1010,13 @@ if [ -n "$DEBUG_SOURCES" ]; then
             echo "debug worktree does not exist: $source_dir" >&2
             exit 1
         }
+        source_head=
+        if [ -e "$source_dir/.git" ]; then
+            source_head=$(git -C "$source_dir" rev-parse -q --verify HEAD || true)
+        fi
+        source_path=$(CDPATH= cd -P -- "$source_dir" && pwd -P)
+        source_identity=$(printf '%s\n' "$KAS_STATE_DIR" "$source_repo" "$source_path" "$source_head" |
+            sha256sum | cut -c1-24)
         tree_id=$(
             debug_index=$(mktemp "$KAS_STATE_DIR/onekvm-debug-index.XXXXXX")
             trap 'rm -f "$debug_index"' EXIT HUP INT TERM
@@ -1016,8 +1024,8 @@ if [ -n "$DEBUG_SOURCES" ]; then
             export GIT_INDEX_FILE="$debug_index"
             if [ -e "$source_dir/.git" ]; then
                 # A new repository may have no commit yet.
-                if git -C "$source_dir" rev-parse -q --verify HEAD >/dev/null; then
-                    git -C "$source_dir" read-tree HEAD
+                if [ -n "$source_head" ]; then
+                    git -C "$source_dir" read-tree "$source_head"
                 fi
                 git -C "$source_dir" add -A -- .
                 git -C "$source_dir" write-tree
@@ -1034,10 +1042,13 @@ if [ -n "$DEBUG_SOURCES" ]; then
         state_file="$DEBUG_STATE_DIR/$primary_recipe.state"
         old_tree_id=
         old_build_id=
+        old_source_identity=
+        source_build_id=
         if [ -r "$state_file" ]; then
-            read -r old_tree_id old_build_id <"$state_file" || true
+            read -r old_tree_id old_build_id old_source_identity source_build_id <"$state_file" || true
         fi
-        if [ "$tree_id" = "$old_tree_id" ] && [ -n "$old_build_id" ]; then
+        if [ "$tree_id" = "$old_tree_id" ] && [ -n "$old_build_id" ] &&
+            [ "$source_identity" = "$old_source_identity" ] && [ -n "$source_build_id" ]; then
             build_id=$old_build_id
         else
             build_id=$(date -u +%Y%m%d%H%M%S)
@@ -1049,8 +1060,14 @@ if [ -n "$DEBUG_SOURCES" ]; then
                     fi
                     ;;
             esac
+            # Each source switch gets a fresh build directory, even when
+            # returning to a checkout. Edits in the same checkout at the
+            # same HEAD retain the incremental compiler outputs.
+            if [ "$source_identity" != "$old_source_identity" ] || [ -z "$source_build_id" ]; then
+                source_build_id="$source_identity-$build_id"
+            fi
             state_tmp="$state_file.tmp.$$"
-            printf '%s %s\n' "$tree_id" "$build_id" >"$state_tmp"
+            printf '%s %s %s %s\n' "$tree_id" "$build_id" "$source_identity" "$source_build_id" >"$state_tmp"
             mv "$state_tmp" "$state_file"
         fi
 
@@ -1074,10 +1091,12 @@ if [ -n "$DEBUG_SOURCES" ]; then
                 *)
                     printf '    EXTERNALSRC:pn-%s = "/sources/%s"\n' \
                         "$recipe" "$source_repo" >>"$DEBUG_CONFIG"
-                    printf '    EXTERNALSRC_BUILD:pn-%s = "${WORKDIR}/onekvm-debug-build/%s"\n' \
+                    printf '    EXTERNALSRC_BUILD:pn-%s = "${WORKDIR}/onekvm-debug-build/%s/${ONEKVM_DEBUG_BUILD_ID}"\n' \
                         "$recipe" "$recipe" >>"$DEBUG_CONFIG"
                     printf '    EXTERNALSRC_SYMLINKS:pn-%s = ""\n' \
                         "$recipe" >>"$DEBUG_CONFIG"
+                    revision="${revision}DEBUG_BUILD_ID=$source_build_id
+"
                     ;;
             esac
             if [ "$source_repo" = onekvm-extension-hid-macro ]; then

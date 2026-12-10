@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | 机型状态 | `.oe/<机型>/` | 生成的 kas 片段、revision 文件、签名材料 |
 | OE build | `mk/machines.mk` 中的 `MACHINE_BUILD_DIR_<机型>`（容器内 `/work/build*`，宿主 `.oe/build*`） | 解析缓存、sysroot、编译与部署输出 |
-| 调试编译目录 | `${WORKDIR}/onekvm-debug-build/<PN>` | externalsrc 配方的编译目录，由入口设置 |
+| 调试编译目录 | `${WORKDIR}/onekvm-debug-build/<PN>/<ID>` | 选定工作树的 externalsrc 编译产物 |
 
 `ONEKVM_KAS_STATE_REL` 只改变机型状态目录，必须位于 `.oe/` 内。它不替代按
 `KAS_BUILD_DIR` 加的构建锁。
@@ -254,10 +254,10 @@ IPK 位于 `make config show` 显示的 build 目录下：
 
 - `scripts/kas.sh` 用临时 Git index 对整个工作树计算 tree ID。已跟踪、staged、
   新增和删除的文件都会改变 ID；被 Git 忽略的文件不参与。真实 index 不受影响。
-- 每个配方最近的 tree ID 和构建号保存在 `.oe/<机型>/debug-worktrees/`。内容不变时
-  复用同一 revision；内容变化时分配单调递增的 UTC 时间戳。
-- 随源码变化的值（调试/开发 revision 后缀、网络扩展源码 revision、AX620E 内核
-  release 后缀）写入 `.oe/<机型>/revisions/<PN>`，不进 `local.conf`。
+- 每个配方最近的 tree ID、工作树身份和构建号保存在 `.oe/<机型>/debug-worktrees/`。
+  内容和工作树身份都不变时复用同一 revision，否则分配单调递增的 UTC 时间戳。
+- 随源码变化的值（调试/开发 revision 后缀、调试编译目录 ID、网络扩展源码 revision、
+  AX620E 内核 release 后缀）写入 `.oe/<机型>/revisions/<PN>`。
   `meta-onekvm/classes/onekvm-debug-revision.bbclass` 读取该文件并登记为解析依赖，
   源码变化只重新解析该配方。
 - 生成的片段 `.oe/<机型>/onekvm-debug-worktrees.yml` 只向请求的配方注入
@@ -265,9 +265,9 @@ IPK 位于 `make config show` 显示的 build 目录下：
   `oe-devtool-tree-sha1-*`。
 - OE 不为 externalsrc 配方生成 sstate。源码不变时后续构建复用 task stamp。
 
-同一配方换用另一棵源码树时，编译目录不变。C/CMake 配方的 make 按 mtime 判断，
-新树文件比已有目标旧时不会重编。切换前 `touch` 新树源码或在 `make dev shell` 中
-执行 `bitbake -c clean <PN>`，并核对产物哈希确实变化。
+工作树路径或 `HEAD` 变化时，配方使用新的编译目录，即使新源码的文件时间更早也会
+重新编译。在同一工作树和 `HEAD` 上编辑可继续增量编译。旧编译目录可通过
+`make dev shell` 中的 `bitbake -c clean <PN>` 清除。
 
 ## 缓存与工具链
 
