@@ -138,9 +138,12 @@ before debugging them.
 - **Component repositories**: every repository registered in
   `kas/components.lock`, `kas/components-machines.lock`,
   `kas/components-extensions.lock` (and the optional private layer's component
-  lock) can be used directly. Overridden recipes come from that line's `recipes`
-  column, and the component layer is also loaded from the worktree. Adding a new
-  component only requires registering it in the lock file.
+  lock and the Git-ignored `kas/components-local.lock`) can be used directly.
+  Overridden recipes come from that line's `recipes` column, and the component
+  layer is also loaded from the worktree. Adding a new component only requires
+  registering it in the lock file; put extensions you develop yourself and do not
+  register in `kas/components-local.lock`, see
+  [Component-owned OpenEmbedded recipes](component-owned-oe-recipes.md).
 - **Other repositories**: mappings for kernels, machine packages, video backends,
   drivers, U-Boot, etc. are defined in `case "$source_repo"` inside
   `scripts/kas.sh`.

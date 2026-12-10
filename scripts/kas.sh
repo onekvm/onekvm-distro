@@ -450,8 +450,13 @@ COMPONENT_LOCK=$REPO_DIR/kas/components.lock
 MACHINE_COMPONENT_LOCK=$REPO_DIR/kas/components-machines.lock
 EXTENSION_COMPONENT_LOCK=$REPO_DIR/kas/components-extensions.lock
 PRIVATE_COMPONENT_LOCK=$WORKSPACE_DIR/meta-onekvm-private/conf/components.lock
+# Extensions kept outside the tracked locks, such as a developer's own
+# repositories. The file is ignored by Git and optional.
+LOCAL_COMPONENT_LOCK=${ONEKVM_LOCAL_COMPONENT_LOCK:-$REPO_DIR/kas/components-local.lock}
+[ -r "$LOCAL_COMPONENT_LOCK" ] || LOCAL_COMPONENT_LOCK=/dev/null
 DEBUG_MACHINE_COMPONENT_LOCK=/dev/null
 DEBUG_EXTENSION_COMPONENT_LOCK=/dev/null
+DEBUG_LOCAL_COMPONENT_LOCK=/dev/null
 if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     # The fixed base layers are shared by the machine configurations. Match
     # the other layers by machine, requested recipes, providers or debug repos.
@@ -495,7 +500,7 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
             }
         }
     ' "$COMPONENT_LOCK" "$MACHINE_COMPONENT_LOCK" "$EXTENSION_COMPONENT_LOCK" "$selected_private_lock" \
-        >"$effective_lock"
+        "$LOCAL_COMPONENT_LOCK" >"$effective_lock"
     COMPONENT_LOCK=$effective_lock
     local_components=$(awk -F '|' -v mirror="$ONEKVM_COMPONENT_LOCAL_MIRROR" '
         /^[[:space:]]*(#|$)/ { next }
@@ -511,6 +516,7 @@ else
     # Debug overrides still need the recipe mapping when layer loading is off.
     DEBUG_MACHINE_COMPONENT_LOCK=$MACHINE_COMPONENT_LOCK
     DEBUG_EXTENSION_COMPONENT_LOCK=$EXTENSION_COMPONENT_LOCK
+    DEBUG_LOCAL_COMPONENT_LOCK=$LOCAL_COMPONENT_LOCK
 fi
 
 {
@@ -814,7 +820,8 @@ if [ -n "$DEBUG_SOURCES" ]; then
                     exit 2
                 print $6
             }
-        ' "$COMPONENT_LOCK" "$DEBUG_MACHINE_COMPONENT_LOCK" "$DEBUG_EXTENSION_COMPONENT_LOCK") || {
+        ' "$COMPONENT_LOCK" "$DEBUG_MACHINE_COMPONENT_LOCK" "$DEBUG_EXTENSION_COMPONENT_LOCK" \
+            "$DEBUG_LOCAL_COMPONENT_LOCK") || {
             echo "duplicate component repository in $COMPONENT_LOCK: $source_repo" >&2
             exit 2
         }
@@ -980,7 +987,10 @@ if [ -n "$DEBUG_SOURCES" ]; then
             rm -f "$debug_index"
             export GIT_INDEX_FILE="$debug_index"
             if [ -e "$source_dir/.git" ]; then
-                git -C "$source_dir" read-tree HEAD
+                # A new repository may have no commit yet.
+                if git -C "$source_dir" rev-parse -q --verify HEAD >/dev/null; then
+                    git -C "$source_dir" read-tree HEAD
+                fi
                 git -C "$source_dir" add -A -- .
                 git -C "$source_dir" write-tree
             else

@@ -69,7 +69,8 @@ for event in ('start', 'end'):
         if jobs:
             command.append('-j8')
         # A developer's build.conf must not change these tests.
-        environment = {**os.environ, 'ONEKVM_BUILD_CONF': '', 'STUB_KAS_LOG': str(self.log)}
+        environment = {**os.environ, 'ONEKVM_BUILD_CONF': '', 'STUB_KAS_LOG': str(self.log),
+                       'ONEKVM_LOCAL_COMPONENT_LOCK': str(self.directory / 'components-local.lock')}
         for name in ('ONEKVM_EDITION', 'ONEKVM_RELEASE_CHANNEL', 'ONEKVM_COMPONENT_LOCAL_MIRROR',
                      'ONEKVM_DEBUG_WORKTREES', 'ONEKVM_COMPONENT_TARGETS',
                      'ONEKVM_JOBS', 'ONEKVM_BB_NUMBER_THREADS', 'ONEKVM_PARALLEL_MAKE_JOBS',
@@ -194,6 +195,25 @@ for event in ('start', 'end'):
                                        env={"ONEKVM_WORKSPACE_DIR": str(self.directory / "public")})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unknown extension 'sample'", result.stderr)
+        self.assertFalse(events)
+
+    def test_local_extension_ids_resolve_to_component_targets(self):
+        (self.directory / "components-local.lock").write_text(
+            "# key|repository|URL|commit|layer|recipes\n"
+            f"hello|onekvm-extension-hello|file:///sources/onekvm-extension-hello|{'0' * 40}|"
+            "oe-recipes|onekvm-extension-hello\n"
+        )
+        for operand in ("hello", "onekvm-extension-hello"):
+            with self.subTest(operand=operand):
+                result, events = self.run_make("build", "extension", operand)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(events[0]["env"]["ONEKVM_COMPONENT_TARGETS"], "onekvm-extension-hello")
+        result, _ = self.run_make("config", "show")
+        self.assertIn(f"ONEKVM_LOCAL_COMPONENT_LOCK={self.directory / 'components-local.lock'}\n", result.stdout)
+        (self.directory / "components-local.lock").unlink()
+        result, events = self.run_make("build", "extension", "hello")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown extension 'hello'", result.stderr)
         self.assertFalse(events)
 
     def test_machine_specific_ipk_commands_reuse_configured_directories(self):

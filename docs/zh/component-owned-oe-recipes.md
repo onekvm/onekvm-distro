@@ -17,8 +17,16 @@
 | `kas/components.lock` | 系统镜像所需的组件 | 每次构建 |
 | `kas/components-machines.lock` | 特定机型的系统组件 | 对应机型的系统配置，或请求的配方、调试源码匹配时 |
 | `kas/components-extensions.lock` | 公开的可选扩展 | 请求的配方、扩展或调试源码匹配时 |
+| `kas/components-local.lock` | 本机自己开发的扩展；不进 Git，可不存在 | 同可选锁 |
 
 可选私有层存在时，构建入口还读取它自带的组件锁，规则与可选锁相同。
+
+`kas/components-local.lock` 用于构建尚未登记到上述锁的扩展仓库，例如第三方开发者
+自己的扩展：仓库放在工作区（与 `onekvm-distro` 同级），在此文件加一行即可用
+`make build extension <key>` 构建，不必修改受版本控制的锁。URL 写
+`file:///sources/<仓库>`；只用调试源码构建时 commit 可写 40 个 `0`。同一仓库不得同时出现在
+其他锁中。可用 `ONEKVM_LOCAL_COMPONENT_LOCK=<绝对路径>` 改用其他文件，`make config show`
+显示当前使用的路径。
 
 每行用 `|` 分隔：
 
