@@ -218,12 +218,19 @@ resolve_source() {
                     note=' (created by the next build)'
                 else
                     mkdir -p "$(dirname -- "$path")"
+                    # Git can reuse an empty directory at the target path.
                     if git -C "$checkout" worktree add --quiet "$path" "$branch" >&2; then
                         printf 'created %s worktree for %s: %s\n' "$repository" "$branch" "$path" >&2
                     else
                         # Another build may have checked it out meanwhile.
-                        path=$(worktree_for_branch "$checkout" "$branch")
-                        [ -n "$path" ] || die "cannot create a $repository worktree for $branch"
+                        registered_path=$(worktree_for_branch "$checkout" "$branch")
+                        if [ -n "$registered_path" ]; then
+                            path=$registered_path
+                        elif [ -e "$path" ] || [ -L "$path" ]; then
+                            die "cannot create a $repository worktree for $branch: $path is occupied; move it aside or remove it after saving any local changes"
+                        else
+                            die "cannot create a $repository worktree for $branch at $path"
+                        fi
                     fi
                 fi
             fi

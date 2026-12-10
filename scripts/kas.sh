@@ -531,8 +531,14 @@ component_layer_selected() {
             END { exit !found }
         ' "$COMPONENT_LOCK"
 }
-if [ -n "$recall_dependency" ] && ! component_layer_selected "$recall_dependency" &&
-    [ -e "$WORKSPACE_DIR/$recall_dependency/.git" ]; then
+if [ -n "$recall_dependency" ] && ! component_layer_selected "$recall_dependency"; then
+    recall_checkout=$WORKSPACE_DIR/$recall_dependency
+    if [ ! -e "$recall_checkout/.git" ]; then
+        printf 'The onekvm-extension-screen-elements debug source needs the %s layer. Register it in %s or check out the repository at %s with a local main branch.\n' \
+            "$recall_dependency" "${ONEKVM_LOCAL_COMPONENT_LOCK:-$REPO_DIR/kas/components-local.lock}" \
+            "$recall_checkout" >&2
+        exit 2
+    fi
     # Recall supplies both runtime packages. Its unpinned recipe uses main.
     recall_source=$("$SCRIPT_DIR/build-config.sh" debug "" "$ONEKVM_MACHINE" \
         "$REPO_DIR/.oe/worktrees" "$recall_dependency=main")

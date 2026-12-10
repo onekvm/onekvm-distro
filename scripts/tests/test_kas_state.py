@@ -623,6 +623,52 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         self.assertIn("  onekvm-extension-recall:\n", components)
         self.assertNotIn("onekvm-extension-recall", container["debug"])
 
+    def test_screen_elements_only_worktree_requires_a_recall_source(self):
+        workspace = self.root / "workspace"
+        screen_elements = workspace / "onekvm-extension-screen-elements"
+        screen_elements.mkdir(parents=True)
+        self.git("init", "-q", cwd=screen_elements)
+        env = self.env("missing-recall", "missing-recall")
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DISABLE_COMPONENTS="",
+            ONEKVM_COMPONENT_LOCAL_MIRROR="",
+            ONEKVM_DEBUG_WORKTREES=screen_elements.name,
+            ONEKVM_COMPONENT_TARGETS=screen_elements.name,
+        )
+        _, stderr = self.run_recording_docker(env, "kas/nanokvm-sd.yml", expected_status=2)
+        self.assertIn(f"The {screen_elements.name} debug source needs the onekvm-extension-recall layer", stderr)
+        self.assertIn(f'Register it in {env["ONEKVM_LOCAL_COMPONENT_LOCK"]}', stderr)
+        self.assertIn(f'check out the repository at {workspace / "onekvm-extension-recall"}', stderr)
+
+    def test_locked_recall_debug_layer_is_added_once(self):
+        workspace = self.root / "workspace"
+        screen_elements = "onekvm-extension-screen-elements"
+        recall = "onekvm-extension-recall"
+        for repo in (screen_elements, recall):
+            (workspace / repo).mkdir(parents=True)
+            self.git("init", "-q", cwd=workspace / repo)
+        env = self.env("locked-debug-recall", "locked-debug-recall")
+        Path(env["ONEKVM_LOCAL_COMPONENT_LOCK"]).write_text(
+            f"recall|{recall}|https://example.invalid/recall.git|{'1' * 40}|oe-recipes|{recall}\n"
+        )
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DISABLE_COMPONENTS="",
+            ONEKVM_COMPONENT_LOCAL_MIRROR="",
+            ONEKVM_DEBUG_WORKTREES=f"{screen_elements},{recall}",
+            ONEKVM_COMPONENT_TARGETS=screen_elements,
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        components = (self.root / "locked-debug-recall/onekvm-components.yml").read_text()
+        append = f'BBLAYERS:append = " /sources/{recall}/oe-recipes"'
+        self.assertEqual(components.count(append), 1)
+        self.assertNotIn(append, container["debug"])
+        self.assertIn(f'EXTERNALSRC:pn-{recall} = "/sources/{recall}"', container["debug"])
+        self.assertNotIn(f"  {recall}:\n", components)
+
     def test_u_boot_worktree_builds_only_the_go_u_boot(self):
         binaries = self.root / "bin"
         binaries.mkdir()
@@ -674,7 +720,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         return subprocess.run(["git", *arguments], cwd=cwd, env=env, check=True,
                               capture_output=True, text=True, timeout=30).stdout.strip()
 
-    def run_recording_docker(self, env, kas_file):
+    def run_recording_docker(self, env, kas_file, *, expected_status=0):
         """Run kas.sh with a docker stub that reports its mounts and inputs."""
         binaries = self.root / "bin"
         binaries.mkdir(exist_ok=True)
@@ -701,7 +747,10 @@ print(json.dumps({
             [str(REPO / "scripts/kas.sh"), "shell", kas_file, "-c", "true"],
             env=env, capture_output=True, text=True, timeout=30,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
+        if expected_status:
+            self.assertEqual(result.stdout, "")
+            return None, result.stderr
         return json.loads(result.stdout), result.stderr
 
     def test_optional_layers_are_loaded_only_for_matching_targets(self):
