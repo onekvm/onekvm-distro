@@ -34,7 +34,7 @@ HELP_CHILDREN_build/extension :=
 HELP_CHILDREN_dev := shell repo prune-debug-builds
 HELP_DESC_dev/shell := 进入当前机型的 kas shell
 HELP_DESC_dev/repo := 创建、查看或关闭开发源码映射
-HELP_DESC_dev/prune-debug-builds := 清理当前机型已删除源码目录的调试编译产物
+HELP_DESC_dev/prune-debug-builds := 清理当前机型已删除源码目录的调试编译产物，DRY_RUN=1 仅预览
 HELP_CHILDREN_dev/repo := create list reset
 HELP_DESC_dev/repo/create := 按固定 SRCREV 释放 recipe 源码并启用开发映射
 HELP_DESC_dev/repo/list := 显示 .env 中启用的开发仓库

@@ -11,7 +11,7 @@ _dev-shell: _selected-machine
 	KAS_BUILD_DIR=$(SELECTED_BUILD_DIR) $(KAS) shell $(SELECTED_KAS)
 
 _dev-prune-debug-builds: _selected-machine
-	KAS_BUILD_DIR=$(SELECTED_BUILD_DIR) $(KAS) --prune-debug-builds
+	KAS_BUILD_DIR=$(SELECTED_BUILD_DIR) $(KAS) --prune-debug-builds $(if $(filter-out 0,$(DRY_RUN)),--dry-run)
 
 _dev-repo-create: _selected-machine
 	@ONEKVM_REPO_DIR='$(REPO_DIR)' \

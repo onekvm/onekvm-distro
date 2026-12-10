@@ -322,19 +322,28 @@ the existing tasks. Absolute source paths without Git metadata reconfigure and
 rebuild on content changes, including copies that preserve older timestamps.
 
 The first build with the path-based directory populates its cache. Run
-`make dev prune-debug-builds` to remove the selected machine's debug outputs
-whose source directories have been removed. Older commit-based caches lack a
-record of their source. For a known, removed source, supply the original
-repository name, canonical absolute path, and full commit:
+`make dev prune-debug-builds DRY_RUN=1` to preview which directories the command
+can remove for the selected machine. Omit `DRY_RUN=1` to remove them. The source
+must be absent and its original parent directory verifiable. An unavailable
+or unmounted parent, or a missing record of its identity, keeps the cache.
+
+To preview cleanup of a legacy commit-based cache, first verify that the
+source has been removed and the original parent's filesystem is mounted.
+Supply the original repository name, canonical absolute path, full commit,
+and parent directory identity.
 
 ```sh
 LEGACY_DEBUG_REPO=onekvm-ui LEGACY_DEBUG_SOURCE=/path/to/removed-worktree \
-    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 make dev prune-debug-builds
+    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 \
+    LEGACY_DEBUG_PARENT_ID="$(stat -Lc '%d:%i' -- /path/to)" \
+    make dev prune-debug-builds DRY_RUN=1
 ```
 
 Use `LEGACY_DEBUG_HEAD=-` for an old source without Git metadata. Use the same
-distro checkout and machine settings that created the old cache. Unidentified
-legacy caches and caches with existing sources are kept.
+distro checkout and machine settings that created the old cache. To clear old
+caches for a worktree that still exists, enter `make dev shell` with the
+original build settings and run `bitbake -c clean <PN>`. This clears the
+recipe's entire work directory. The next build regenerates its outputs.
 
 ## Caches and toolchains
 

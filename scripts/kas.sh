@@ -272,9 +272,10 @@ if [ "${1:-}" = "--host-command" ]; then
     exec "$@"
 fi
 if [ "${1:-}" = "--prune-debug-builds" ]; then
+    shift
     case "$KAS_BUILD_DIR" in
         /work/*) exec python3 "$SCRIPT_DIR/prune-debug-builds.py" \
-            "$KAS_WORK_DIR/${KAS_BUILD_DIR#/work/}" "$KAS_STATE_DIR" ;;
+            "$KAS_WORK_DIR/${KAS_BUILD_DIR#/work/}" "$KAS_STATE_DIR" "$@" ;;
         *) echo "cannot locate the host build directory for $KAS_BUILD_DIR" >&2; exit 2 ;;
     esac
 fi
@@ -1022,6 +1023,7 @@ if [ -n "$DEBUG_SOURCES" ]; then
             source_head=$(git -C "$source_dir" rev-parse -q --verify HEAD || true)
         fi
         source_path=$(CDPATH= cd -P -- "$source_dir" && pwd -P)
+        source_parent_id=$(stat -Lc '%d:%i' -- "$source_path/..")
         source_identity=$(printf '%s' "$source_path" | sha256sum | cut -c1-24)
         tree_id=$(
             debug_index=$(mktemp "$KAS_STATE_DIR/onekvm-debug-index.XXXXXX")
@@ -1097,6 +1099,7 @@ if [ -n "$DEBUG_SOURCES" ]; then
                         "$recipe" >>"$DEBUG_CONFIG"
                     revision="${revision}DEBUG_BUILD_ID=$source_identity
 DEBUG_SOURCE_PATH=$source_path
+DEBUG_SOURCE_PARENT_ID=$source_parent_id
 "
                     if [ ! -e "$source_dir/.git" ]; then
                         revision="${revision}DEBUG_NON_GIT_TREE=$tree_id

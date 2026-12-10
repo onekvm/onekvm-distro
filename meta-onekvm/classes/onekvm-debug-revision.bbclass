@@ -8,6 +8,7 @@
 #   PR_SUFFIX             appended to PR
 #   DEBUG_BUILD_ID        ONEKVM_DEBUG_BUILD_ID, selects the externalsrc build directory
 #   DEBUG_SOURCE_PATH     host worktree path, recorded for cache pruning
+#   DEBUG_SOURCE_PARENT_ID  host parent directory's device and inode
 #   DEBUG_NON_GIT_TREE    source tree checksum for directories without Git metadata
 #   EXTENSION_SOURCE_REV  ONEKVM_EXTENSION_SOURCE_REV
 #   AX620E_KERNEL_REV     ONEKVM_AX620E_KERNEL_REV, the AX620E kernel release
@@ -44,6 +45,8 @@ python () {
             d.setVar('ONEKVM_DEBUG_SOURCE_PATH', value)
             d.appendVarFlag('do_configure', 'postfuncs', ' onekvm_debug_record_source')
             d.appendVarFlag('do_compile', 'postfuncs', ' onekvm_debug_record_source')
+        elif key == 'DEBUG_SOURCE_PARENT_ID' and separator:
+            d.setVar('ONEKVM_DEBUG_SOURCE_PARENT_ID', value)
         elif key == 'DEBUG_NON_GIT_TREE' and separator:
             # Copied sources can change without acquiring newer mtimes.
             d.setVar('ONEKVM_DEBUG_NON_GIT_TREE', value)
@@ -63,5 +66,7 @@ python onekvm_debug_record_source () {
 
     source = Path(d.getVar('B')) / '.onekvm-debug-source'
     source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_bytes(os.fsencode(d.getVar('ONEKVM_DEBUG_SOURCE_PATH')) + b'\n')
+    parent_id = d.getVar('ONEKVM_DEBUG_SOURCE_PARENT_ID') or ''
+    source.write_bytes(os.fsencode(d.getVar('ONEKVM_DEBUG_SOURCE_PATH')) + b'\n' +
+                       parent_id.encode('ascii') + b'\n')
 }

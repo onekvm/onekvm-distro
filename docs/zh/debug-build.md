@@ -269,17 +269,24 @@ IPK 位于 `make config show` 显示的 build 目录下：
 工作树内编辑或检出其他提交可增量编译，只提交已经构建过的内容会复用任务。没有
 Git 元数据的绝对路径来源在内容变化后重新配置和编译，支持保留旧时间戳的源码副本。
 
-首次使用按路径区分的编译目录时，配方会构建一次。运行 `make dev prune-debug-builds`
-可清理当前机型中源码目录已删除的调试产物。旧版按提交生成的目录没有记录来源。已知
-原来源且它已删除时，可用原仓库名、规范绝对路径和完整提交号清理旧目录：
+首次使用按路径区分的编译目录时，配方会构建一次。运行
+`make dev prune-debug-builds DRY_RUN=1` 可预览当前机型可清理的目录。去掉 `DRY_RUN=1`
+后执行清理。源码目录已经删除且能核对原父目录时才会清理。父目录缺失、无法访问或
+其所在文件系统已经卸载时，产物会保留。缺少父目录记录的缓存也会保留。
+
+如果已确认旧版按提交生成的缓存所用源码已删除，且原父目录所在的文件系统已挂载，
+可提供原仓库名、规范绝对路径、完整提交号和原父目录身份来预览清理。
 
 ```sh
 LEGACY_DEBUG_REPO=onekvm-ui LEGACY_DEBUG_SOURCE=/path/to/removed-worktree \
-    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 make dev prune-debug-builds
+    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 \
+    LEGACY_DEBUG_PARENT_ID="$(stat -Lc '%d:%i' -- /path/to)" \
+    make dev prune-debug-builds DRY_RUN=1
 ```
 
 旧来源没有 Git 元数据时用 `LEGACY_DEBUG_HEAD=-`。使用创建旧目录时的 distro 检出和
-机型设置。来源未知的旧目录和仍有源码的目录会保留。
+机型设置。清理仍存在的工作树留下的旧缓存，可用原构建设置进入 `make dev shell`，
+执行 `bitbake -c clean <PN>`。它会清理该配方的整个工作目录，下次构建重新生成产物。
 
 ## 缓存与工具链
 

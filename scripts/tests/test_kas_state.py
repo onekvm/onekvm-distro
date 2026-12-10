@@ -1107,6 +1107,8 @@ debug.linux-6.18-ax620e = {source}
         revision = self.root / "non-git/revisions/onekvm-go-uboot"
         self.run_recording_docker(dict(env), "kas/nanokvm-sd.yml")
         first = dict(line.split("=", 1) for line in revision.read_text().splitlines())
+        parent = source.parent.stat()
+        self.assertEqual(first["DEBUG_SOURCE_PARENT_ID"], f"{parent.st_dev}:{parent.st_ino}")
         file.write_text("two\n")
         os.utime(file, (1_600_000_000, 1_600_000_000))
         self.run_recording_docker(dict(env), "kas/nanokvm-sd.yml")
@@ -1176,14 +1178,24 @@ assert d.getVar("B") in d.getVarFlag("do_configure", "cleandirs").split()
         live.mkdir()
         missing = self.root / "removed"
 
-        def cache_for(source):
+        def cache_for(source, record_parent=True):
             cache = parents / hashlib.sha256(os.fsencode(source)).hexdigest()[:24]
             cache.mkdir(parents=True)
-            (cache / ".onekvm-debug-source").write_text(f"{source}\n")
+            marker = f"{source}\n"
+            if record_parent:
+                info = source.parent.stat()
+                marker += f"{info.st_dev}:{info.st_ino}\n"
+            (cache / ".onekvm-debug-source").write_text(marker)
             return cache
 
         keep = cache_for(live)
         remove = cache_for(missing)
+        unrecorded = cache_for(self.root / "unrecorded", record_parent=False)
+        mount = self.root / "mount"
+        source = mount / "checkout"
+        source.mkdir(parents=True)
+        offline = cache_for(source)
+        mount.rename(self.root / "disconnected")
         state = REPO / env["ONEKVM_KAS_STATE_REL"]
         head = "1" * 40
         prefix = hashlib.sha256(os.fsencode(f"{state}\nrepo\n{missing}\n{head}\n")).hexdigest()[:24]
@@ -1193,12 +1205,23 @@ assert d.getVar("B") in d.getVarFlag("do_configure", "cleandirs").split()
         unknown.mkdir()
 
         command = [str(REPO / "scripts/kas.sh"), "--prune-debug-builds"]
+        stamps = build / ".onekvm-pruned-debug-builds"
+        preview = subprocess.run([*command, "--dry-run"], env=env, check=True,
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual(preview.stdout.splitlines(), [f"would remove {remove}"])
+        self.assertIn(f"skipped {offline}", preview.stderr)
+        self.assertTrue(remove.is_dir())
+        self.assertFalse(stamps.exists())
+
+        # An unmounted parent can leave an accessible but empty mount point.
+        mount.mkdir()
         subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
         self.assertFalse(remove.exists())
-        stamps = build / ".onekvm-pruned-debug-builds"
         self.assertRegex((stamps / remove.name).read_text(), r"^[0-9a-f]{32}$")
-        self.assertFalse((stamps / keep.name).exists())
-        self.assertTrue(all(path.is_dir() for path in (keep, legacy, unknown)))
+        for cache in (keep, offline, unrecorded, unknown):
+            self.assertTrue(cache.is_dir())
+            self.assertFalse((stamps / cache.name).exists())
+        self.assertTrue(legacy.is_dir())
 
         env.update(LEGACY_DEBUG_REPO="repo", LEGACY_DEBUG_HEAD=head, LEGACY_DEBUG_SOURCE=str(live))
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
@@ -1206,8 +1229,16 @@ assert d.getVar("B") in d.getVarFlag("do_configure", "cleandirs").split()
         self.assertIn("legacy debug source still exists", result.stderr)
         env["LEGACY_DEBUG_SOURCE"] = str(missing)
         subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
+        self.assertTrue(legacy.is_dir())
+        info = missing.parent.stat()
+        env["LEGACY_DEBUG_PARENT_ID"] = f"{info.st_dev}:{info.st_ino}"
+        preview = subprocess.run([*command, "--dry-run"], env=env, check=True,
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual(preview.stdout.splitlines(), [f"would remove {legacy}"])
+        self.assertTrue(legacy.is_dir())
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
         self.assertFalse(legacy.exists())
-        self.assertTrue(all(path.is_dir() for path in (keep, unknown)))
+        self.assertTrue(all(path.is_dir() for path in (keep, offline, unrecorded, unknown)))
 
     def test_direct_call_takes_the_machine_from_build_conf(self):
         conf = self.root / "build.conf"
