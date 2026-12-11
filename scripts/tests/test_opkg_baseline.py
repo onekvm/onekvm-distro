@@ -1,4 +1,6 @@
 import os
+import re
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -63,3 +65,31 @@ class OpkgBaselineTests(unittest.TestCase):
                 self.assertEqual(module.unsupported_dependencies([dependency], package=package), [])
                 self.assertEqual(module.unsupported_dependencies([dependency], package="onekvm-extension-probe"),
                                  [dependency])
+
+
+    def test_dependency_policy_agrees_with_host_and_devkit_in_workspace(self):
+        distro = ROOT.parent
+        workspace = distro.parent
+        host = distro / ".oe/worktrees/onekvm-extension-host/fix/extension-install-blockers"
+        if not (host / "src/ipk.rs").is_file():
+            host = workspace / "onekvm-extension-host"
+        devkit = workspace / "onekvm-extension-devkit/tools/onekvm-ext"
+        if not (host / "src/ipk.rs").is_file() or not devkit.is_file():
+            self.skipTest("extension host and DevKit workspace checkouts are unavailable")
+
+        qa = runpy.run_path(str(ROOT / "lib/onekvm/extension.py"))
+        tool = runpy.run_path(str(devkit))
+        ipk = (host / "src/ipk.rs").read_text()
+        platform = ipk.split("const PLATFORM_DEPENDENCIES:", 1)[1].split("\n];", 1)[0]
+        host_packages = set(re.findall(r'"([^"]+)"', platform))
+        for module, constant in re.findall(r"crate::(\w+)::(\w+)", platform):
+            source = (host / f"src/{module}.rs").read_text()
+            value = re.search(rf'const {constant}\s*:\s*&str\s*=\s*"([^"]+)"', source)
+            self.assertIsNotNone(value, f"missing host constant {module}::{constant}")
+            host_packages.add(value[1])
+        components = ipk.split("const COMPONENT_DEPENDENCIES:", 1)[1].split("\n];", 1)[0]
+        host_components = set(re.findall(r'\(\s*"([^"]+)",\s*"([^"]+)"\s*,?\s*\)', components))
+        self.assertEqual(host_packages, qa["PLATFORM_DEPENDENCIES"])
+        self.assertEqual(host_packages, tool["PLATFORM_DEPENDENCIES"])
+        self.assertEqual(host_components, qa["COMPONENT_DEPENDENCIES"])
+        self.assertEqual(host_components, tool["COMPONENT_DEPENDENCIES"])
