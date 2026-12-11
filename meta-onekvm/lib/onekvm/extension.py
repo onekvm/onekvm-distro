@@ -297,14 +297,25 @@ def prepare_ipk_metadata(d):
     runtime = manifest.get("privileged_runtime")
     if ("onekvm-samba-runtime" in names) != (runtime is not None):
         bb.fatal("%s: declare the privileged runtime in both manifest.json and RDEPENDS" % pn)
-    for name in unsupported_dependencies(names, runtime):
+    for name in unsupported_dependencies(names, runtime, pn):
         bb.fatal("%s: unsupported dependency %r; bundle non-platform shared libraries under the extension root" %
                  (pn, name))
     metadata = onekvm_extension_manifest_metadata(d, manifest_path)
     d.setVar("PACKAGE_ADD_METADATA_IPK:%s" % pn, metadata)
 
 
-def unsupported_dependencies(names, runtime=None):
+COMPONENT_DEPENDENCIES = frozenset({
+    ("onekvm-extension-codex", "openai-codex"),
+    ("onekvm-extension-firewall", "nftables"),
+    ("onekvm-extension-nanokvm-oled", "onekvm-extension-nanokvm-oled-dbus"),
+    ("onekvm-extension-pangolin", "pangolin-newt"),
+    ("onekvm-extension-rdp", "onekvm-freerdp"),
+    ("onekvm-extension-tailscale", "onekvm-tailscale-state-write"),
+    ("onekvm-extension-zerotier", "onekvm-zerotier-state-write"),
+})
+
+
+def unsupported_dependencies(names, runtime=None, package=None):
     # Keep in sync with the extension host's IPK policy and the DevKit.
     allowed = frozenset("""
     cloudflared ddns-go easytier frpc kmod libcrypto3 libcurl4
@@ -318,7 +329,8 @@ def unsupported_dependencies(names, runtime=None):
     wireguard-tools zerotier-one
     """.split())
     return [name for name in names if name not in allowed
-            and not (name == runtime == "onekvm-samba-runtime")
+            and (package, name) not in COMPONENT_DEPENDENCIES
+            and not (package == "onekvm-extension-samba" and name == runtime == "onekvm-samba-runtime")
             and not name.startswith("onekvm-kernel-module-")]
 
 

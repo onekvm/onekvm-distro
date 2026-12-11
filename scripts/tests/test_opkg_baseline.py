@@ -51,5 +51,15 @@ class OpkgBaselineTests(unittest.TestCase):
                         "onekvm-kernel-module-cifs", "third-party-package", "libssl3"]
         self.assertEqual(module.unsupported_dependencies(dependencies),
                          ["libmosquitto1", "onekvm-samba-runtime", "third-party-package"])
-        self.assertEqual(module.unsupported_dependencies(dependencies, "onekvm-samba-runtime"),
+        self.assertEqual(module.unsupported_dependencies(dependencies, "onekvm-samba-runtime", "onekvm-extension-samba"),
                          ["libmosquitto1", "third-party-package"])
+
+    def test_qa_checks_component_dependencies_against_the_frontend_name(self):
+        spec = spec_from_file_location("extension_qa", ROOT / "lib/onekvm/extension.py")
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for package, dependency in sorted(module.COMPONENT_DEPENDENCIES):
+            with self.subTest(package=package, dependency=dependency):
+                self.assertEqual(module.unsupported_dependencies([dependency], package=package), [])
+                self.assertEqual(module.unsupported_dependencies([dependency], package="onekvm-extension-probe"),
+                                 [dependency])
