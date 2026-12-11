@@ -333,7 +333,12 @@ for event in ('start', 'end'):
                           call['args'][-1])
         calls = self.successful_calls('test', 'x86', 'runtime', jobs=True)
         self.assertEqual(len(calls), 7)
-        self.assertEqual([call['args'][-1].split()[0] for call in calls], [
+        for call in calls[:2]:
+            self.assertEqual(call['build_dir'], '/work/build-qemux86-64')
+            self.assertTrue(call['args'][-1].startswith('KAS_BUILD_DIR=/work/build-qemux86-64 '))
+        commands = [call['args'][-1].removeprefix('KAS_BUILD_DIR=/work/build-qemux86-64 ')
+                    for call in calls]
+        self.assertEqual([command.split()[0] for command in commands], [
             '/repo/scripts/x86/cold-boot-test.sh', '/repo/scripts/x86/ab-test.sh',
             'bitbake',
             '/repo/scripts/x86/security-test.sh', '/repo/scripts/x86/storage-test.sh',

@@ -6,7 +6,7 @@ PV = "0.1.0+git"
 PR = "r3"
 
 SRC_URI = "git://github.com/onekvm/onekvm-video-v4l2.git;protocol=https;branch=main"
-SRCREV = "4490236eee153b60426c8909bc22434af28c8821"
+SRCREV = "217dadd500b546c2a032a312742310d6316cdf45"
 
 inherit cmake pkgconfig
 

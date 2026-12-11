@@ -1,13 +1,12 @@
-SUMMARY = "AX630C CSI-2, VIN capture, VC8000E and TDP kernel modules"
+SUMMARY = "AX630C CSI-2, VIN capture, VC8000E, JENC and TDP kernel modules"
 HOMEPAGE = "https://github.com/onekvm/osdrv-ax620e"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://kernel/open_vin_capture.c;beginline=1;endline=1;md5=50d2ba0afecd20f74c12a4bdbcfcfe61"
 PR = "r0"
 
 # Debug builds use ONEKVM_DEBUG_WORKTREES=osdrv-ax620e (externalsrc).
-# Private repository: fetch the workspace checkout like onekvm-npu.
 SRC_URI = "git://github.com/onekvm/osdrv-ax620e.git;protocol=https;branch=main"
-SRCREV = "15b3b1110c8df92ed0f767c575c5362e8bdec129"
+SRCREV = "ff2630e8ae471d553b6bba35111cd29d32ec9a70"
 
 inherit onekvm-kernel-module deploy
 
@@ -46,6 +45,14 @@ do_install() {
     echo ax630c_venc_v4l2 > ${D}${nonarch_libdir}/modules-load.d/ax630c-venc-v4l2.conf
 }
 
+do_install:append:onekvm-nanokvm-pro() {
+    # Debug osdrv trees may supply JENC before the fixed source revision does.
+    if [ -f ${B}/vc8000e/ax630c_jenc_vcmd.ko ]; then
+        install -m 0644 ${B}/vc8000e/ax630c_jenc_vcmd.ko "${D}${ONEKVM_KERNEL_MODULE_DIR}/"
+        echo ax630c_jenc_vcmd > ${D}${nonarch_libdir}/modules-load.d/ax630c-jenc-vcmd.conf
+    fi
+}
+
 # The Pro and Go boot files rewrite the kernel DTB memory layout with this tool,
 # from the same source revision as the drivers.
 do_deploy() {
@@ -72,6 +79,30 @@ pkg_prerm:kernel-module-ax630c-venc-v4l2() {
     fi
 }
 pkg_postrm:kernel-module-ax630c-venc-v4l2() {
+    if [ -z "$D" ]; then
+        depmod -a
+    fi
+}
+
+PACKAGES:prepend:onekvm-nanokvm-pro = "kernel-module-ax630c-jenc-vcmd "
+SUMMARY:kernel-module-ax630c-jenc-vcmd = "AX630C JENC JPEG encoder (/dev/es_jenc)"
+FILES:kernel-module-ax630c-jenc-vcmd = " \
+    ${ONEKVM_KERNEL_MODULE_DIR}/ax630c_jenc_vcmd.ko \
+    ${nonarch_libdir}/modules-load.d/ax630c-jenc-vcmd.conf \
+"
+RDEPENDS:kernel-module-ax630c-jenc-vcmd = "${PN} kmod"
+pkg_postinst:kernel-module-ax630c-jenc-vcmd() {
+    if [ -z "$D" ]; then
+        depmod -a
+        modprobe ax630c_jenc_vcmd || true
+    fi
+}
+pkg_prerm:kernel-module-ax630c-jenc-vcmd() {
+    if [ -z "$D" ]; then
+        modprobe -r ax630c_jenc_vcmd || true
+    fi
+}
+pkg_postrm:kernel-module-ax630c-jenc-vcmd() {
     if [ -z "$D" ]; then
         depmod -a
     fi

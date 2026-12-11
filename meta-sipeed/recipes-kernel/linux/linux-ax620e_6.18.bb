@@ -35,6 +35,7 @@ ONEKVM_KERNEL_FRAGMENT:onekvm-nanokvm-pro = ""
 ONEKVM_KERNEL_FRAGMENT:onekvm-nanokvm-go = ""
 
 SRC_URI:append:onekvm-nanokvm-pro = " file://ax630c-nanokvm-pro-trim.cfg file://0007-mmc-axera-sd-tuning-retry.patch"
+SRC_URI:append:onekvm-nanokvm-pro = " file://0008-arm64-dts-ax630c-bind-pro-jenc-vcmd.patch"
 SRC_URI:append:onekvm-nanokvm-go = " file://ax620q-nanokvm-go-trim.cfg"
 
 # The Desk SPI panel must create /dev/fb0 before the screen service starts.
