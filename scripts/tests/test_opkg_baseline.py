@@ -32,7 +32,7 @@ class OpkgBaselineTests(unittest.TestCase):
         command = ["sh", "-c", 'bbfatal() { echo "$1" >&2; exit 1; }\n' + function, "check"]
         with tempfile.TemporaryDirectory() as tmp:
             status = Path(tmp) / "status"
-            installed = "Package: libmosquitto1\nStatus: install ok installed\n\n"
+            installed = "Package: musl\nStatus: install ok installed\n\n"
             status.write_text(installed)
             subprocess.run([*command, str(status)], check=True)
             status.write_text(installed + "Package: libglib-2.0-0\nStatus: install ok unpacked\n\n"
@@ -41,13 +41,15 @@ class OpkgBaselineTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("libglib-2.0-0", result.stderr)
             self.assertIn("other", result.stderr)
-            self.assertNotIn("libmosquitto1", result.stderr)
+            self.assertNotIn("musl", result.stderr)
 
-    def test_qa_accepts_image_dependencies_and_rejects_unknown_packages(self):
+    def test_qa_only_accepts_declared_privileged_runtime_and_platform_dependencies(self):
         spec = spec_from_file_location("extension_qa", ROOT / "lib/onekvm/extension.py")
         module = module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.assertEqual(module.unsupported_dependencies([
-            "ca-certificates", "libmosquitto1", "onekvm-samba-runtime",
-            "onekvm-kernel-module-cifs", "third-party-package",
-        ]), ["third-party-package"])
+        dependencies = ["libmosquitto1", "onekvm-samba-runtime",
+                        "onekvm-kernel-module-cifs", "third-party-package", "libssl3"]
+        self.assertEqual(module.unsupported_dependencies(dependencies),
+                         ["libmosquitto1", "onekvm-samba-runtime", "third-party-package"])
+        self.assertEqual(module.unsupported_dependencies(dependencies, "onekvm-samba-runtime"),
+                         ["libmosquitto1", "third-party-package"])
