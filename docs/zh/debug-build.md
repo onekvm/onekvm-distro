@@ -394,6 +394,10 @@ bitbake -e onekvm-ui | sed -n '/^EXTERNALSRC=/p;/^PR=/p;/^S=/p;/^B=/p'
 命令分发和配置解析的宿主侧单元测试在 `scripts/tests/`（如 `test_make_commands.py`、
 `test_build_config.py`、`test_kas_state.py`），不启动 OE。
 
+跨仓校验通过 `make test extension-policy` 运行。先在 `build.conf` 或
+`ONEKVM_DEBUG_WORKTREES` 中明确选择已有的宿主和 DevKit 工作树。该命令使用同一套
+调试选择逻辑读取两份源码，与 distro 的依赖规则作比较。缺少任一工作树时命令报错。
+
 ## 部署
 
 调试产物是应用 IPK。应用调试周期不改内核、U-Boot、分区、FIP 或 RAUC 槽。只向

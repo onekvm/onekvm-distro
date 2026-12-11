@@ -40,6 +40,7 @@ onekvm_prepare_opkg_baseline() {
     # do_image can rerun with the same rootfs after the package database has
     # been relocated. Keep the baseline that matches that rootfs in this case.
     [ -s "$baseline/status" ] || bbfatal "Missing image opkg baseline: $baseline"
+    onekvm_assert_opkg_baseline "$baseline/status"
     printf '%s\n' "${ONEKVM_BUILD_ID}" \
         >${IMAGE_ROOTFS}${datadir}/onekvm/build-id
     printf '%s\n' "${ONEKVM_BUILD_ID}" \
@@ -79,6 +80,14 @@ onekvm_prepare_opkg_baseline() {
     sed -i \
         's#^option lists_dir.*#option lists_dir /data/pkg-state/opkg/lists#' \
         ${IMAGE_ROOTFS}${sysconfdir}/opkg/opkg.conf
+}
+
+onekvm_assert_opkg_baseline() {
+    unconfigured=$(awk '
+        /^Package:/ { package = $2 }
+        /^Status:/ && $NF != "installed" { print package ": " $0 }
+    ' "$1") || bbfatal "Cannot read image package status: $1"
+    [ -z "$unconfigured" ] || bbfatal "Unconfigured image packages:\n$unconfigured"
 }
 
 IMAGE_ROOTFS_SIZE = "262144"

@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -e
+
+modules="$D${libdir}/gio/modules"
+set -- "$modules"/*.so
+if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    # A minimal image may ship GLib without any loadable GIO modules.
+    rm -f "$modules/giomodule.cache"
+    exit 0
+fi
+
+PSEUDO_UNLOAD=1 ${binprefix}qemuwrapper -L "$D" "$D${libexecdir}/${binprefix}gio-querymodules" "$modules/"
+
+[ ! -e "$modules/giomodule.cache" ] || chown root:root "$modules/giomodule.cache"

@@ -17,6 +17,7 @@ WITHDRAWN_PACKAGES = (
 SYSTEM_IMAGE_PACKAGES = (
     "onekvm-core*", "onekvm-cli*", "onekvm-ui*",
     "onekvm-extension-host*", "onekvm-plugin-manager*",
+    "onekvm-extension-nanokvm-oled-dbus",
     "onekvm-video-*", "onekvm-device-*", "onekvm-machine-*",
     "onekvm-screen-*", "onekvm-capture-firmware*",
     "onekvm-persistence*", "onekvm-watchdog*", "onekvm-recovery*",

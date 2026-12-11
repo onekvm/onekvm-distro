@@ -1,5 +1,6 @@
 # Command paths map to the existing OpenEmbedded actions.
 COMMAND_TARGET_test/qemu := _test-qemu
+COMMAND_TARGET_test/extension-policy := _test-extension-policy
 COMMAND_TARGET_test/x86/boot := _test-x86-boot
 COMMAND_TARGET_test/x86/ab := _test-x86-ab
 COMMAND_TARGET_test/x86/smoke := _test-x86-smoke
@@ -14,7 +15,19 @@ COMMAND_TARGET_test/x86/runtime := _test-x86-runtime
 COMMAND_TARGET_test/x86/evidence := _test-x86-evidence
 COMMAND_TARGET_test/x86/all := _test-x86-all
 
-.PHONY: _test-qemu _test-x86-boot _test-x86-ab _test-x86-smoke _test-x86-basic _test-x86-edition _test-x86-security _test-x86-storage _test-x86-power-cut _test-x86-cycles _test-x86-build-paths _test-x86-runtime _test-x86-evidence _test-x86-all
+.PHONY: _test-extension-policy _test-qemu _test-x86-boot _test-x86-ab _test-x86-smoke _test-x86-basic _test-x86-edition _test-x86-security _test-x86-storage _test-x86-power-cut _test-x86-cycles _test-x86-build-paths _test-x86-runtime _test-x86-evidence _test-x86-all
+
+_test-extension-policy:
+	@set -eu; \
+	sources=$$($(BUILD_CONFIG) debug '$(ONEKVM_BUILD_CONF)' '$(ONEKVM_MACHINE)' '$(OE_DIR)/worktrees' \
+		"$${ONEKVM_DEBUG_WORKTREES:-}" --dry-run); \
+	host=$$(printf '%s\n' "$$sources" | awk -F '|' '$$1 == "onekvm-extension-host" { print $$3 }'); \
+	devkit=$$(printf '%s\n' "$$sources" | awk -F '|' '$$1 == "onekvm-extension-devkit" { print $$3 }'); \
+	if [ ! -d "$$host" ] || [ ! -d "$$devkit" ]; then \
+		printf '%s\n' 'Select existing onekvm-extension-host and onekvm-extension-devkit debug worktrees in build.conf or ONEKVM_DEBUG_WORKTREES.' >&2; exit 2; \
+	fi; \
+	ONEKVM_POLICY_HOST_SOURCE="$$host" ONEKVM_POLICY_DEVKIT_SOURCE="$$devkit" \
+		python3 -B '$(REPO_DIR)/scripts/tests/extension_policy_tests.py' -v
 
 _test-qemu: _selected-machine
 	@$(call require-kas,$(QEMU_CMD),qemu); \

@@ -111,7 +111,8 @@ class PublishFeedTests(unittest.TestCase):
             arch_dir = ipk_root / "aarch64_cortex-a53"
             system = ["onekvm-core", "onekvm-cli", "onekvm-ui", "onekvm-extension-host",
                       "onekvm-persistence", "onekvm-device-screen-display", "onekvm-video-soph-mmf",
-                      "onekvm-watchdog", "onekvm-recovery", "systemd-conf", "opkg", "u-boot"]
+                      "onekvm-watchdog", "onekvm-recovery", "systemd-conf", "opkg", "u-boot",
+                      "onekvm-extension-nanokvm-oled-dbus"]
             optional = ["onekvm-extension-ocr", "onekvm-samba-runtime", "tailscale",
                         "onekvm-kernel-module-tun", "systemd-container", "musl-dev"]
             history = root / "feed/packages/aarch64_cortex-a53/main"

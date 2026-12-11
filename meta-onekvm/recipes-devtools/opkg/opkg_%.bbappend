@@ -1,7 +1,8 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
 SRC_URI += "file://0001-gpgme-use-configured-keyring-directly.patch \
-            file://0002-cmake-export-sha256-option.patch"
+            file://0002-cmake-export-sha256-option.patch \
+            file://0003-download-preserve-package-cache-suffix.patch"
 PR:append = ".onekvm4"
 
 PACKAGECONFIG:append = " gpg sha256"

@@ -37,6 +37,7 @@ U-Boot 允许使用 OE patch；固定 `SRCREV` 须指向不含该改动的提交
 | `cviruntime`（NanoKVM NPU） | Sophgo cviruntime | 运行库默认选第一个 carveout ION 堆；补丁改为优先使用 onekvm-lazy-cma 的 `lazy-cma` 堆，找不到再回退 carveout。 |
 | GCC、binutils（`meta-onekvm-bsp`） | GNU | RISC-V C906 的 XTheadVector 0.7 支持：GCC 自动向量化、0.7 指令名、`thead-c906-nanokvm` 的 XTheadZvamo 和整数扩展降级；binutils 把 Sipeed 目标文件的 `v0p7` 识别为 XTheadVector。 |
 | systemd、initramfs-framework、BusyBox、base-passwd、util-linux、shadow、procps、opkg | OE 上游 | 发行版集成及兼容修复（musl、utmps、只读根 overlay、opkg 签名与 SHA-256 等）。 |
+| opkg 缓存文件名 | opkg 上游 | `0003-download-preserve-package-cache-suffix.patch` 截短缓存文件名时保留 `.ipk` 和 `.deb` 后缀，供离线安装识别。 |
 | Dropbear | Dropbear | 保持 PTY 在客户端 EOF 后可用；musl 上通过 utmps 记录 SSH 会话（含无 PTY 的命令会话）。 |
 | opkg-utils | Yocto | `opkg-make-index` 同时输出 md5 和 sha256 时每个包只读一次；每次 `do_rootfs` 都要为全部依赖包重建索引。 |
 | RAUC | RAUC | 安装请求可指定仅本次使用的证书信任库，保留签名、数据完整性和机型校验，不改全局信任库；NanoKVM 上安装和启动标记期间持有 userdata 写入租约。 |
