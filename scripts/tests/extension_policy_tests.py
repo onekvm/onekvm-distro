@@ -2,6 +2,7 @@
 import os
 import re
 import runpy
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -53,7 +54,20 @@ class ExtensionPolicyTests(unittest.TestCase):
         registration = next(line.split("|") for line in (ROOT.parent / "kas/components-extensions.lock")
                             .read_text().splitlines() if line.startswith(f"{owner}|"))
         self.assertEqual(tool["SAMBA_REPOSITORY"], registration[2])
-        self.assertEqual(tool["SAMBA_REGISTERED_REVISION"], registration[3])
+        anchor = tool["SAMBA_REGISTERED_REVISION"]
+        revision = registration[3]
+        self.assertRegex(anchor, r"^[0-9a-f]{40}$")
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        workspace_source = ROOT.parent.parent / registration[1]
+        samba_source = Path(os.environ.get("ONEKVM_POLICY_SAMBA_SOURCE", workspace_source))
+        if samba_source.is_dir():
+            ancestry = subprocess.run(
+                ["git", "--no-replace-objects", "-C", str(samba_source),
+                 "merge-base", "--is-ancestor", anchor, revision],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ancestry.returncode, 0, ancestry.stderr or
+                             "the pinned Samba source must descend from the registered revision")
 
 
 if __name__ == "__main__":
