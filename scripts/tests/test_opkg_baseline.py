@@ -68,14 +68,16 @@ class OpkgBaselineTests(unittest.TestCase):
 
 
     def test_dependency_policy_agrees_with_host_and_devkit_in_workspace(self):
-        distro = ROOT.parent
-        workspace = distro.parent
-        host = distro / ".oe/worktrees/onekvm-extension-host/fix/extension-install-blockers"
-        if not (host / "src/ipk.rs").is_file():
-            host = workspace / "onekvm-extension-host"
-        devkit = workspace / "onekvm-extension-devkit/tools/onekvm-ext"
-        if not (host / "src/ipk.rs").is_file() or not devkit.is_file():
-            self.skipTest("extension host and DevKit workspace checkouts are unavailable")
+        host_root = os.environ.get("ONEKVM_POLICY_HOST_SOURCE")
+        devkit_root = os.environ.get("ONEKVM_POLICY_DEVKIT_SOURCE")
+        if not host_root and not devkit_root:
+            self.skipTest("set ONEKVM_POLICY_HOST_SOURCE and ONEKVM_POLICY_DEVKIT_SOURCE to the selected source worktrees")
+        self.assertTrue(host_root and devkit_root,
+                        "both ONEKVM_POLICY_HOST_SOURCE and ONEKVM_POLICY_DEVKIT_SOURCE are required")
+        host = Path(host_root).resolve()
+        devkit = Path(devkit_root).resolve() / "tools/onekvm-ext"
+        self.assertTrue((host / "src/ipk.rs").is_file(), f"extension host source is missing at {host}")
+        self.assertTrue(devkit.is_file(), f"DevKit tool is missing at {devkit}")
 
         qa = runpy.run_path(str(ROOT / "lib/onekvm/extension.py"))
         tool = runpy.run_path(str(devkit))
@@ -93,3 +95,22 @@ class OpkgBaselineTests(unittest.TestCase):
         self.assertEqual(host_packages, tool["PLATFORM_DEPENDENCIES"])
         self.assertEqual(host_components, qa["COMPONENT_DEPENDENCIES"])
         self.assertEqual(host_components, tool["COMPONENT_DEPENDENCIES"])
+
+        privileged = (host / "src/privileged_runtime.rs").read_text()
+        owner = re.search(r'const OWNER: &str = "([^"]+)"', privileged)[1]
+        runtime = re.search(r'const PACKAGE: &str = "([^"]+)"', privileged)[1]
+        self.assertIn("manifest.id != OWNER", privileged)
+        self.assertIn("package != PACKAGE", privileged)
+        self.assertIn("has_runtime != manifest.privileged_runtime.is_some()", privileged)
+        self.assertIn("privileged_runtime::validate_dependency(&manifest, &dependencies)?", ipk)
+        self.assertEqual(tool["PRIVILEGED_RUNTIME"], runtime)
+        for package in (f"onekvm-extension-{owner}", "onekvm-extension-third-party"):
+            for declared in (runtime, None, "third-party-runtime"):
+                allowed = package == f"onekvm-extension-{owner}" and declared == runtime
+                self.assertEqual(qa["unsupported_dependencies"]([runtime], declared, package) == [], allowed)
+                self.assertEqual(tool["allows_privileged_dependency"](package, runtime, declared), allowed)
+
+        registration = next(line.split("|") for line in (ROOT.parent / "kas/components-extensions.lock")
+                            .read_text().splitlines() if line.startswith(f"{owner}|"))
+        self.assertEqual(tool["SAMBA_REPOSITORY"], registration[2])
+        self.assertEqual(tool["SAMBA_REGISTERED_REVISION"], registration[3])
