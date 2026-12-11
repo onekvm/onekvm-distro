@@ -271,6 +271,14 @@ if [ "${1:-}" = "--host-command" ]; then
     }
     exec "$@"
 fi
+if [ "${1:-}" = "--prune-debug-builds" ]; then
+    shift
+    case "$KAS_BUILD_DIR" in
+        /work/*) exec python3 "$SCRIPT_DIR/prune-debug-builds.py" \
+            "$KAS_WORK_DIR/${KAS_BUILD_DIR#/work/}" "$KAS_STATE_DIR" "$@" ;;
+        *) echo "cannot locate the host build directory for $KAS_BUILD_DIR" >&2; exit 2 ;;
+    esac
+fi
 
 # Debug sources from build.conf and ONEKVM_DEBUG_WORKTREES, one
 # "repository|spec|path" line each. Resolve them under the locks: a configured
@@ -457,6 +465,11 @@ LOCAL_COMPONENT_LOCK=${ONEKVM_LOCAL_COMPONENT_LOCK:-$REPO_DIR/kas/components-loc
 DEBUG_MACHINE_COMPONENT_LOCK=/dev/null
 DEBUG_EXTENSION_COMPONENT_LOCK=/dev/null
 DEBUG_LOCAL_COMPONENT_LOCK=/dev/null
+recall_dependency=
+if is_debug_repo onekvm-extension-screen-elements &&
+    ! is_debug_repo onekvm-extension-recall && ! is_release_repo onekvm-extension-recall; then
+    recall_dependency=onekvm-extension-recall
+fi
 if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     # The fixed base layers are shared by the machine configurations. Match
     # the other layers by machine, requested recipes, providers or debug repos.
@@ -472,7 +485,8 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
     fi
     effective_lock=$KAS_STATE_DIR/components.lock
     awk -F '|' -v OFS='|' -v targets="${ONEKVM_COMPONENT_TARGETS:-}" \
-        -v debug="$DEBUG_REPOS" -v release="$RELEASE_REPOS" -v machine="$component_machine" '
+        -v debug="$DEBUG_REPOS" -v release="$RELEASE_REPOS" -v machine="$component_machine" \
+        -v recall="$recall_dependency" '
         BEGIN {
             count = split(targets, requested, /[[:space:]]+/)
             for (i = 1; i <= count; ++i)
@@ -488,7 +502,7 @@ if [ -z "$ONEKVM_DISABLE_COMPONENTS" ]; then
         /^[[:space:]]*(#|$)/ || $2 in release_repos { next }
         FILENAME == ARGV[1] { print; next }
         {
-            selected = $2 in debug_repos
+            selected = $2 in debug_repos || $2 == recall
             if (machine != "" && index("," $9 ",", "," machine ","))
                 selected = 1
             count = split($6 "," $8, recipes, ",")
@@ -517,6 +531,28 @@ else
     DEBUG_MACHINE_COMPONENT_LOCK=$MACHINE_COMPONENT_LOCK
     DEBUG_EXTENSION_COMPONENT_LOCK=$EXTENSION_COMPONENT_LOCK
     DEBUG_LOCAL_COMPONENT_LOCK=$LOCAL_COMPONENT_LOCK
+fi
+component_layer_selected() {
+    [ -z "$ONEKVM_DISABLE_COMPONENTS" ] &&
+        awk -F '|' -v repo="$1" '
+            !/^[[:space:]]*(#|$)/ && $2 == repo { found = 1 }
+            END { exit !found }
+        ' "$COMPONENT_LOCK"
+}
+if [ -n "$recall_dependency" ] && ! component_layer_selected "$recall_dependency"; then
+    recall_checkout=$WORKSPACE_DIR/$recall_dependency
+    if [ ! -e "$recall_checkout/.git" ]; then
+        printf 'The onekvm-extension-screen-elements debug source needs the %s layer. Register it in %s or check out the repository at %s with a local main branch.\n' \
+            "$recall_dependency" "${ONEKVM_LOCAL_COMPONENT_LOCK:-$REPO_DIR/kas/components-local.lock}" \
+            "$recall_checkout" >&2
+        exit 2
+    fi
+    # Recall supplies both runtime packages. Its unpinned recipe uses main.
+    recall_source=$("$SCRIPT_DIR/build-config.sh" debug "" "$ONEKVM_MACHINE" \
+        "$REPO_DIR/.oe/worktrees" "$recall_dependency=main")
+    DEBUG_SOURCES="$DEBUG_SOURCES
+$recall_source"
+    DEBUG_REPOS="$DEBUG_REPOS,$recall_dependency"
 fi
 
 {
@@ -665,7 +701,7 @@ if [ -z "$ONEKVM_DISABLE_DEV_REPOS" ] && [ -r "$REPO_DIR/.env" ]; then
         '' \
         'local_conf_header:' \
         '  onekvm-dev-repos: |' \
-        '    INHERIT += "externalsrc onekvm-debug-revision"' \
+        '    INHERIT += "onekvm-debug-revision externalsrc"' \
         >"$DEV_REPO_CONFIG"
 
     dev_repo_count=0
@@ -796,13 +832,14 @@ if [ -n "$DEBUG_SOURCES" ]; then
     DEBUG_STATE_DIR="$KAS_STATE_DIR/debug-worktrees"
     mkdir -p "$REPO_DIR/.oe" "$DEBUG_STATE_DIR"
 
+    # Read per-recipe build IDs before externalsrc expands EXTERNALSRC_BUILD.
     printf '%s\n' \
         'header:' \
         '  version: 21' \
         '' \
         'local_conf_header:' \
         '  z-onekvm-debug-worktrees: |' \
-        '    INHERIT += "externalsrc onekvm-debug-revision"' \
+        '    INHERIT += "onekvm-debug-revision externalsrc"' \
         >"$DEBUG_CONFIG"
 
     DEBUG_SEEN=' '
@@ -981,6 +1018,13 @@ if [ -n "$DEBUG_SOURCES" ]; then
             echo "debug worktree does not exist: $source_dir" >&2
             exit 1
         }
+        source_head=
+        if [ -e "$source_dir/.git" ]; then
+            source_head=$(git -C "$source_dir" rev-parse -q --verify HEAD || true)
+        fi
+        source_path=$(CDPATH= cd -P -- "$source_dir" && pwd -P)
+        source_parent_id=$(stat -Lc '%d:%i' -- "$source_path/..")
+        source_identity=$(printf '%s' "$source_path" | sha256sum | cut -c1-24)
         tree_id=$(
             debug_index=$(mktemp "$KAS_STATE_DIR/onekvm-debug-index.XXXXXX")
             trap 'rm -f "$debug_index"' EXIT HUP INT TERM
@@ -988,8 +1032,8 @@ if [ -n "$DEBUG_SOURCES" ]; then
             export GIT_INDEX_FILE="$debug_index"
             if [ -e "$source_dir/.git" ]; then
                 # A new repository may have no commit yet.
-                if git -C "$source_dir" rev-parse -q --verify HEAD >/dev/null; then
-                    git -C "$source_dir" read-tree HEAD
+                if [ -n "$source_head" ]; then
+                    git -C "$source_dir" read-tree "$source_head"
                 fi
                 git -C "$source_dir" add -A -- .
                 git -C "$source_dir" write-tree
@@ -1006,10 +1050,13 @@ if [ -n "$DEBUG_SOURCES" ]; then
         state_file="$DEBUG_STATE_DIR/$primary_recipe.state"
         old_tree_id=
         old_build_id=
+        old_source_identity=
+        legacy_build_id=
         if [ -r "$state_file" ]; then
-            read -r old_tree_id old_build_id <"$state_file" || true
+            read -r old_tree_id old_build_id old_source_identity legacy_build_id <"$state_file" || true
         fi
-        if [ "$tree_id" = "$old_tree_id" ] && [ -n "$old_build_id" ]; then
+        if [ "$tree_id" = "$old_tree_id" ] && [ -n "$old_build_id" ] &&
+            [ "$source_identity" = "$old_source_identity" ] && [ -z "$legacy_build_id" ]; then
             build_id=$old_build_id
         else
             build_id=$(date -u +%Y%m%d%H%M%S)
@@ -1022,7 +1069,7 @@ if [ -n "$DEBUG_SOURCES" ]; then
                     ;;
             esac
             state_tmp="$state_file.tmp.$$"
-            printf '%s %s\n' "$tree_id" "$build_id" >"$state_tmp"
+            printf '%s %s %s\n' "$tree_id" "$build_id" "$source_identity" >"$state_tmp"
             mv "$state_tmp" "$state_file"
         fi
 
@@ -1046,10 +1093,18 @@ if [ -n "$DEBUG_SOURCES" ]; then
                 *)
                     printf '    EXTERNALSRC:pn-%s = "/sources/%s"\n' \
                         "$recipe" "$source_repo" >>"$DEBUG_CONFIG"
-                    printf '    EXTERNALSRC_BUILD:pn-%s = "${WORKDIR}/onekvm-debug-build/%s"\n' \
+                    printf '    EXTERNALSRC_BUILD:pn-%s = "${WORKDIR}/onekvm-debug-build/%s/${ONEKVM_DEBUG_BUILD_ID}"\n' \
                         "$recipe" "$recipe" >>"$DEBUG_CONFIG"
                     printf '    EXTERNALSRC_SYMLINKS:pn-%s = ""\n' \
                         "$recipe" >>"$DEBUG_CONFIG"
+                    revision="${revision}DEBUG_BUILD_ID=$source_identity
+DEBUG_SOURCE_PATH=$source_path
+DEBUG_SOURCE_PARENT_ID=$source_parent_id
+"
+                    if [ ! -e "$source_dir/.git" ]; then
+                        revision="${revision}DEBUG_NON_GIT_TREE=$tree_id
+"
+                    fi
                     ;;
             esac
             if [ "$source_repo" = onekvm-extension-hid-macro ]; then
@@ -1059,41 +1114,15 @@ if [ -n "$DEBUG_SOURCES" ]; then
             if [ "$source_repo" = onekvm-extension-terminal ]; then
                 printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
                     "$recipe" >>"$DEBUG_CONFIG"
-                if [ "$recipe" = onekvm-extension-codex ]; then
-                    # The target devices already have these runtimes. Build
-                    # only the launcher IPK, preserving its install dependencies.
-                    printf '    ASSUME_PROVIDED += "onekvm-core onekvm-ui onekvm-extension-host onekvm-extension-mcp openai-codex"\n' >>"$DEBUG_CONFIG"
-                    printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
+            fi
+            case "$source_repo" in
+                onekvm-extension-cloud|onekvm-extension-example|onekvm-extension-screen-diff|onekvm-extension-mqtt)
+                    # Unpublished local components have no release pin yet. The
+                    # debug source is already selected through EXTERNALSRC.
+                    printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
                         "$recipe" >>"$DEBUG_CONFIG"
-                fi
-            fi
-            if [ "$source_repo" = onekvm-extension-example ] || [ "$source_repo" = onekvm-extension-screen-diff ] || [ "$source_repo" = onekvm-extension-mqtt ]; then
-                # Unpublished local components have no release pin yet. The
-                # debug source is already selected through EXTERNALSRC.
-                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-            fi
-            if [ "$source_repo" = onekvm-extension-cloud ]; then
-                printf '    ONEKVM_COMPONENT_SRCREV:pn-%s = "0000000000000000000000000000000000000000"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-                # Debug IPK only: do not rebuild onekvm-core or the extension host.
-                # The test device already has both. The host pin is often local-only, and
-                # fetching it from GitHub fails before this package compiles.
-                printf '    ASSUME_PROVIDED += "onekvm-core onekvm-extension-host"\n' >>"$DEBUG_CONFIG"
-                printf '    RDEPENDS:%s:pn-%s = "onekvm-extension-host"\n' \
-                    "$recipe" "$recipe" >>"$DEBUG_CONFIG"
-                printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-            fi
-            if [ "$source_repo" = onekvm-extension-screen-elements ]; then
-                # Recall and its model package are not in components.lock yet.
-                # The device already has both. Keep the IPK dependency, but do
-                # not rebuild Recall for this debug package.
-                printf '    ASSUME_PROVIDED += "onekvm-extension-recall onekvm-recall-models"\n' \
-                    >>"$DEBUG_CONFIG"
-                printf '    INSANE_SKIP:append:pn-%s = " build-deps"\n' \
-                    "$recipe" >>"$DEBUG_CONFIG"
-            fi
+                    ;;
+            esac
             if [ "$source_repo" = linux-6.18-sg200x ]; then
                 printf '%s\n' \
                     '    SOPHGO_KERNEL_SOURCE:pn-linux-sophgo = "${S}"' \
@@ -1132,12 +1161,15 @@ if [ -n "$DEBUG_SOURCES" ]; then
                 "$source_repo" "$source_spec" "$source_dir" "$recipe_list" "$tree_id" "$build_id" >&2
         fi
     done
-    # Unlocked component layers are not generated from components.lock. Add them
-    # only for this debug worktree. A release lock must not duplicate them.
+    # Add local debug layers that the component lock did not already select.
     unlocked_layers=
     for unlocked in onekvm-extension-carplay onekvm-extension-example onekvm-extension-recall onekvm-extension-screen-elements onekvm-extension-screen-diff onekvm-extension-mqtt; do
         case "$DEBUG_SEEN" in
-            *" $unlocked "*) unlocked_layers="$unlocked_layers $unlocked" ;;
+            *" $unlocked "*)
+                if ! component_layer_selected "$unlocked"; then
+                    unlocked_layers="$unlocked_layers $unlocked"
+                fi
+                ;;
         esac
     done
     if [ -n "$unlocked_layers" ]; then
@@ -1370,6 +1402,7 @@ run_container() {
     "$ONEKVM_CONTAINER_ENGINE" run \
         --rm \
         --init \
+        --pids-limit="${ONEKVM_CONTAINER_PIDS_LIMIT:--1}" \
         $CONTAINER_USERNS \
         $CONTAINER_GROUPS \
         $DOCKER_TTY \

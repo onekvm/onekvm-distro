@@ -27,7 +27,7 @@ Three layers are independent of each other:
 | --- | --- | --- |
 | Machine state | `.oe/<machine>/` | Generated kas fragments, revision files, signing material |
 | OE build | `MACHINE_BUILD_DIR_<machine>` in `mk/machines.mk` (`/work/build*` in container, `.oe/build*` on host) | Parse cache, sysroots, build and deploy outputs |
-| Debug build directory | `${WORKDIR}/onekvm-debug-build/<PN>` | Build directory for `externalsrc` recipes, set by the entry point |
+| Debug build directory | `${WORKDIR}/onekvm-debug-build/<PN>/<ID>` | `externalsrc` build output for the selected worktree |
 
 `ONEKVM_KAS_STATE_REL` changes only the machine state directory and must stay
 under `.oe/`. It does not replace the build lock keyed by `KAS_BUILD_DIR`.
@@ -301,12 +301,12 @@ form `<recipe-PR>.debug<UTC-timestamp>`.
 - `scripts/kas.sh` computes a tree ID over the entire worktree using a temporary
   Git index. Tracked, staged, new, and deleted files all change the ID; Git-ignored
   files are excluded. The real Git index is untouched.
-- Each recipe's last tree ID and build number are stored under
-  `.oe/<machine>/debug-worktrees/`. Unchanged content reuses the same revision;
-  changes receive a monotonically increasing UTC timestamp.
-- Source-dependent values (debug/dev revision suffix, network extension source
-  revision, AX620E kernel release suffix) are written to
-  `.oe/<machine>/revisions/<PN>` instead of `local.conf`.
+- Each recipe's last tree ID, worktree identity, and build number are stored
+  under `.oe/<machine>/debug-worktrees/`. A change in content or identity gets
+  a monotonically increasing UTC timestamp. Otherwise the revision is reused.
+- Source-dependent values (debug/dev revision suffix, debug build directory ID,
+  network extension source revision, AX620E kernel release suffix) are written
+  to `.oe/<machine>/revisions/<PN>`.
   `meta-onekvm/classes/onekvm-debug-revision.bbclass` reads the file and registers
   it as a parse dependency so source changes only re-parse that recipe.
 - The generated fragment `.oe/<machine>/onekvm-debug-worktrees.yml` injects
@@ -316,11 +316,34 @@ form `<recipe-PR>.debug<UTC-timestamp>`.
 - OE does not generate sstate for `externalsrc` recipes. Subsequent builds reuse
   task stamps when source is unchanged.
 
-Switching a recipe to a different source tree keeps the same build directory.
-Because `make` in C/CMake recipes checks file mtimes, files in the new tree that
-are older than existing build outputs will not recompile. Either `touch` the new
-tree's sources before switching or run `bitbake -c clean <PN>` inside
-`make dev shell`, and verify that the artifact hash changed.
+Each worktree's physical path has its own build directory. Edits and checkouts
+within it use incremental compilation. Committing already-built content reuses
+the existing tasks. Absolute source paths without Git metadata reconfigure and
+rebuild on content changes, including copies that preserve older timestamps.
+
+The first build with the path-based directory populates its cache. Run
+`make dev prune-debug-builds DRY_RUN=1` to preview which directories the command
+can remove for the selected machine. Omit `DRY_RUN=1` to remove them. The source
+must be absent and its original parent directory verifiable. An unavailable
+or unmounted parent, or a missing record of its identity, keeps the cache.
+
+To preview cleanup of a legacy commit-based cache, first verify that the
+source has been removed and the original parent's filesystem is mounted.
+Supply the original repository name, canonical absolute path, full commit,
+and parent directory identity.
+
+```sh
+LEGACY_DEBUG_REPO=onekvm-ui LEGACY_DEBUG_SOURCE=/path/to/removed-worktree \
+    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 \
+    LEGACY_DEBUG_PARENT_ID="$(stat -Lc '%d:%i' -- /path/to)" \
+    make dev prune-debug-builds DRY_RUN=1
+```
+
+Use `LEGACY_DEBUG_HEAD=-` for an old source without Git metadata. Use the same
+distro checkout and machine settings that created the old cache. To clear old
+caches for a worktree that still exists, enter `make dev shell` with the
+original build settings and run `bitbake -c clean <PN>`. This clears the
+recipe's entire work directory. The next build regenerates its outputs.
 
 ## Caches and toolchains
 

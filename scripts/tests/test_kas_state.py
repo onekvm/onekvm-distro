@@ -1,9 +1,11 @@
 """Exercise kas locking without starting a container or a BitBake build."""
 
 from pathlib import Path
+import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -344,7 +346,8 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
 
     def test_build_tuning_and_proxy_forwarding(self):
         env = self.env("tuning", "tuning")
-        for key in ("ONEKVM_JOBS", "ONEKVM_BB_NUMBER_THREADS", "ONEKVM_PARALLEL_MAKE_JOBS",
+        for key in ("ONEKVM_CONTAINER_PIDS_LIMIT", "ONEKVM_JOBS",
+                    "ONEKVM_BB_NUMBER_THREADS", "ONEKVM_PARALLEL_MAKE_JOBS",
                     "ONEKVM_ZSTD_THREADS", "ONEKVM_BB_PRESSURE_MAX_MEMORY",
                     "ONEKVM_RUST_CACHE", "ONEKVM_RUST_CACHE_SIZE",
                     "ONEKVM_SSTATE_MIRRORS", "ONEKVM_BB_HASHSERVE_UPSTREAM",
@@ -354,6 +357,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         cpus = os.cpu_count() or 8
         expected_zstd = min(cpus, 8)
         container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        self.assertIn("--pids-limit=-1", container["args"])
         self.assertIn(f'BB_NUMBER_THREADS = "{cpus}"', container["edition"])
         self.assertIn(f'PARALLEL_MAKE = "-j {cpus}"', container["edition"])
         self.assertIn(f'ZSTD_THREADS = "{expected_zstd}"', container["edition"])
@@ -364,6 +368,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         self.assertNotIn("BB_HASHSERVE_UPSTREAM", container["edition"])
 
         env.update(
+            ONEKVM_CONTAINER_PIDS_LIMIT="4096",
             ONEKVM_JOBS="12", ONEKVM_PARALLEL_MAKE_JOBS="6", ONEKVM_ZSTD_THREADS="4",
             ONEKVM_BB_PRESSURE_MAX_MEMORY="0", ONEKVM_RUST_CACHE="no",
             ONEKVM_RUST_CACHE_SIZE="50GiB",
@@ -387,6 +392,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         args = container["args"]
         image_idx = next(i for i, a in enumerate(args) if a.startswith("ghcr.io/siemens/kas/"))
         pre_image = args[:image_idx]
+        self.assertIn("--pids-limit=4096", pre_image)
         self.assertIn("https_proxy=http://127.0.0.1:7890", pre_image)
         self.assertIn("NO_PROXY=localhost,127.0.0.1", pre_image)
 
@@ -526,28 +532,148 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("BBLAYERS", result.stdout)
 
-    def test_terminal_worktree_also_builds_codex_without_rebuilding_device_runtimes(self):
-        binaries = self.root / "bin"
-        binaries.mkdir()
-        docker = binaries / "docker"
-        docker.write_text('#!/bin/sh\n' + SH_SKIP_CHECKOUT + 'cat "$ONEKVM_KAS_TEST_DEBUG_CONFIG"\n')
-        docker.chmod(0o755)
+    def test_terminal_worktree_keeps_terminal_and_codex_runtime_dependencies(self):
+        workspace = self.root / "workspace"
+        terminal = workspace / "onekvm-extension-terminal"
+        terminal.mkdir(parents=True)
+        self.git("init", "-q", cwd=terminal)
         env = self.env("codex", "codex")
         env.update(
-            ONEKVM_DISABLE_COMPONENTS="1", ONEKVM_DISABLE_DEV_REPOS="1",
-            ONEKVM_DEBUG_WORKTREES="onekvm-extension-terminal",
-            ONEKVM_KAS_TEST_DEBUG_CONFIG=str(self.root / "codex/onekvm-debug-worktrees.yml"),
-            PATH=f"{binaries}:{env.get('PATH', '')}",
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DEBUG_WORKTREES=terminal.name,
+            ONEKVM_COMPONENT_TARGETS="onekvm-extension-firewall",
         )
-        result = subprocess.run(
-            [str(REPO / "scripts/kas.sh"), "shell", "kas/nanokvm-sd.yml", "-c", "true"],
-            env=env, capture_output=True, text=True, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
         for recipe in ("terminal", "codex"):
-            self.assertIn(f'EXTERNALSRC:pn-onekvm-extension-{recipe} = "/sources/onekvm-extension-terminal"', result.stdout)
-        self.assertIn('ASSUME_PROVIDED += "onekvm-core onekvm-ui onekvm-extension-host onekvm-extension-mcp openai-codex"', result.stdout)
-        self.assertNotIn('RDEPENDS:', result.stdout)
+            self.assertIn(
+                f'EXTERNALSRC:pn-onekvm-extension-{recipe} = "/sources/{terminal.name}"', config)
+            self.assertIn(
+                f'ONEKVM_COMPONENT_SRCREV:pn-onekvm-extension-{recipe} = "{"0" * 40}"', config)
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
+    def test_screen_elements_worktree_preserves_recall_runtime_dependencies(self):
+        workspace = self.root / "workspace"
+        repos = ("onekvm-extension-screen-elements", "onekvm-extension-recall")
+        for repo in repos:
+            (workspace / repo).mkdir(parents=True)
+            self.git("init", "-q", cwd=workspace / repo)
+        env = self.env("screen-elements", "screen-elements")
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DEBUG_WORKTREES=",".join(repos),
+            ONEKVM_COMPONENT_TARGETS="onekvm-extension-screen-elements onekvm-extension-firewall",
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
+        for repo in repos:
+            self.assertIn(f'EXTERNALSRC:pn-{repo} = "/sources/{repo}"', config)
+            self.assertIn(f'BBLAYERS:append = " /sources/{repo}/oe-recipes"', config)
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
+    def test_screen_elements_only_worktree_loads_recall_from_main(self):
+        workspace = self.root / "workspace"
+        screen_elements = workspace / "onekvm-extension-screen-elements"
+        recall = workspace / "onekvm-extension-recall"
+        screen_elements.mkdir(parents=True)
+        recall.mkdir()
+        self.git("init", "-q", cwd=screen_elements)
+        self.git("init", "-q", "-b", "main", cwd=recall)
+        self.git("commit", "-q", "--allow-empty", "-m", "recall main", cwd=recall)
+        self.git("switch", "-q", "-c", "local-feature", cwd=recall)
+        recall_main = self.root / "recall-main"
+        self.git("worktree", "add", "-q", str(recall_main), "main", cwd=recall)
+        env = self.env("screen-elements-only", "screen-elements-only")
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DEBUG_WORKTREES=screen_elements.name,
+            ONEKVM_COMPONENT_TARGETS=screen_elements.name,
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
+        for repo in (screen_elements.name, recall.name):
+            self.assertIn(f'EXTERNALSRC:pn-{repo} = "/sources/{repo}"', config)
+            self.assertEqual(config.count(f'BBLAYERS:append = " /sources/{repo}/oe-recipes"'), 1)
+        self.assertIn(f"{recall_main}:/sources/{recall.name}:rw", container["mounts"])
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
+    def test_screen_elements_only_worktree_uses_locked_recall_layer(self):
+        workspace = self.root / "workspace"
+        screen_elements = workspace / "onekvm-extension-screen-elements"
+        screen_elements.mkdir(parents=True)
+        self.git("init", "-q", cwd=screen_elements)
+        env = self.env("locked-recall", "locked-recall")
+        Path(env["ONEKVM_LOCAL_COMPONENT_LOCK"]).write_text(
+            f"recall|onekvm-extension-recall|https://example.invalid/recall.git|{'1' * 40}|"
+            "oe-recipes|onekvm-extension-recall\n"
+        )
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DISABLE_COMPONENTS="",
+            ONEKVM_COMPONENT_LOCAL_MIRROR="",
+            ONEKVM_DEBUG_WORKTREES=screen_elements.name,
+            ONEKVM_COMPONENT_TARGETS=screen_elements.name,
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        components = (self.root / "locked-recall/onekvm-components.yml").read_text()
+        self.assertIn("  onekvm-extension-recall:\n", components)
+        self.assertNotIn("onekvm-extension-recall", container["debug"])
+
+    def test_screen_elements_only_worktree_requires_a_recall_source(self):
+        workspace = self.root / "workspace"
+        screen_elements = workspace / "onekvm-extension-screen-elements"
+        screen_elements.mkdir(parents=True)
+        self.git("init", "-q", cwd=screen_elements)
+        env = self.env("missing-recall", "missing-recall")
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DISABLE_COMPONENTS="",
+            ONEKVM_COMPONENT_LOCAL_MIRROR="",
+            ONEKVM_DEBUG_WORKTREES=screen_elements.name,
+            ONEKVM_COMPONENT_TARGETS=screen_elements.name,
+        )
+        _, stderr = self.run_recording_docker(env, "kas/nanokvm-sd.yml", expected_status=2)
+        self.assertIn(f"The {screen_elements.name} debug source needs the onekvm-extension-recall layer", stderr)
+        self.assertIn(f'Register it in {env["ONEKVM_LOCAL_COMPONENT_LOCK"]}', stderr)
+        self.assertIn(f'check out the repository at {workspace / "onekvm-extension-recall"}', stderr)
+
+    def test_locked_recall_debug_layer_is_added_once(self):
+        workspace = self.root / "workspace"
+        screen_elements = "onekvm-extension-screen-elements"
+        recall = "onekvm-extension-recall"
+        for repo in (screen_elements, recall):
+            (workspace / repo).mkdir(parents=True)
+            self.git("init", "-q", cwd=workspace / repo)
+        env = self.env("locked-debug-recall", "locked-debug-recall")
+        Path(env["ONEKVM_LOCAL_COMPONENT_LOCK"]).write_text(
+            f"recall|{recall}|https://example.invalid/recall.git|{'1' * 40}|oe-recipes|{recall}\n"
+        )
+        env.update(
+            ONEKVM_WORKSPACE_DIR=str(workspace),
+            ONEKVM_DISABLE_PRIVATE_LAYER="1",
+            ONEKVM_DISABLE_COMPONENTS="",
+            ONEKVM_COMPONENT_LOCAL_MIRROR="",
+            ONEKVM_DEBUG_WORKTREES=f"{screen_elements},{recall}",
+            ONEKVM_COMPONENT_TARGETS=screen_elements,
+        )
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        components = (self.root / "locked-debug-recall/onekvm-components.yml").read_text()
+        append = f'BBLAYERS:append = " /sources/{recall}/oe-recipes"'
+        self.assertEqual(components.count(append), 1)
+        self.assertNotIn(append, container["debug"])
+        self.assertIn(f'EXTERNALSRC:pn-{recall} = "/sources/{recall}"', container["debug"])
+        self.assertNotIn(f"  {recall}:\n", components)
 
     def test_u_boot_worktree_builds_only_the_go_u_boot(self):
         binaries = self.root / "bin"
@@ -600,7 +726,7 @@ print(json.dumps({'config': config.read_text(), 'signing': str(mounts.get('/work
         return subprocess.run(["git", *arguments], cwd=cwd, env=env, check=True,
                               capture_output=True, text=True, timeout=30).stdout.strip()
 
-    def run_recording_docker(self, env, kas_file):
+    def run_recording_docker(self, env, kas_file, *, expected_status=0):
         """Run kas.sh with a docker stub that reports its mounts and inputs."""
         binaries = self.root / "bin"
         binaries.mkdir(exist_ok=True)
@@ -627,7 +753,10 @@ print(json.dumps({
             [str(REPO / "scripts/kas.sh"), "shell", kas_file, "-c", "true"],
             env=env, capture_output=True, text=True, timeout=30,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
+        if expected_status:
+            self.assertEqual(result.stdout, "")
+            return None, result.stderr
         return json.loads(result.stdout), result.stderr
 
     def test_optional_layers_are_loaded_only_for_matching_targets(self):
@@ -724,6 +853,25 @@ print(json.dumps({
         worktrees = (self.root / "local-off/onekvm-debug-worktrees.yml").read_text()
         self.assertIn(f'EXTERNALSRC:pn-onekvm-extension-hello = "/sources/{repository}"', worktrees)
 
+    def test_cloud_and_host_debug_worktrees_preserve_runtime_dependencies(self):
+        workspace = self.root / "workspace"
+        repos = ("onekvm-extension-cloud", "onekvm-extension-host")
+        for repo in repos:
+            (workspace / repo).mkdir(parents=True)
+            self.git("init", "-q", cwd=workspace / repo)
+        env = self.env("cloud-host", "cloud-host")
+        env.update(ONEKVM_WORKSPACE_DIR=str(workspace),
+                   ONEKVM_DISABLE_PRIVATE_LAYER="1",
+                   ONEKVM_DEBUG_WORKTREES=",".join(repos),
+                   ONEKVM_COMPONENT_TARGETS="onekvm-extension-firewall")
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        config = container["debug"]
+        for repo in repos:
+            self.assertIn(f'EXTERNALSRC:pn-{repo} = "/sources/{repo}"', config)
+        self.assertNotIn("ASSUME_PROVIDED", config)
+        self.assertNotIn("RDEPENDS:", config)
+        self.assertNotIn("INSANE_SKIP", config)
+
     def test_rootless_podman_keeps_the_caller_uid(self):
         binaries = self.root / "bin"
         binaries.mkdir(exist_ok=True)
@@ -819,10 +967,11 @@ debug.linux-6.18-ax620e = {source}
         # The kernel release suffix goes to the kernel's revision file, so a new
         # kernel commit leaves local.conf unchanged.
         self.assertNotIn("ONEKVM_AX620E_KERNEL_REV", container["debug"])
-        kernel = (self.root / "conf/revisions/linux-ax620e").read_text().splitlines()
-        self.assertEqual(kernel[0], f"AX620E_KERNEL_REV={head}")
-        self.assertRegex(kernel[1], r'^PR_SUFFIX=\.debug[0-9]{14}$')
-        self.assertEqual(len(kernel), 2)
+        kernel = dict(line.split("=", 1) for line in
+                      (self.root / "conf/revisions/linux-ax620e").read_text().splitlines())
+        self.assertEqual(kernel["AX620E_KERNEL_REV"], head)
+        self.assertRegex(kernel["PR_SUFFIX"], r'^\.debug[0-9]{14}$')
+        self.assertRegex(kernel["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}$')
         uboot = (self.root / "conf/revisions/onekvm-go-uboot").read_text()
         self.assertNotIn("AX620E_KERNEL_REV", uboot)
         # The worktree's Git directory is reachable by its absolute path, and
@@ -887,24 +1036,209 @@ debug.linux-6.18-ax620e = {source}
         env.pop("ONEKVM_DEBUG_WORKTREES", None)
         revision = self.root / "revision/revisions/onekvm-go-uboot"
 
-        first, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
-        self.assertIn('INHERIT += "externalsrc onekvm-debug-revision"', first["debug"])
+        def build():
+            container, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
+            values = dict(line.split("=", 1) for line in revision.read_text().splitlines())
+            return container, values
+
+        first, initial_revision = build()
+        self.assertIn('INHERIT += "onekvm-debug-revision externalsrc"', first["debug"])
+        self.assertIn('EXTERNALSRC_BUILD:pn-onekvm-go-uboot = '
+                      '"${WORKDIR}/onekvm-debug-build/onekvm-go-uboot/${ONEKVM_DEBUG_BUILD_ID}"',
+                      first["debug"])
         self.assertNotIn("PR:append", first["debug"])
-        build = revision.read_text()
-        self.assertRegex(build, r'^PR_SUFFIX=\.debug[0-9]{14}\n$')
+        self.assertRegex(initial_revision["PR_SUFFIX"], r'^\.debug[0-9]{14}$')
+        self.assertRegex(initial_revision["DEBUG_BUILD_ID"], r'^[0-9a-f]{24}$')
         written = revision.stat().st_mtime_ns
 
         # An unchanged source leaves the file, and its mtime, as it was.
-        second, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
+        second, _ = build()
         self.assertEqual(second["debug"], first["debug"])
         self.assertEqual(revision.stat().st_mtime_ns, written)
 
-        # A source change gets a new build number without touching local.conf.
+        # Local edits keep incremental outputs and get a new package revision.
         (source / "boot.c").write_text("two\n")
-        third, _ = self.run_recording_docker(dict(env), "kas/nanokvm-go-sd.yml")
+        third, edited_revision = build()
         self.assertEqual(third["debug"], first["debug"])
-        self.assertNotEqual(revision.read_text(), build)
-        self.assertRegex(revision.read_text(), r'^PR_SUFFIX=\.debug[0-9]{14}\n$')
+        self.assertGreater(edited_revision["PR_SUFFIX"], initial_revision["PR_SUFFIX"])
+        self.assertEqual(edited_revision["DEBUG_BUILD_ID"], initial_revision["DEBUG_BUILD_ID"])
+
+        # Committing already-built content leaves the revision and outputs intact.
+        self.git("commit", "-qam", "edit", cwd=source)
+        fourth, committed_revision = build()
+        self.assertEqual(fourth["debug"], first["debug"])
+        self.assertEqual(committed_revision, edited_revision)
+
+        self.git("checkout", "-q", "--detach", "HEAD^", cwd=source)
+        _, older_revision = build()
+        self.assertGreater(older_revision["PR_SUFFIX"], committed_revision["PR_SUFFIX"])
+        self.assertEqual(older_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+        self.git("switch", "-q", "main", cwd=source)
+        _, branch_revision = build()
+        self.assertGreater(branch_revision["PR_SUFFIX"], older_revision["PR_SUFFIX"])
+        self.assertEqual(branch_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+
+        # A second checkout of the same commit still has a different identity.
+        # Returning to the first one reuses that checkout's own outputs.
+        other = self.root / "same-commit"
+        self.git("worktree", "add", "-q", "--detach", str(other), "HEAD", cwd=source)
+        env["ONEKVM_DEBUG_WORKTREES"] = f"onekvm-u-boot={other}"
+        fifth, other_revision = build()
+        self.assertEqual(fifth["debug"], first["debug"])
+        self.assertIn(f"{other}:/sources/onekvm-u-boot:rw", fifth["mounts"])
+        self.assertNotEqual(other_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+        env["ONEKVM_DEBUG_WORKTREES"] = f"onekvm-u-boot={source}"
+        sixth, returned_revision = build()
+        self.assertEqual(sixth["debug"], first["debug"])
+        self.assertGreater(returned_revision["PR_SUFFIX"], other_revision["PR_SUFFIX"])
+        self.assertEqual(returned_revision["DEBUG_BUILD_ID"], committed_revision["DEBUG_BUILD_ID"])
+
+        env["ONEKVM_DEBUG_WORKTREES"] = "onekvm-u-boot=off"
+        pinned, _ = build()
+        self.assertFalse(any("onekvm-debug-worktrees.yml" in arg for arg in pinned["args"]))
+
+    def test_non_git_debug_source_configures_again_when_content_changes(self):
+        source = self.root / "non-git-source"
+        source.mkdir()
+        file = source / "boot.c"
+        file.write_text("one\n")
+        env = self.env("non-git", "non-git")
+        env.update(ONEKVM_DEBUG_WORKTREES=f"onekvm-u-boot={source}")
+        revision = self.root / "non-git/revisions/onekvm-go-uboot"
+        self.run_recording_docker(dict(env), "kas/nanokvm-sd.yml")
+        first = dict(line.split("=", 1) for line in revision.read_text().splitlines())
+        parent = source.parent.stat()
+        self.assertEqual(first["DEBUG_SOURCE_PARENT_ID"], f"{parent.st_dev}:{parent.st_ino}")
+        file.write_text("two\n")
+        os.utime(file, (1_600_000_000, 1_600_000_000))
+        self.run_recording_docker(dict(env), "kas/nanokvm-sd.yml")
+        second = dict(line.split("=", 1) for line in revision.read_text().splitlines())
+        self.assertEqual(second["DEBUG_BUILD_ID"], first["DEBUG_BUILD_ID"])
+        self.assertEqual(second["DEBUG_SOURCE_PATH"], str(source.resolve()))
+        self.assertNotEqual(second["DEBUG_NON_GIT_TREE"], first["DEBUG_NON_GIT_TREE"])
+
+    def test_bitbake_expands_the_debug_build_id_before_assigning_b(self):
+        bitbake = REPO / ".oe/bitbake/lib"
+        oe = REPO / ".oe/openembedded-core/meta"
+        if not (bitbake / "bb/parse").is_dir() or not (oe / "classes/externalsrc.bbclass").is_file():
+            self.skipTest("BitBake and OE-Core checkouts are needed for the parser test")
+
+        source = self.root / "source"
+        source.mkdir()
+        env = self.env("parse", "parse")
+        env.update(ONEKVM_DEBUG_WORKTREES=f"onekvm-u-boot={source}")
+        container, _ = self.run_recording_docker(env, "kas/nanokvm-sd.yml")
+        # Translate the generated fragment to recipe syntax and host paths.
+        # Exercise both real anonymous functions with BitBake's parser.
+        recipe = self.root / "onekvm-go-uboot.bb"
+        lines = [line.strip() for line in container["debug"].splitlines()
+                 if line.startswith("    ")]
+        recipe.write_text("\n".join(line.replace('INHERIT += "', "inherit ").removesuffix('"')
+                                    if line.startswith("INHERIT") else
+                                    line.replace("/sources/onekvm-u-boot", str(source))
+                                    .replace("/repo/", f"{REPO}/") for line in lines) + "\n")
+        script = '''
+import bb.data
+import bb.parse
+import bb.siggen
+import sys
+
+recipe, workdir, bbpath, build_id = sys.argv[1:]
+d = bb.data.init()
+pn = "onekvm-go-uboot"
+for key, value in dict(BBPATH=bbpath, __bbclasstype="recipe", TOPDIR=workdir,
+                       WORKDIR=workdir, PN=pn, BPN=pn, OVERRIDES=f"pn-{pn}",
+                       PV="1", SRC_URI="").items():
+    d.setVar(key, value)
+bb.parse.siggen = bb.siggen.SignatureGenerator(d)
+d = bb.parse.handle(recipe, d)[""]
+assert d.getVar("B") == f"{workdir}/onekvm-debug-build/{pn}/{build_id}", d.getVar("B")
+assert {"ONEKVM_DEBUG_BUILD_ID", "ONEKVM_DEBUG_NON_GIT_TREE", "ONEKVM_DEBUG_CACHE_EPOCH"} <= set(
+    d.getVarFlag("do_configure", "vardeps").split())
+assert d.getVar("ONEKVM_DEBUG_CACHE_EPOCH") == "pruned"
+assert d.getVar("B") in d.getVarFlag("do_configure", "cleandirs").split()
+'''
+        build_id = hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:24]
+        work = self.root / "work"
+        stamp = work / ".onekvm-pruned-debug-builds" / build_id
+        stamp.parent.mkdir(parents=True)
+        stamp.write_text("pruned")
+        result = subprocess.run([sys.executable, "-c", script, str(recipe), str(work),
+                                 f"{REPO / 'meta-onekvm'}:{oe}", build_id],
+                                env={**os.environ, "PYTHONPATH": f"{bitbake}:{oe / 'lib'}"},
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_prune_debug_builds_keeps_live_and_unidentified_sources(self):
+        env = self.env("prune-debug", "prune-debug")
+        env["KAS_WORK_DIR"] = str(self.root / "oe")
+        build = Path(env["KAS_WORK_DIR"]) / env["KAS_BUILD_DIR"].removeprefix("/work/")
+        parents = build / "tmp/work/arch/pn/1.0/onekvm-debug-build/pn"
+        live = self.root / "live"
+        live.mkdir()
+        missing = self.root / "removed"
+
+        def cache_for(source, record_parent=True):
+            cache = parents / hashlib.sha256(os.fsencode(source)).hexdigest()[:24]
+            cache.mkdir(parents=True)
+            marker = f"{source}\n"
+            if record_parent:
+                info = source.parent.stat()
+                marker += f"{info.st_dev}:{info.st_ino}\n"
+            (cache / ".onekvm-debug-source").write_text(marker)
+            return cache
+
+        keep = cache_for(live)
+        remove = cache_for(missing)
+        unrecorded = cache_for(self.root / "unrecorded", record_parent=False)
+        mount = self.root / "mount"
+        source = mount / "checkout"
+        source.mkdir(parents=True)
+        offline = cache_for(source)
+        mount.rename(self.root / "disconnected")
+        state = REPO / env["ONEKVM_KAS_STATE_REL"]
+        head = "1" * 40
+        prefix = hashlib.sha256(os.fsencode(f"{state}\nrepo\n{missing}\n{head}\n")).hexdigest()[:24]
+        legacy = parents / f"{prefix}-20260101000000"
+        legacy.mkdir()
+        unknown = parents / ("f" * 24)
+        unknown.mkdir()
+
+        command = [str(REPO / "scripts/kas.sh"), "--prune-debug-builds"]
+        stamps = build / ".onekvm-pruned-debug-builds"
+        preview = subprocess.run([*command, "--dry-run"], env=env, check=True,
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual(preview.stdout.splitlines(), [f"would remove {remove}"])
+        self.assertIn(f"skipped {offline}", preview.stderr)
+        self.assertTrue(remove.is_dir())
+        self.assertFalse(stamps.exists())
+
+        # An unmounted parent can leave an accessible but empty mount point.
+        mount.mkdir()
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
+        self.assertFalse(remove.exists())
+        self.assertRegex((stamps / remove.name).read_text(), r"^[0-9a-f]{32}$")
+        for cache in (keep, offline, unrecorded, unknown):
+            self.assertTrue(cache.is_dir())
+            self.assertFalse((stamps / cache.name).exists())
+        self.assertTrue(legacy.is_dir())
+
+        env.update(LEGACY_DEBUG_REPO="repo", LEGACY_DEBUG_HEAD=head, LEGACY_DEBUG_SOURCE=str(live))
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("legacy debug source still exists", result.stderr)
+        env["LEGACY_DEBUG_SOURCE"] = str(missing)
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
+        self.assertTrue(legacy.is_dir())
+        info = missing.parent.stat()
+        env["LEGACY_DEBUG_PARENT_ID"] = f"{info.st_dev}:{info.st_ino}"
+        preview = subprocess.run([*command, "--dry-run"], env=env, check=True,
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual(preview.stdout.splitlines(), [f"would remove {legacy}"])
+        self.assertTrue(legacy.is_dir())
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
+        self.assertFalse(legacy.exists())
+        self.assertTrue(all(path.is_dir() for path in (keep, offline, unrecorded, unknown)))
 
     def test_direct_call_takes_the_machine_from_build_conf(self):
         conf = self.root / "build.conf"

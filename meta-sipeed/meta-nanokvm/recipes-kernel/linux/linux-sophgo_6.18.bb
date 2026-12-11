@@ -177,7 +177,6 @@ do_install() {
         onekvm_package_grouped_kernel_modules "$module_dir"
     done
 }
-do_install[vardeps] += "ONEKVM_BUILD_ID"
 
 # External NanoKVM modules use OE's normal module build interface.  Keep the
 # large vendor source and output trees in this recipe's work directory and

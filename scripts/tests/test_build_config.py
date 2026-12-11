@@ -209,6 +209,29 @@ debug.onekvm-u-boot = current
         self.assertEqual(self.debug(overrides='onekvm-ui=refs/heads/main'),
                          [['onekvm-ui', 'refs/heads/main', str(checkout)]])
 
+    def test_branch_reuses_an_empty_unregistered_worktree_directory(self):
+        self.repository('onekvm-ui', 'feature')
+        path = self.worktrees / 'onekvm-ui/feature'
+        path.mkdir(parents=True)
+
+        self.assertEqual(self.debug(overrides='onekvm-ui=feature', dry_run=False),
+                         [['onekvm-ui', 'feature', str(path)]])
+        self.assertTrue((path / '.git').is_file())
+
+    def test_branch_reports_and_preserves_an_occupied_worktree_directory(self):
+        self.repository('onekvm-ui', 'feature')
+        path = self.worktrees / 'onekvm-ui/feature'
+        path.mkdir(parents=True)
+        local_changes = path / '.untracked'
+        local_changes.write_text('local changes')
+
+        result = self.run_script('debug', '', 'onekvm-nanokvm', str(self.worktrees),
+                                 'onekvm-ui=feature')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn(f'{path} is occupied; move it aside', result.stderr)
+        self.assertEqual(local_changes.read_text(), 'local changes')
+        self.assertFalse((path / '.git').exists())
+
     def test_branch_must_exist_locally(self):
         self.repository('onekvm-ui')
         for overrides, message in [

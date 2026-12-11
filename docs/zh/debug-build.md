@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | 机型状态 | `.oe/<机型>/` | 生成的 kas 片段、revision 文件、签名材料 |
 | OE build | `mk/machines.mk` 中的 `MACHINE_BUILD_DIR_<机型>`（容器内 `/work/build*`，宿主 `.oe/build*`） | 解析缓存、sysroot、编译与部署输出 |
-| 调试编译目录 | `${WORKDIR}/onekvm-debug-build/<PN>` | externalsrc 配方的编译目录，由入口设置 |
+| 调试编译目录 | `${WORKDIR}/onekvm-debug-build/<PN>/<ID>` | 选定工作树的 externalsrc 编译产物 |
 
 `ONEKVM_KAS_STATE_REL` 只改变机型状态目录，必须位于 `.oe/` 内。它不替代按
 `KAS_BUILD_DIR` 加的构建锁。
@@ -254,10 +254,10 @@ IPK 位于 `make config show` 显示的 build 目录下：
 
 - `scripts/kas.sh` 用临时 Git index 对整个工作树计算 tree ID。已跟踪、staged、
   新增和删除的文件都会改变 ID；被 Git 忽略的文件不参与。真实 index 不受影响。
-- 每个配方最近的 tree ID 和构建号保存在 `.oe/<机型>/debug-worktrees/`。内容不变时
-  复用同一 revision；内容变化时分配单调递增的 UTC 时间戳。
-- 随源码变化的值（调试/开发 revision 后缀、网络扩展源码 revision、AX620E 内核
-  release 后缀）写入 `.oe/<机型>/revisions/<PN>`，不进 `local.conf`。
+- 每个配方最近的 tree ID、工作树身份和构建号保存在 `.oe/<机型>/debug-worktrees/`。
+  内容和工作树身份都不变时复用同一 revision，否则分配单调递增的 UTC 时间戳。
+- 随源码变化的值（调试/开发 revision 后缀、调试编译目录 ID、网络扩展源码 revision、
+  AX620E 内核 release 后缀）写入 `.oe/<机型>/revisions/<PN>`。
   `meta-onekvm/classes/onekvm-debug-revision.bbclass` 读取该文件并登记为解析依赖，
   源码变化只重新解析该配方。
 - 生成的片段 `.oe/<机型>/onekvm-debug-worktrees.yml` 只向请求的配方注入
@@ -265,9 +265,28 @@ IPK 位于 `make config show` 显示的 build 目录下：
   `oe-devtool-tree-sha1-*`。
 - OE 不为 externalsrc 配方生成 sstate。源码不变时后续构建复用 task stamp。
 
-同一配方换用另一棵源码树时，编译目录不变。C/CMake 配方的 make 按 mtime 判断，
-新树文件比已有目标旧时不会重编。切换前 `touch` 新树源码或在 `make dev shell` 中
-执行 `bitbake -c clean <PN>`，并核对产物哈希确实变化。
+每个工作树的实际路径对应一个编译目录。切到另一工作树时使用它自己的产物。在同一
+工作树内编辑或检出其他提交可增量编译，只提交已经构建过的内容会复用任务。没有
+Git 元数据的绝对路径来源在内容变化后重新配置和编译，支持保留旧时间戳的源码副本。
+
+首次使用按路径区分的编译目录时，配方会构建一次。运行
+`make dev prune-debug-builds DRY_RUN=1` 可预览当前机型可清理的目录。去掉 `DRY_RUN=1`
+后执行清理。源码目录已经删除且能核对原父目录时才会清理。父目录缺失、无法访问或
+其所在文件系统已经卸载时，产物会保留。缺少父目录记录的缓存也会保留。
+
+如果已确认旧版按提交生成的缓存所用源码已删除，且原父目录所在的文件系统已挂载，
+可提供原仓库名、规范绝对路径、完整提交号和原父目录身份来预览清理。
+
+```sh
+LEGACY_DEBUG_REPO=onekvm-ui LEGACY_DEBUG_SOURCE=/path/to/removed-worktree \
+    LEGACY_DEBUG_HEAD=0123456789abcdef0123456789abcdef01234567 \
+    LEGACY_DEBUG_PARENT_ID="$(stat -Lc '%d:%i' -- /path/to)" \
+    make dev prune-debug-builds DRY_RUN=1
+```
+
+旧来源没有 Git 元数据时用 `LEGACY_DEBUG_HEAD=-`。使用创建旧目录时的 distro 检出和
+机型设置。清理仍存在的工作树留下的旧缓存，可用原构建设置进入 `make dev shell`，
+执行 `bitbake -c clean <PN>`。它会清理该配方的整个工作目录，下次构建重新生成产物。
 
 ## 缓存与工具链
 

@@ -38,8 +38,10 @@ python do_onekvm_extension_qa() {
     onekvm.extension.qa(d)
 }
 
+# The QA reads only do_package output and recipe metadata, so a normal stamp
+# reruns it whenever the payload changes. A nostamp task would taint
+# do_package_write_ipk and keep extension IPKs out of sstate.
 addtask onekvm_extension_qa after do_package before do_package_qa do_package_write_ipk
-do_onekvm_extension_qa[nostamp] = "1"
 
 # BitBake discovers literal reads through BBIMPORTS. The recipe-qualified
 # keys are constructed at runtime and need explicit dependencies.

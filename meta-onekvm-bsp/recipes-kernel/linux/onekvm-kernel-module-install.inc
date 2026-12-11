@@ -13,7 +13,11 @@ python do_onekvm_kernel_identity() {
 addtask onekvm_kernel_identity after do_shared_workdir do_compile_kernelmodules before do_strip do_install do_deploy
 do_install[postfuncs] += "onekvm_install_kernel_identity"
 
-do_install[vardeps] += "ONEKVM_BUILD_ID"
+# Kernel outputs must not depend on ONEKVM_BUILD_ID: every preview timestamp
+# would otherwise invalidate the kernel and all external modules in sstate.
+# The package ships a placeholder; image rootfs postprocessing writes the
+# real build ID, which is what check-slot-health compares on the device.
+ONEKVM_KERNEL_PACKAGE_BUILD_ID = "unassigned"
 
 onekvm_find_ko() {
     _prefix="$1"
@@ -51,7 +55,7 @@ onekvm_mv_ko() {
 onekvm_package_grouped_kernel_modules() {
     module_dir="$1"
 
-    printf '%s\n' "${ONEKVM_BUILD_ID}" >"$module_dir/onekvm-build-id"
+    printf '%s\n' "${ONEKVM_KERNEL_PACKAGE_BUILD_ID}" >"$module_dir/onekvm-build-id"
     if [ ! -f "$module_dir/modules.dep" ]; then
         touch "$module_dir/modules.dep"
     fi
