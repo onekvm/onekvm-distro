@@ -1,0 +1,44 @@
+Subject: [PATCH] download: Preserve package suffixes in truncated cache names
+
+Keep the length cap and the full URL hash, but leave space for the
+archive suffix. Opkg uses it to distinguish a local archive from a package
+name when a caller installs directly from a download-only cache.
+
+Upstream-Status: Pending
+---
+ libopkg/opkg_download.c | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/libopkg/opkg_download.c b/libopkg/opkg_download.c
+--- a/libopkg/opkg_download.c
++++ b/libopkg/opkg_download.c
+@@ -158,6 +158,8 @@ static char *get_cache_location(const char *src)
+     char *md5sum_hex;
+     char *cache_location;
+     char *short_file_name;
++    const char *suffix = "";
++    size_t length;
+     char *tmp = xstrdup(src);
+ 
+     md5_buffer(src, strlen(src), md5sum_bin);
+@@ -169,11 +171,16 @@ static char *get_cache_location(const char *src)
+      * length is reasonable.
+      */
+     short_file_name = basename(tmp);
+-    if (strlen(short_file_name) > MAX_SHORT_FILE_NAME_LENGTH)
+-        short_file_name[MAX_SHORT_FILE_NAME_LENGTH] = '\0';
++    length = strlen(short_file_name);
++    if (length > MAX_SHORT_FILE_NAME_LENGTH) {
++        const char *extension = short_file_name + length - 4;
++        if (strcmp(extension, ".ipk") == 0 || strcmp(extension, ".deb") == 0)
++            suffix = extension;
++        length = MAX_SHORT_FILE_NAME_LENGTH - strlen(suffix);
++    }
+ 
+-    sprintf_alloc(&cache_location, "%s/%s_%s", opkg_config->cache_dir,
+-                  md5sum_hex, short_file_name);
++    sprintf_alloc(&cache_location, "%s/%s_%.*s%s", opkg_config->cache_dir,
++                  md5sum_hex, (int)length, short_file_name, suffix);
+     free(md5sum_hex);
+     free(tmp);
+     return cache_location;
