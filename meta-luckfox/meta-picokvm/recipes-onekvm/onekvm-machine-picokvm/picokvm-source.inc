@@ -1,6 +1,6 @@
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=8a5a0a588995e3e2c2bfa68f5413df57"
 SRC_URI = "git://github.com/onekvm/onekvm-picokvm-machine.git;protocol=https;branch=main"
-SRCREV = "b5ac7f78e29053c292d7a269b97ecedd8fbcdfb6"
+SRCREV = "1129fe6ba8a55f9dcefa49385d2c6e5845689f4d"
 COMPATIBLE_MACHINE = "^onekvm-picokvm$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"

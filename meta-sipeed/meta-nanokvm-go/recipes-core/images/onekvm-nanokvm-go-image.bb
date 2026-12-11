@@ -14,7 +14,7 @@ PACKAGE_EXCLUDE += "kernel-image-*"
 
 # The initramfs mounts the slot below an overlay on userdata. U-Boot loads
 # kernel and DTB from the FAT partition, so the root carries no boot images.
-ONEKVM_FSTAB_BOOT = "/dev/mmcblk1p1 /boot vfat defaults,noatime,nofail 0 2"
+ONEKVM_FSTAB_BOOT = "/dev/mmcblk1p1 /boot vfat defaults,noatime,nofail,fmask=0177,dmask=0077 0 2"
 ONEKVM_FSTAB_TMP_SIZE = ""
 ONEKVM_ROOT_MOUNT_POINTS = "/boot /mnt/.rofs /media/userdata"
 ONEKVM_ROOT_SLOT_BYTES = "134217728"

@@ -1,5 +1,5 @@
 SRCREV_lifecycle:onekvm-nanokvm = "afffb787a4019471329805cdde0e810b433c57df"
-SRCREV_machine:onekvm-nanokvm = "e7592e93e6bab1abfc5f04bd6f58480c6fa8bba6"
+SRCREV_machine:onekvm-nanokvm = "1b58758a73b24b445581f5371ba1663bb04588a1"
 SRCREV_FORMAT:onekvm-nanokvm = "lifecycle_machine"
 
 SRC_URI:onekvm-nanokvm = " \
