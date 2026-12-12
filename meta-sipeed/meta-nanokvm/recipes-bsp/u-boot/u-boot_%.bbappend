@@ -7,6 +7,7 @@ SRC_URI:append:onekvm-nanokvm = " \
     file://0003-riscv-cpu-always-bind-timer.patch \
     file://0004-nanokvm-keep-c906l-ram.patch \
     file://0005-licheerv-nano-ethaddr-from-chip-uid.patch \
+    file://0006-licheerv-nano-reserve-c906l-in-lmb.patch \
     file://onekvm-nanokvm-boot.cfg \
 "
 
