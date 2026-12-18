@@ -13,7 +13,7 @@ U-Boot 允许使用 OE patch；固定 `SRCREV` 须指向不含该改动的提交
 | --- | --- | --- |
 | `u-boot`（NanoKVM）、`onekvm-picokvm-uboot`、`onekvm-go-uboot`、`ax620e-uboot` | 官方 U-Boot，固定 tag 见 `meta-onekvm-bsp/recipes-bsp/u-boot/onekvm-u-boot-upstream.inc` | 统一使用官方源码，本项目改动只以 OE patch 维护，不建源码 fork。补丁按机型放在板级层：NanoKVM 为 SG200x 补丁（`meta-sipeed/meta-nanokvm`），PicoKVM 为 RV1103B/RV1106 平台及板级补丁（`meta-luckfox/meta-picokvm`）；Go 和 Pro 共用 `meta-sipeed` 中的 AX620E SoC 补丁，再各自追加板级补丁。升级 U-Boot 时逐个核对，已进入官方版本的删除。 |
 | `linux-sophgo`（NanoKVM） | kernel.org 6.18 LTS | SG200x 平台和 NanoKVM 板级补丁在 `meta-sipeed/meta-nanokvm/recipes-kernel/linux/linux-sophgo/`。平台补丁包含该机型的 USB MSD 改动，后续补丁保留 SD、OLED／ATX、USB gadget 和以太网修复。 |
-| `linux-ax620e`（NanoKVM Pro／Go） | kernel.org 6.18 LTS | AX620E 平台和 Pro／Go 板级补丁在 `meta-sipeed/recipes-kernel/linux/linux-ax620e/`。SD 调谐重试（`0007`）只用于 Pro。 |
+| `linux-ax620e`（NanoKVM Pro／Go） | kernel.org 6.18 LTS | AX620E 平台和 Pro／Go 板级补丁在 `meta-sipeed/recipes-kernel/linux/linux-ax620e/`。SD 调谐重试（`0007`）和 JENC VCMD 设备树绑定（`0008`）只用于 Pro。JENC 驱动源码在 `osdrv-ax620e`。 |
 | `linux-rv1106`（PicoKVM） | kernel.org 6.18 LTS | RV1106 平台、PicoKVM 板级和 KMPP 编码器补丁在 `meta-luckfox/meta-picokvm/recipes-kernel/linux/linux-rv1106/`。 |
 | `linux-rv1106`、`linux-ax620e`、`linux-yocto`（x86_64） | kernel.org 6.18 LTS 或 OE 上游内核 | 在 `meta-onekvm-bsp/recipes-kernel/linux/files/` 共用 USB MSD 的 DVD ISO profile 和 NBD direct-BIO 补丁 `0001`。 |
 

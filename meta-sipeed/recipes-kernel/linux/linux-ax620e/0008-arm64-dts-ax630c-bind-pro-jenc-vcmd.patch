@@ -1,0 +1,18 @@
+Subject: [PATCH] arm64: dts: ax630c: bind Pro JENC to the VCMD driver
+
+The JENC engine has its own VCMD queue and interrupt. Give it a dedicated
+compatible on NanoKVM Pro so the diagnostic VPU driver leaves the engine
+available to the JPEG encoder.
+
+Upstream-Status: Pending
+
+--- a/arch/arm64/boot/dts/axera/ax630c-nanokvm-pro.dts
++++ b/arch/arm64/boot/dts/axera/ax630c-nanokvm-pro.dts
+@@ -358,6 +358,7 @@
+ };
+ 
+ &jenc {
++	compatible = "axera,ax630c-jenc-vcmd";
+ 	status = "okay";
+ };
+ 

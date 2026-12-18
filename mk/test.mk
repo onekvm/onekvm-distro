@@ -15,6 +15,9 @@ COMMAND_TARGET_test/x86/runtime := _test-x86-runtime
 COMMAND_TARGET_test/x86/evidence := _test-x86-evidence
 COMMAND_TARGET_test/x86/all := _test-x86-all
 
+X86_TEST_BUILD_DIR := $(MACHINE_BUILD_DIR_onekvm-qemux86-64)
+X86_TEST_SHELL = KAS_BUILD_DIR=$(X86_TEST_BUILD_DIR) $(KAS) shell $(KAS_X86)
+
 .PHONY: _test-extension-policy _test-qemu _test-x86-boot _test-x86-ab _test-x86-smoke _test-x86-basic _test-x86-edition _test-x86-security _test-x86-storage _test-x86-power-cut _test-x86-cycles _test-x86-build-paths _test-x86-runtime _test-x86-evidence _test-x86-all
 
 _test-extension-policy:
@@ -34,18 +37,18 @@ _test-qemu: _selected-machine
 	$(QEMU_CMD)
 
 _test-x86-boot:
-	$(KAS) shell $(KAS_X86) \
-		-c '/repo/scripts/x86/cold-boot-test.sh $(OE_X86_BOOT_RUNS)'
+	$(X86_TEST_SHELL) \
+		-c 'KAS_BUILD_DIR=$(X86_TEST_BUILD_DIR) /repo/scripts/x86/cold-boot-test.sh $(OE_X86_BOOT_RUNS)'
 
 _test-x86-ab:
-	$(KAS) shell $(KAS_X86) \
-		-c '/repo/scripts/x86/ab-test.sh'
+	$(X86_TEST_SHELL) \
+		-c 'KAS_BUILD_DIR=$(X86_TEST_BUILD_DIR) /repo/scripts/x86/ab-test.sh'
 
 _test-x86-smoke:
-	$(KAS) shell $(KAS_X86) \
-		-c '/repo/scripts/x86/cold-boot-test.sh $(OE_X86_SMOKE_BOOT_RUNS)'
-	$(KAS) shell $(KAS_X86) \
-		-c '/repo/scripts/x86/ab-test.sh'
+	$(X86_TEST_SHELL) \
+		-c 'KAS_BUILD_DIR=$(X86_TEST_BUILD_DIR) /repo/scripts/x86/cold-boot-test.sh $(OE_X86_SMOKE_BOOT_RUNS)'
+	$(X86_TEST_SHELL) \
+		-c 'KAS_BUILD_DIR=$(X86_TEST_BUILD_DIR) /repo/scripts/x86/ab-test.sh'
 
 _test-x86-basic: _test-x86-boot _test-x86-ab
 
