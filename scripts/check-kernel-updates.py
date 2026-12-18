@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KERNEL_FILE = ROOT / "meta-onekvm-bsp" / "recipes-kernel" / "linux" / "linux-onekvm-lts.inc"
 RELEASES_URL = "https://www.kernel.org/releases.json"
 CHECKSUMS_URL = "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc"
+CHECKSUMS_FALLBACK_URL = "https://www.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc"
 VERSION_RE = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -109,7 +110,12 @@ def check(path: Path = KERNEL_FILE) -> dict[str, object]:
     current, current_sha = parse_kernel_pin(path)
     series = ".".join(current.split(".")[:2])
     latest = parse_releases(fetch_text(RELEASES_URL), series)
-    checksum = parse_sha256sums(fetch_text(CHECKSUMS_URL), latest)
+    # The CDN may still serve the previous checksum list when releases.json changes.
+    try:
+        checksum = parse_sha256sums(fetch_text(CHECKSUMS_URL), latest)
+    except UpdateCheckError as exc:
+        print(f"{exc}, checking www.kernel.org", file=sys.stderr)
+        checksum = parse_sha256sums(fetch_text(CHECKSUMS_FALLBACK_URL), latest)
     return {"current": current, "current_sha256": current_sha, "latest": latest, "sha256": checksum,
             "update": parse_version(latest) > parse_version(current)}
 
