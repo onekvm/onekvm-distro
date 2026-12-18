@@ -91,6 +91,18 @@ class UpstreamUpdateTests(unittest.TestCase):
             self.assertTrue(result["update"])
             self.assertEqual(result["sha256"], "b" * 64)
 
+    def test_kernel_check_retries_a_stale_checksum_list_and_requires_a_match(self):
+        releases = json.dumps({"releases": [{"version": "6.18.68"}]})
+        stale = "a" * 64 + "  linux-6.18.67.tar.xz\n"
+        fresh = "b" * 64 + "  linux-6.18.68.tar.xz\n"
+        with mock.patch.object(kernel, "parse_kernel_pin", return_value=("6.18.67", "a" * 64)):
+            with mock.patch.object(kernel, "fetch_text", side_effect=[releases, stale, fresh]) as fetch:
+                self.assertEqual(kernel.check()["sha256"], "b" * 64)
+                fetch.assert_called_with(kernel.CHECKSUMS_FALLBACK_URL)
+            with mock.patch.object(kernel, "fetch_text", side_effect=[releases, stale, stale]):
+                with self.assertRaisesRegex(kernel.UpdateCheckError, "is missing"):
+                    kernel.check()
+
 
 if __name__ == "__main__":
     unittest.main()

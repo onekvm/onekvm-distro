@@ -6,8 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: kernel-lts-update
@@ -24,20 +23,29 @@ jobs:
       sha256: ${{ steps.check.outputs.sha256 }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
 
       - name: Check the latest Linux LTS release
         id: check
         run: python3 scripts/check-kernel-updates.py --check
 
   update:
+    permissions:
+      contents: write
+      pull-requests: write
     needs: check
     if: needs.check.outputs.update == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
 
       - name: Update the Linux LTS pin
         run: python3 scripts/check-kernel-updates.py --update
@@ -46,7 +54,7 @@ jobs:
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ github.token }}
-          base: master
+          base: ${{ github.event.repository.default_branch }}
           branch: automation/kernel-lts-update
           delete-branch: true
           commit-message: "build(kernel): update Linux LTS to ${{ needs.check.outputs.latest }}"
