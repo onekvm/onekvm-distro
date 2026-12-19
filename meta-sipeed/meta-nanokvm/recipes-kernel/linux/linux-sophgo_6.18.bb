@@ -34,6 +34,7 @@ SRC_URI += " \
     file://0011-usb-dwc2-report-missed-isoc-in.patch \
     file://0012-usb-dwc2-signal-remote-wakeup.patch \
     file://0013-net-stmmac-parse-cvitek-gmac-filters.patch \
+    file://0014-crypto-cvitek-use-complete-ctr-counters.patch \
 "
 B = "${WORKDIR}/build"
 

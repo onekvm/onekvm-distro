@@ -1,0 +1,428 @@
+From: OneKVM
+Subject: [PATCH] crypto: cvitek: use full CTR counters and separate DMA buffers
+
+Port the SPACC changes in OneKVM linux-6.18-sg200x b466f291b57d6,
+308de2e4be6ef, 31c8ea163ae46 and 76fcdae82d606 onto the SG200x platform
+patch. Native CTR sometimes loses the low IV word. Encrypt complete
+counters with hardware ECB instead, then combine the keystream with
+the payload in cached memory. Keep DMA input and output separate and
+synchronize ownership under the engine lock.
+
+Require explicit counters for the H.265 concurrency flag and expose
+the read-only mode so older drivers are distinguishable. Support the
+existing grouped interface without using native CTR descriptor chains.
+
+Upstream-Status: Inappropriate [vendor platform support]
+---
+diff --git a/drivers/crypto/cvitek-spacc.c b/drivers/crypto/cvitek-spacc.c
+index bebc5357b13e8472b67224a0019424ad24fedee1..d622e796003dd8ed6a26ae1054d2c9f19f69292c 100644
+--- a/drivers/crypto/cvitek-spacc.c
++++ b/drivers/crypto/cvitek-spacc.c
+@@ -7,6 +7,7 @@
+ 
+ #include <crypto/aes.h>
+ #include <crypto/sha1.h>
++#include <crypto/utils.h>
+ #include <linux/unaligned.h>
+ #include <linux/bitops.h>
+ #include <linux/clk.h>
+@@ -53,6 +54,11 @@ MODULE_PARM_DESC(ctr_bounce,
+  * Default coherent storage never shares cache lines with CPU-owned data. */
+ static bool spacc_coherent_buffers = true;
+ module_param_named(coherent_buffers, spacc_coherent_buffers, bool, 0444);
++/* Distinct cached DMA allocations, never physical in-place.
++ * Streaming ownership and cache synchronization stay under engine_lock. */
++static bool spacc_cached_data = true;
++module_param_named(cached_data, spacc_cached_data, bool, 0444);
++MODULE_PARM_DESC(cached_data, "Use cached CTR/SHA data buffers with DMA synchronization");
+ static bool spacc_force_bounce;
+ module_param_named(force_bounce, spacc_force_bounce, bool, 0644);
+ static uint spacc_read_burst = DMA_READ_MAX_BURST;
+@@ -61,6 +67,10 @@ static uint spacc_write_burst = DMA_WRITE_MAX_BURST;
+ module_param_named(write_burst, spacc_write_burst, uint, 0444);
+ static uint spacc_poll_interval_us = 1;
+ module_param_named(poll_interval_us, spacc_poll_interval_us, uint, 0444);
++static bool spacc_ctr_explicit_counters = true;
++module_param_named(ctr_explicit_counters, spacc_ctr_explicit_counters, bool, 0444);
++MODULE_PARM_DESC(ctr_explicit_counters,
++		 "Build complete CTR counters in memory and encrypt them with AES-ECB");
+ MODULE_PARM_DESC(poll_interval_us,
+ 		 "MMIO completion polling interval (0 restores unpaced diagnostic polling)");
+ static unsigned long spacc_dma_jobs;
+@@ -103,6 +113,12 @@ struct cvi_spacc {
+ 	dma_addr_t descriptor_dma;
+ 	void *kernel_output;
+ 	dma_addr_t kernel_output_dma;
++	/* CPU-only staging; never passed to the DMA engine. */
++	void *ctr_staging;
++	void *cached_input;
++	void *cached_output;
++	dma_addr_t cached_input_dma;
++	dma_addr_t cached_output_dma;
+ 
+ #ifdef CONFIG_PM_SLEEP
+ 	struct clk *efuse_clk;
+@@ -478,7 +494,7 @@ int spacc_aes(struct cvi_spacc *spacc, phys_addr_t src, uint32_t len, spacc_aes_
+ 	return trigger_cryptodma_engine_and_wait_finish(spacc);
+ }
+ 
+-static int spacc_aes_ctr_kernel(struct cvi_spacc *spacc, phys_addr_t buffer,
++static int spacc_aes_kernel(struct cvi_spacc *spacc, phys_addr_t buffer,
+ 				phys_addr_t destination,
+ 				unsigned int len, const u8 *key,
+ 				unsigned int key_len, const u8 *iv)
+@@ -486,9 +502,12 @@ static int spacc_aes_ctr_kernel(struct cvi_spacc *spacc, phys_addr_t buffer,
+ 	__aligned(32) u32 dma_descriptor[22] = { 0 };
+ 	int error;
+ 
+-	dma_descriptor[CRYPTODMA_CTRL] = DES_USE_DESCRIPTOR_KEY |
+-		DES_USE_DESCRIPTOR_IV | DES_USE_AES | 0xF;
+-	dma_descriptor[CRYPTODMA_CIPHER] = (0x1 << 2) | 0x1;
++	dma_descriptor[CRYPTODMA_CTRL] = DES_USE_DESCRIPTOR_KEY | DES_USE_AES | 0xF;
++	dma_descriptor[CRYPTODMA_CIPHER] = 0x1;
++	if (iv) {
++		dma_descriptor[CRYPTODMA_CTRL] |= DES_USE_DESCRIPTOR_IV;
++		dma_descriptor[CRYPTODMA_CIPHER] |= 0x1 << 2;
++	}
+ 	switch (key_len) {
+ 	case 16:
+ 		dma_descriptor[CRYPTODMA_CIPHER] |= 0x1 << 5;
+@@ -503,7 +522,8 @@ static int spacc_aes_ctr_kernel(struct cvi_spacc *spacc, phys_addr_t buffer,
+ 		return -EINVAL;
+ 	}
+ 	memcpy(&dma_descriptor[CRYPTODMA_KEY], key, key_len);
+-	memcpy(&dma_descriptor[CRYPTODMA_IV], iv, AES_BLOCK_SIZE);
++	if (iv)
++		memcpy(&dma_descriptor[CRYPTODMA_IV], iv, AES_BLOCK_SIZE);
+ 	setup_src_dst(dma_descriptor, buffer, len);
+ 	dma_descriptor[CRYPTODMA_DST_ADDR_L] = lower_32_bits(destination);
+ 	dma_descriptor[CRYPTODMA_DST_ADDR_H] = upper_32_bits(destination);
+@@ -522,10 +542,13 @@ EXPORT_SYMBOL_GPL(cvitek_spacc_kernel_api_ready);
+ bool cvitek_spacc_concurrent_h265_ready(void)
+ {
+ 	/* In-place CryptoDMA read/write hard-locks SG2002 under active H.265.
+-	 * Only advertise the tested coherent, distinct-output profile. These
++	 * Only advertise explicit counters with distinct input/output storage:
++	 * coherent buffers or private, synchronized cached DMA allocations.
++	 * Native CTR can lose the low IV word. These
+ 	 * parameters are read-only so a cached capability cannot become stale.
+ 	 * The offload layer separately excludes chaining and RTOS GHASH. */
+ 	return cvitek_spacc_kernel_api_ready() && spacc_coherent_buffers &&
++		spacc_ctr_explicit_counters &&
+ 		spacc_read_burst == DMA_READ_MAX_BURST &&
+ 		spacc_write_burst == DMA_WRITE_MAX_BURST &&
+ 		spacc_poll_interval_us == 1;
+@@ -599,7 +622,7 @@ int cvitek_spacc_aes_ctr_encrypt_sg(struct scatterlist *source,
+ 		buffer_phys = virt_to_phys(addr);
+ 		dma_sync_single_for_device(spacc->dev, (dma_addr_t)buffer_phys,
+ 					   engine_length, DMA_BIDIRECTIONAL);
+-		error = spacc_aes_ctr_kernel(spacc, buffer_phys, buffer_phys, engine_length,
++		error = spacc_aes_kernel(spacc, buffer_phys, buffer_phys, engine_length,
+ 					     key, key_len, iv);
+ 		dma_sync_single_for_cpu(spacc->dev, (dma_addr_t)buffer_phys,
+ 					engine_length, DMA_BIDIRECTIONAL);
+@@ -607,6 +630,60 @@ int cvitek_spacc_aes_ctr_encrypt_sg(struct scatterlist *source,
+ 		goto unlock;
+ 	}
+ 	spacc_ctr_bounce++;
++	if (separate && spacc_ctr_explicit_counters) {
++		u8 counter[AES_BLOCK_SIZE];
++		unsigned int offset, i;
++
++		/* Native CTR intermittently drops the last IV word, even in an
++		 * idle batch with coherent, distinct input/output buffers. The
++		 * resulting ciphertext authenticates correctly but decrypts with
++		 * the wrong counter. Supply every full counter as ECB plaintext
++		 * instead; AES still runs on the same hardware engine. */
++		memcpy(counter, iv, sizeof(counter));
++		for (offset = 0; offset < engine_length; offset += AES_BLOCK_SIZE) {
++			memcpy(spacc->ctr_staging + offset, counter, sizeof(counter));
++			for (i = AES_BLOCK_SIZE; i && !++counter[i - 1]; i--)
++				;
++		}
++		memzero_explicit(counter, sizeof(counter));
++		if (spacc_cached_data) {
++			memcpy(spacc->cached_input, spacc->ctr_staging, engine_length);
++			dma_sync_single_for_device(spacc->dev, spacc->cached_input_dma,
++				engine_length, DMA_TO_DEVICE);
++			dma_sync_single_for_device(spacc->dev, spacc->cached_output_dma,
++				engine_length, DMA_FROM_DEVICE);
++		} else {
++			memcpy(spacc->kernel_buffer, spacc->ctr_staging, engine_length);
++		}
++		dma_wmb();
++		error = spacc_aes_kernel(spacc,
++					 spacc_cached_data ? spacc->cached_input_dma : spacc->kernel_buffer_dma,
++					 spacc_cached_data ? spacc->cached_output_dma : spacc->kernel_output_dma, engine_length,
++					 key, key_len, NULL);
++		dma_rmb();
++		if (spacc_cached_data) {
++			dma_sync_single_for_cpu(spacc->dev, spacc->cached_input_dma,
++				engine_length, DMA_TO_DEVICE);
++			dma_sync_single_for_cpu(spacc->dev, spacc->cached_output_dma,
++				engine_length, DMA_FROM_DEVICE);
++		}
++		if (error)
++			goto clear_buffer;
++		if (sg_copy_to_buffer(source, source_entries, spacc->ctr_staging,
++				      length) != length) {
++			error = -EFAULT;
++			goto clear_buffer;
++		}
++		/*
++		 * C906 coherent DMA memory is uncached. Build counters and combine
++		 * plaintext in cached CPU storage, with one bulk counter publication
++		 * and word-sized keystream reads. Keep DMA input/output distinct and
++		 * coherent; the staging buffer must never be a DMA target.
++		 */
++		crypto_xor(spacc->ctr_staging, spacc_cached_data ? spacc->cached_output : spacc->kernel_output, length);
++		result = spacc->ctr_staging;
++		goto copy_result;
++	}
+ 	if (sg_copy_to_buffer(source, source_entries, spacc->kernel_buffer,
+ 			      length) != length) {
+ 		error = -EFAULT;
+@@ -622,7 +699,7 @@ int cvitek_spacc_aes_ctr_encrypt_sg(struct scatterlist *source,
+ 	else
+ 		dma_sync_single_for_device(spacc->dev, buffer_phys,
+ 					   engine_length, DMA_BIDIRECTIONAL);
+-	error = spacc_aes_ctr_kernel(spacc, buffer_phys,
++	error = spacc_aes_kernel(spacc, buffer_phys,
+ 				     separate ? spacc->kernel_output_dma : buffer_phys,
+ 				     engine_length, key,
+ 				     key_len, iv);
+@@ -633,13 +710,30 @@ int cvitek_spacc_aes_ctr_encrypt_sg(struct scatterlist *source,
+ 					engine_length, DMA_BIDIRECTIONAL);
+ 	if (error)
+ 		goto clear_buffer;
++copy_result:
+ 	if (sg_copy_from_buffer(destination, destination_entries,
+ 				result, length) != length)
+ 		error = -EFAULT;
+ clear_buffer:
+-	memzero_explicit(spacc->kernel_buffer, engine_length);
+-	if (separate)
+-		memzero_explicit(spacc->kernel_output, engine_length);
++	if (separate && spacc_ctr_explicit_counters)
++		memzero_explicit(spacc->ctr_staging, engine_length);
++	if (separate && spacc_ctr_explicit_counters && spacc_cached_data) {
++		memzero_explicit(spacc->cached_input, engine_length);
++		memzero_explicit(spacc->cached_output, engine_length);
++		/* Publish erasure too; leave allocations CPU-owned between jobs. */
++		dma_sync_single_for_device(spacc->dev, spacc->cached_input_dma,
++			engine_length, DMA_TO_DEVICE);
++		dma_sync_single_for_device(spacc->dev, spacc->cached_output_dma,
++			engine_length, DMA_FROM_DEVICE);
++		dma_sync_single_for_cpu(spacc->dev, spacc->cached_input_dma,
++			engine_length, DMA_TO_DEVICE);
++		dma_sync_single_for_cpu(spacc->dev, spacc->cached_output_dma,
++			engine_length, DMA_FROM_DEVICE);
++	} else {
++		memzero_explicit(spacc->kernel_buffer, engine_length);
++		if (separate)
++			memzero_explicit(spacc->kernel_output, engine_length);
++	}
+ unlock:
+ 	mutex_unlock(&spacc->engine_lock);
+ 	return error;
+@@ -656,6 +750,7 @@ int cvitek_spacc_sha1_digest(const u8 *data, unsigned int length, u8 *digest)
+ 	u32 initial[5] = { SHA1_H0, SHA1_H1, SHA1_H2, SHA1_H3, SHA1_H4 };
+ 	unsigned int padded = ALIGN(length + 9, SHA1_BLOCK_SIZE);
+ 	phys_addr_t physical;
++	void *input;
+ 	unsigned int i;
+ 	int error;
+ 
+@@ -667,19 +762,20 @@ int cvitek_spacc_sha1_digest(const u8 *data, unsigned int length, u8 *digest)
+ 	    padded > spacc->kernel_buffer_size)
+ 		return -EMSGSIZE;
+ 	mutex_lock(&spacc->engine_lock);
+-	memset(spacc->kernel_buffer, 0, padded);
++	input = spacc_cached_data ? spacc->cached_input : spacc->kernel_buffer;
++	memset(input, 0, padded);
+ 	if (length)
+-		memcpy(spacc->kernel_buffer, data, length);
+-	((u8 *)spacc->kernel_buffer)[length] = 0x80;
++		memcpy(input, data, length);
++	((u8 *)input)[length] = 0x80;
+ 	put_unaligned_be64((u64)length * 8,
+-			   (u8 *)spacc->kernel_buffer + padded - 8);
++			   (u8 *)input + padded - 8);
+ 	descriptor[CRYPTODMA_CTRL] = DES_USE_DESCRIPTOR_KEY | DES_USE_SHA | 0xF;
+ 	descriptor[CRYPTODMA_CIPHER] = 1;
+ 	for (i = 0; i < ARRAY_SIZE(initial); i++)
+ 		descriptor[CRYPTODMA_KEY + i] = cpu_to_be32(initial[i]);
+-	physical = spacc_coherent_buffers ? spacc->kernel_buffer_dma :
++	physical = spacc_cached_data ? spacc->cached_input_dma : spacc_coherent_buffers ? spacc->kernel_buffer_dma :
+ 		virt_to_phys(spacc->kernel_buffer);
+-	if (spacc_coherent_buffers)
++	if (spacc_coherent_buffers && !spacc_cached_data)
+ 		dma_wmb();
+ 	else
+ 		dma_sync_single_for_device(spacc->dev, physical, padded, DMA_TO_DEVICE);
+@@ -706,9 +802,13 @@ int cvitek_spacc_sha1_digest(const u8 *data, unsigned int length, u8 *digest)
+ 			memzero_explicit(again, sizeof(again));
+ 		}
+ 	}
+-	if (!spacc_coherent_buffers)
++	if (!spacc_coherent_buffers || spacc_cached_data)
+ 		dma_sync_single_for_cpu(spacc->dev, physical, padded, DMA_TO_DEVICE);
+-	memzero_explicit(spacc->kernel_buffer, padded);
++	memzero_explicit(input, padded);
++	if (spacc_cached_data) {
++		dma_sync_single_for_device(spacc->dev, physical, padded, DMA_TO_DEVICE);
++		dma_sync_single_for_cpu(spacc->dev, physical, padded, DMA_TO_DEVICE);
++	}
+ 	memzero_explicit(spacc->descriptor, sizeof(descriptor));
+ 	memzero_explicit(descriptor, sizeof(descriptor));
+ 	mutex_unlock(&spacc->engine_lock);
+@@ -746,7 +846,7 @@ int cvitek_spacc_aes_ctr_encrypt_phys(phys_addr_t buf, unsigned int length,
+ 	mutex_lock(&spacc->engine_lock);
+ 	dma_sync_single_for_device(spacc->dev, (dma_addr_t)buf, engine_length,
+ 				   DMA_BIDIRECTIONAL);
+-	error = spacc_aes_ctr_kernel(spacc, buf, buf, engine_length, key, key_len,
++	error = spacc_aes_kernel(spacc, buf, buf, engine_length, key, key_len,
+ 				     iv);
+ 	dma_sync_single_for_cpu(spacc->dev, (dma_addr_t)buf, engine_length,
+ 				DMA_BIDIRECTIONAL);
+@@ -765,6 +865,77 @@ struct cvitek_spacc_ctr_job {
+ #define CVITEK_SPACC_DESC_STRIDE 24
+ #define CVITEK_SPACC_MAX_CHAIN 32
+ 
++/* Concatenate explicit per-packet counters for one AES-ECB transaction.
++ * The hardware sees distinct input/output buffers, never native CTR or a
++ * linked descriptor chain. No caller bytes are modified until DMA succeeds. */
++static int spacc_explicit_ctr_many(struct cvi_spacc *spacc,
++		struct cvitek_spacc_ctr_job *jobs, unsigned int count,
++		const u8 *key, unsigned int key_len)
++{
++	unsigned int i, j, offset = 0, total = 0;
++	void *input = spacc_cached_data ? spacc->cached_input : spacc->kernel_buffer;
++	void *output = spacc_cached_data ? spacc->cached_output : spacc->kernel_output;
++	dma_addr_t in_dma = spacc_cached_data ? spacc->cached_input_dma : spacc->kernel_buffer_dma;
++	dma_addr_t out_dma = spacc_cached_data ? spacc->cached_output_dma : spacc->kernel_output_dma;
++	u8 counter[AES_BLOCK_SIZE];
++	int error;
++
++	if (!spacc_ctr_explicit_counters || count > CVITEK_SPACC_MAX_CHAIN)
++		return -EOPNOTSUPP;
++	for (i = 0; i < count; i++) {
++		if (!jobs[i].buf || !jobs[i].iv ||
++		    jobs[i].length > spacc->kernel_buffer_size - total)
++			return -EINVAL;
++		if (ALIGN(jobs[i].length, AES_BLOCK_SIZE) > spacc->kernel_buffer_size - total)
++			return -EMSGSIZE;
++		total += ALIGN(jobs[i].length, AES_BLOCK_SIZE);
++	}
++	if (!total)
++		return 0;
++	mutex_lock(&spacc->engine_lock);
++	for (i = 0; i < count; i++) {
++		unsigned int end = offset + ALIGN(jobs[i].length, AES_BLOCK_SIZE);
++
++		memcpy(counter, jobs[i].iv, sizeof(counter));
++		for (; offset < end; offset += AES_BLOCK_SIZE) {
++			memcpy(spacc->ctr_staging + offset, counter, sizeof(counter));
++			for (j = AES_BLOCK_SIZE; j && !++counter[j - 1]; j--)
++				;
++		}
++	}
++	memzero_explicit(counter, sizeof(counter));
++	memcpy(input, spacc->ctr_staging, total);
++	if (spacc_cached_data) {
++		dma_sync_single_for_device(spacc->dev, in_dma, total, DMA_TO_DEVICE);
++		dma_sync_single_for_device(spacc->dev, out_dma, total, DMA_FROM_DEVICE);
++	}
++	dma_wmb();
++	error = spacc_aes_kernel(spacc, in_dma, out_dma, total, key, key_len, NULL);
++	dma_rmb();
++	if (spacc_cached_data) {
++		dma_sync_single_for_cpu(spacc->dev, in_dma, total, DMA_TO_DEVICE);
++		dma_sync_single_for_cpu(spacc->dev, out_dma, total, DMA_FROM_DEVICE);
++	}
++	if (!error) {
++		for (i = 0, offset = 0; i < count; i++) {
++			crypto_xor(jobs[i].buf, output + offset, jobs[i].length);
++			offset += ALIGN(jobs[i].length, AES_BLOCK_SIZE);
++		}
++		spacc_ctr_bounce += count;
++	}
++	memzero_explicit(spacc->ctr_staging, total);
++	memzero_explicit(input, total);
++	memzero_explicit(output, total);
++	if (spacc_cached_data) {
++		dma_sync_single_for_device(spacc->dev, in_dma, total, DMA_TO_DEVICE);
++		dma_sync_single_for_device(spacc->dev, out_dma, total, DMA_FROM_DEVICE);
++		dma_sync_single_for_cpu(spacc->dev, in_dma, total, DMA_TO_DEVICE);
++		dma_sync_single_for_cpu(spacc->dev, out_dma, total, DMA_FROM_DEVICE);
++	}
++	mutex_unlock(&spacc->engine_lock);
++	return error;
++}
++
+ int cvitek_spacc_aes_ctr_encrypt_many(struct cvitek_spacc_ctr_job *jobs,
+ 				      unsigned int count, const u8 *key,
+ 				      unsigned int key_len)
+@@ -783,7 +954,7 @@ int cvitek_spacc_aes_ctr_encrypt_many(struct cvitek_spacc_ctr_job *jobs,
+ 	if (!jobs || !key)
+ 		return -EINVAL;
+ 	if (spacc_coherent_buffers)
+-		return -EOPNOTSUPP;
++		return spacc_explicit_ctr_many(spacc, jobs, count, key, key_len);
+ 	if (count > CVITEK_SPACC_MAX_CHAIN)
+ 		return -EINVAL;
+ 	switch (key_len) {
+@@ -1252,7 +1423,27 @@ static int cvitek_spacc_drv_probe(struct platform_device *pdev)
+ 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+ 	if (ret)
+ 		return ret;
++	if (spacc_cached_data && (!spacc_coherent_buffers || !spacc_ctr_explicit_counters))
++		return -EINVAL;
+ 	spacc->kernel_buffer_size = CVITEK_SPACC_KERNEL_BUFFER_SIZE;
++	if (spacc_cached_data) {
++		spacc->cached_input = dma_alloc_noncoherent(dev, spacc->kernel_buffer_size,
++			&spacc->cached_input_dma, DMA_TO_DEVICE, GFP_KERNEL);
++		spacc->cached_output = dma_alloc_noncoherent(dev, spacc->kernel_buffer_size,
++			&spacc->cached_output_dma, DMA_FROM_DEVICE, GFP_KERNEL);
++		if (!spacc->cached_input || !spacc->cached_output) {
++			ret = -ENOMEM;
++			goto failed_mem;
++		}
++	}
++	if (spacc_coherent_buffers && spacc_ctr_explicit_counters) {
++		spacc->ctr_staging = devm_kmalloc(dev, spacc->kernel_buffer_size,
++					       GFP_KERNEL);
++		if (!spacc->ctr_staging) {
++			ret = -ENOMEM;
++			goto failed_mem;
++		}
++	}
+ 	if (spacc_coherent_buffers) {
+ 		spacc->kernel_buffer = dma_alloc_coherent(dev,
+ 			spacc->kernel_buffer_size, &spacc->kernel_buffer_dma,
+@@ -1300,6 +1491,12 @@ static int cvitek_spacc_drv_probe(struct platform_device *pdev)
+ failed_chrdev:
+ 	unregister_chrdev_region(spacc->tdev, 1);
+ failed_mem:
++	if (spacc->cached_input)
++		dma_free_noncoherent(dev, spacc->kernel_buffer_size, spacc->cached_input,
++			spacc->cached_input_dma, DMA_TO_DEVICE);
++	if (spacc->cached_output)
++		dma_free_noncoherent(dev, spacc->kernel_buffer_size, spacc->cached_output,
++			spacc->cached_output_dma, DMA_FROM_DEVICE);
+ 	if (spacc->kernel_output) {
+ 		dma_free_coherent(spacc->dev, spacc->kernel_buffer_size,
+ 				  spacc->kernel_output, spacc->kernel_output_dma);
+@@ -1333,6 +1530,12 @@ static void cvitek_spacc_drv_remove(struct platform_device *pdev)
+ 		return;
+     }
+ 	WRITE_ONCE(cvitek_spacc_device, NULL);
++	if (spacc->cached_input)
++		dma_free_noncoherent(spacc->dev, spacc->kernel_buffer_size, spacc->cached_input,
++			spacc->cached_input_dma, DMA_TO_DEVICE);
++	if (spacc->cached_output)
++		dma_free_noncoherent(spacc->dev, spacc->kernel_buffer_size, spacc->cached_output,
++			spacc->cached_output_dma, DMA_FROM_DEVICE);
+ 	if (spacc->kernel_output) {
+ 		dma_free_coherent(spacc->dev, spacc->kernel_buffer_size,
+ 				  spacc->kernel_output, spacc->kernel_output_dma);
