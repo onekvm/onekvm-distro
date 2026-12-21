@@ -66,8 +66,8 @@ _test-x86-storage:
 		-c '/repo/scripts/x86/storage-test.sh'
 
 _test-x86-power-cut:
-	$(KAS) shell $(KAS_X86) \
-		-c '/repo/scripts/x86/power-cut-test.sh'
+	$(X86_TEST_SHELL) \
+		-c 'KAS_BUILD_DIR=$(X86_TEST_BUILD_DIR) /repo/scripts/x86/power-cut-test.sh'
 
 _test-x86-cycles:
 	$(KAS) shell $(KAS_X86) \
