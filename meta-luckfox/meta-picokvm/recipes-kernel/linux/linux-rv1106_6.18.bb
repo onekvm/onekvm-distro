@@ -23,7 +23,7 @@ do_configure:append() {
     for option in USB_CONFIGFS_F_UVC USB_F_UVC; do
         grep -qx "CONFIG_$option=y" "${B}/.config" || bbfatal "PicoKVM camera passthrough requires built-in CONFIG_$option"
     done
-    for option in BLK_DEV_LOOP BLK_DEV_DM DM_VERITY SQUASHFS SQUASHFS_ZLIB; do
+    for option in BLK_DEV_LOOP BLK_DEV_DM DM_VERITY DM_VERITY_FEC SQUASHFS SQUASHFS_ZLIB; do
         grep -qx "CONFIG_$option=y" "${B}/.config" || bbfatal "PicoKVM RAUC bundles require built-in CONFIG_$option"
     done
 }

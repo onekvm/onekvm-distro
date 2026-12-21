@@ -50,7 +50,7 @@ do_configure:append:onekvm-nanokvm-pro() {
         ${B}/.config \
         ${UNPACKDIR}/ax630c-nanokvm-pro-trim.cfg
     oe_runmake -C ${S} O=${B} ARCH=${ARCH} olddefconfig
-    for option in BLK_DEV_INITRD RD_GZIP SQUASHFS SQUASHFS_ZLIB OVERLAY_FS EXT4_FS BLK_DEV_DM DM_VERITY; do
+    for option in BLK_DEV_INITRD RD_GZIP SQUASHFS SQUASHFS_ZLIB OVERLAY_FS EXT4_FS BLK_DEV_DM DM_VERITY DM_VERITY_FEC; do
         grep -qx "CONFIG_$option=y" ${B}/.config || \
             bbfatal "Pro SD boot requires built-in CONFIG_$option"
     done
@@ -88,7 +88,7 @@ do_compile:prepend:onekvm-nanokvm-pro() {
     done
     grep -qx 'CONFIG_CRYPTO_DEV_AXERA_EIP130=m' ${B}/.config || \
         bbfatal "Pro requires the EIP-130 module"
-    for option in CMDLINE_PARTITION F2FS_FS SQUASHFS SQUASHFS_ZSTD RD_ZSTD EROFS_FS EROFS_FS_BACKED_BY_FILE EROFS_FS_ZIP EROFS_FS_ZIP_LZMA EROFS_FS_ZIP_DEFLATE OVERLAY_FS EXT4_FS DM_VERITY BLK_DEV_INITRD CC_OPTIMIZE_FOR_PERFORMANCE ARM64_ERRATUM_843419 STACKPROTECTOR_STRONG FORTIFY_SOURCE STRICT_KERNEL_RWX STRICT_MODULE_RWX; do
+    for option in CMDLINE_PARTITION F2FS_FS SQUASHFS SQUASHFS_ZSTD RD_ZSTD EROFS_FS EROFS_FS_BACKED_BY_FILE EROFS_FS_ZIP EROFS_FS_ZIP_LZMA EROFS_FS_ZIP_DEFLATE OVERLAY_FS EXT4_FS DM_VERITY DM_VERITY_FEC BLK_DEV_INITRD CC_OPTIMIZE_FOR_PERFORMANCE ARM64_ERRATUM_843419 STACKPROTECTOR_STRONG FORTIFY_SOURCE STRICT_KERNEL_RWX STRICT_MODULE_RWX; do
         grep -qx "CONFIG_$option=y" ${B}/.config || bbfatal "Pro A/B/Recovery requires built-in CONFIG_$option"
     done
     grep -qx '# CONFIG_RANDOMIZE_BASE is not set' ${B}/.config || \

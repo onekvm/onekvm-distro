@@ -62,7 +62,7 @@ little-endian with offsets relative to the start of the trailer:
 | Offset | Field |
 | --- | --- |
 | `[0:16]` | magic `ONEKVM-IMG-META\0` |
-| `[16]` u16 | format version, currently 1 |
+| `[16]` u16 | format version 1 for a plain root or 2 for [dm-verity with FEC](boot-trust.md) |
 | `[18]` u16 | metadata length (480) |
 | `[20]` u8 | profile: `1=nanokvm`, `2=pro-sd`, `3=pro-emmc` |
 | `[21]` u8 | media: `1=SD`, `2=eMMC` |

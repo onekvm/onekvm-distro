@@ -30,6 +30,10 @@ bundle=$(readlink -f "$bundle_link")
 prepare_test_image "$(readlink -f "$image_link")" "$test_image"
 
 boot_number=0
+verity=0
+if [ -f "$DEPLOY_DIR/onekvm-image-$MACHINE.rootfs.squashfs.verity" ]; then
+    verity=1
+fi
 
 start_vm() {
     expected_slot=$1
@@ -55,6 +59,24 @@ validate_common() {
         module_build_id=$(cat "/lib/modules/$(uname -r)/onekvm-build-id")
         [ "$root_build_id" = "$boot_build_id" ]
         [ "$root_build_id" = "$module_build_id" ]'
+    if [ "$verity" = 1 ]; then
+        guest 'set -eu
+            mapper=$(sed -n "s|^/dev/\(dm-[0-9]*\) [^ ]* squashfs ro,.*|\1|p" /proc/mounts)
+            test "$(cat /sys/class/block/$mapper/dm/name)" = onekvm-root
+            case " $(cat /proc/cmdline) " in
+                *" rauc.slot=A "*) slot=a ;;
+                *" rauc.slot=B "*) slot=b ;;
+                *) exit 1 ;;
+            esac
+            part=$(readlink -f /dev/disk/by-partlabel/rootfs_$slot)
+            test -e "/sys/class/block/$mapper/slaves/${part##*/}"
+            if [ "$slot" = b ]; then
+                # FEC corrects the read in memory and leaves the raw block damaged.
+                dd if=/dev/zero of=/tmp/zero-block bs=4096 count=1 2>/dev/null
+                dd if="$part" bs=4096 count=1 2>/dev/null | cmp - /tmp/zero-block
+                test "$(dd if=/dev/$mapper bs=4 count=1 2>/dev/null)" = hsqs
+            fi'
+    fi
 }
 
 echo "[1/4] boot and validate slot A"
@@ -67,6 +89,16 @@ copy_to_guest /tmp/onekvm-update.fwup "$bundle"
 guest 'rauc info /tmp/onekvm-update.fwup' >"$results_dir/rauc-info.txt"
 guest 'rauc install /tmp/onekvm-update.fwup' >"$results_dir/rauc-install.txt"
 guest 'grub-editenv /boot/EFI/BOOT/grubenv list' >"$results_dir/grubenv-after-install.txt"
+if [ "$verity" = 1 ]; then
+    echo "Inject a 4 KiB superblock fault into inactive B on the disposable disk"
+    guest 'set -eu
+        grep -qw rauc.slot=A /proc/cmdline
+        part=/dev/disk/by-partlabel/rootfs_b
+        test -b "$part"
+        test "$(dd if="$part" bs=4 count=1 2>/dev/null)" = hsqs
+        dd if=/dev/zero of="$part" bs=4096 count=1
+        sync'
+fi
 stop_qemu
 
 echo "[3/4] cold boot and validate updated slot B"
@@ -123,5 +155,8 @@ config_data_persistence=PASS
 slot_specific_opkg_state=PASS
 EOF
 
+if [ "$verity" = 1 ]; then
+    echo "dm_verity_fec=PASS (B superblock recovered on read)" >>"$results_dir/summary.txt"
+fi
 echo "PASS: signed A->B update and automatic B->A rollback"
 echo "results=$results_dir"

@@ -21,6 +21,7 @@ onekvm_assert_extension_account_tools() {
 BAD_RECOMMENDATIONS += "rauc-mark-good"
 
 inherit core-image
+inherit onekvm-root-verity
 
 IMAGE_PREPROCESS_COMMAND += "onekvm_prepare_opkg_baseline; "
 do_rootfs[vardeps] += "ONEKVM_BUILD_ID"

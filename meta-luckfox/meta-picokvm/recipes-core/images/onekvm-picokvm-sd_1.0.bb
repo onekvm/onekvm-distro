@@ -68,7 +68,7 @@ do_compile() {
     done
     name=onekvm-picokvm-sd-$build_id.img
     # idbloader at sector 64 and u-boot.img at sector 16384, before p1.
-    ${PYTHON} ${DEPLOY_DIR_IMAGE}/onekvm-build-storage-image.py --profile picokvm-sd \
+    ${PYTHON} ${DEPLOY_DIR_IMAGE}/onekvm-build-storage-image.py ${ONEKVM_VERITY_ARG} --profile picokvm-sd \
         --boot $boot --rootfs $rootfs --output ${B}/out/$name --build-id $build_id \
         --raw $loader/idbloader.img@32768 --raw $loader/u-boot.img@8388608
     cat >>${B}/out/$name.manifest <<EOF

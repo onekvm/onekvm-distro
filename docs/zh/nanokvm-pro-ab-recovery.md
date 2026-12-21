@@ -49,7 +49,7 @@ ONEKVM_MACHINE=onekvm-nanokvm-pro KAS_BUILD_DIR="$build_dir" \
 | 偏移 | 字段 |
 | --- | --- |
 | `[0:16]` | magic `ONEKVM-IMG-META\0` |
-| `[16]` u16 | 格式版本，当前为 1 |
+| `[16]` u16 | 格式版本，普通根为 1，含 [dm-verity 与 FEC](boot-trust.md) 的根为 2 |
 | `[18]` u16 | 元数据长度（480） |
 | `[20]` u8 | profile：`1=nanokvm`、`2=pro-sd`、`3=pro-emmc` |
 | `[21]` u8 | 介质：`1=SD`、`2=eMMC` |

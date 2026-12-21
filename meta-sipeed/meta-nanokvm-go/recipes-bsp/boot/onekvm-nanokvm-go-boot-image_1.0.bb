@@ -14,6 +14,9 @@ do_unpack[noexec] = "1"
 do_configure[noexec] = "1"
 do_compile[depends] += "virtual/kernel:do_deploy onekvm-ax620e-media-modules:do_deploy onekvm-npu-kernel-module-ax630c:do_deploy onekvm-machine-nanokvm-go:do_deploy"
 do_compile[vardeps] += "ONEKVM_LAZY_CMA_POOL_MIB ONEKVM_BUILD_ID"
+inherit onekvm-verity-dtb
+do_compile[depends] += "${@d.getVar('ONEKVM_VERITY_ROOT') + ':do_image_complete' if d.getVar('ONEKVM_ROOT_VERITY') == '1' else ''}"
+
 do_compile() {
     # Replace the VIN and VENC frame-buffer carveouts with one shared lazy
     # CMA pool that Linux uses while no stream holds video buffers.
@@ -23,6 +26,7 @@ do_compile() {
         ${DEPLOY_DIR_IMAGE}/ax620q-nanokvm-go.dtb ${B}/boot/go.dtb
     ${PYTHON} ${DEPLOY_DIR_IMAGE}/onekvm-ax630c-npu-dtb.py ${B}/boot/go.dtb ${B}/boot/go.dtb
     rm -f ${B}/boot/boot.itb ${B}/boot/manifest.json
+    onekvm_verity_dtb ${B}/boot/go.dtb
     # U-Boot passes the build ID to Linux, where slot health checks it.
     ${PYTHON} ${DEPLOY_DIR_IMAGE}/onekvm-go-scripts/package-fit.py \
         --kernel ${DEPLOY_DIR_IMAGE}/Image-initramfs-${MACHINE}.bin \

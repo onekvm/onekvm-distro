@@ -108,7 +108,7 @@ EOF
        unsquashfs -cat "$rootfs" usr/share/onekvm/extension-network-policy-v1 >/dev/null 2>&1; then
         policy_flag="--network-policy"
     fi
-    python3 ${DEPLOY_DIR_IMAGE}/onekvm-build-storage-image.py $policy_flag \
+    python3 ${DEPLOY_DIR_IMAGE}/onekvm-build-storage-image.py $policy_flag ${ONEKVM_VERITY_ARG} \
         --profile nanokvm --boot "$loader_image" --rootfs "$rootfs" \
         --output "$output" --build-id "$build_id"
     sfdisk -d "$output" >"$output.sfdisk"

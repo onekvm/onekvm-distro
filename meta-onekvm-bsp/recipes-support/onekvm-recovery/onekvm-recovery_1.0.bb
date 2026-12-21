@@ -86,6 +86,10 @@ do_compile() {
         "$payload/usr/share/onekvm-recovery"
     install -m0755 onekvm-recovery-sha256 "$payload/usr/sbin/onekvm-recovery-sha256"
     install -m0755 onekvm-recovery-image "$payload/usr/sbin/onekvm-recovery-image"
+    if [ "${ONEKVM_ROOT_VERITY}" = 1 ]; then
+        grep -q onekvm_verity_bytes ${S}/initramfs/onekvm-recovery-install-fwup ||
+            bbfatal "Root verity needs Recovery with v2 image support"
+    fi
     install -m0755 ${S}/initramfs/onekvm-recovery-install-fwup \
         "$payload/usr/sbin/onekvm-recovery-install-fwup"
     install -m0755 ${S}/initramfs/onekvm-recovery-prepare-data \

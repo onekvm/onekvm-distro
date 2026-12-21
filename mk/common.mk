@@ -54,6 +54,8 @@ $(eval $(call build-conf-apply,ONEKVM_RUST_CACHE_SIZE,rust_cache_size))
 $(eval $(call build-conf-apply,ONEKVM_SSTATE_MIRRORS,sstate_mirrors))
 $(eval $(call build-conf-apply,ONEKVM_BB_HASHSERVE_UPSTREAM,bb_hashserve_upstream))
 # Always define these, even empty, so scripts/kas.sh does not reread the file.
+ONEKVM_ROOT_VERITY ?= $(if $(filter onekvm-qemux86-64,$(ONEKVM_MACHINE)),1,0)
+export ONEKVM_ROOT_VERITY
 ONEKVM_EDITION ?= standard
 ONEKVM_RELEASE_CHANNEL ?= preview
 ONEKVM_COMPONENT_LOCAL_MIRROR ?=

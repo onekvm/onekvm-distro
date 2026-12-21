@@ -20,12 +20,21 @@ do_deploy[vardeps] += "ONEKVM_BUILD_ID"
 do_compile[noexec] = "1"
 do_install[noexec] = "1"
 
+inherit onekvm-verity-dtb
+do_deploy[depends] += "${@d.getVar('ONEKVM_VERITY_ROOT') + ':do_image_complete' if d.getVar('ONEKVM_ROOT_VERITY') == '1' else ''}"
+
 do_deploy() {
     install -d ${DEPLOYDIR}
 
     # The Image with the initramfs (INITRAMFS_IMAGE_BUNDLE).
     kernel=${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}-initramfs-${MACHINE}.bin
     dtb=${DEPLOY_DIR_IMAGE}/rv1106-luckfox-pico.dtb
+    if [ "${ONEKVM_ROOT_VERITY}" = 1 ]; then
+        cp "$dtb" ${WORKDIR}/slot.dtb
+        dtb=${WORKDIR}/slot.dtb
+        onekvm_verity_dtb "$dtb"
+    fi
+
     # System.map and .config give the address the Image is linked for.
     KERNEL_BUILDDIR=${STAGING_KERNEL_BUILDDIR} \
     MKIMAGE=${STAGING_BINDIR_NATIVE}/mkimage \

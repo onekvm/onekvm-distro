@@ -1,9 +1,10 @@
+require onekvm-boot-image.inc
 # The x86-64 test machine boots a qcow2 disk with GRUB under OVMF.
 IMAGE_FSTYPES = "squashfs wic.qcow2"
 
 IMAGE_EFI_BOOT_FILES = "onekvm-grubenv;EFI/BOOT/grubenv"
-WKS_FILE_DEPENDS += "onekvm-boot-image onekvm-grub-config grub-efi"
-do_image_wic[depends] += "onekvm-image:do_image_squashfs onekvm-boot-image:do_deploy onekvm-grub-config:do_deploy grub-efi:do_deploy"
+WKS_FILE_DEPENDS += "onekvm-grub-config grub-efi"
+do_image_wic[depends] += "onekvm-image:do_image_squashfs onekvm-grub-config:do_deploy grub-efi:do_deploy"
 EXTRA_IMAGEDEPENDS += "ovmf"
 
 # The guest rootfs consumes the deployed desktop archive. The full build
