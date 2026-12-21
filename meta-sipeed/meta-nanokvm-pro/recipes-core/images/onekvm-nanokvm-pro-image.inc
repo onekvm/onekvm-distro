@@ -1,14 +1,15 @@
 SUMMARY = "OneKVM NanoKVM Pro ${PRO_MEDIA} read-only A/B image with Recovery"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
-inherit deploy
+inherit deploy onekvm-verity-dtb
+ONEKVM_VERITY_ROOT = "${PRO_ROOT_IMAGE}"
 COMPATIBLE_MACHINE = "^onekvm-nanokvm-pro$"
 DEPENDS = "dosfstools-native mtools-native squashfs-tools-native erofs-utils-native"
 do_deploy[depends] += "onekvm-nanokvm-pro-sd-boot:do_deploy ${PRO_ROOT_IMAGE}:do_image_complete onekvm-recovery:do_deploy onekvm-storage-layout:do_deploy"
 do_deploy[depends] += "${@'onekvm-nanokvm-pro-sd-firmware:do_deploy' if d.getVar('PRO_MEDIA') == 'sd' else ''}"
 
 python do_deploy() {
-    import hashlib, json, os, struct, subprocess
+    import hashlib, json, os, shutil, struct, subprocess
     out = d.getVar('DEPLOYDIR')
     inputs = d.getVar('DEPLOY_DIR_IMAGE')
     build = d.getVar('ONEKVM_BUILD_ID')
@@ -48,6 +49,13 @@ python do_deploy() {
                             ('pro-sd-initramfs.uimg', 'initramfs-' + slot + '.uimg')]
         for src, dst in entries:
             files[dst] = os.path.join(inputs, src)
+    if d.getVar('ONEKVM_ROOT_VERITY') == '1':
+        dtb = os.path.join(work, 'slot.dtb')
+        shutil.copyfile(files['ax630c-a.dtb'], dtb)
+        onekvm.verity.bind_dtb(dtb, d.getVar('ONEKVM_VERITY_META'))
+        for key in ('ax630c-a.dtb', 'ax630c-b.dtb'):
+            if key in files:
+                files[key] = dtb
     files['boot.scr'] = files['boot-a.scr']
     firmware_hashes = {}
     if media == 'sd':
@@ -114,6 +122,8 @@ python do_deploy() {
     output = os.path.join(out, name)
     command = ['python3', os.path.join(inputs, 'onekvm-build-storage-image.py'), '--profile', 'pro-' + media,
                '--boot', boot, '--rootfs', rootfs, '--output', output, '--build-id', build]
+    if d.getVar('ONEKVM_ROOT_VERITY') == '1':
+        command.append('--verity')
     if all(root_file('usr/share/onekvm/' + marker) is not None
            for marker in ('network-policy-v1', 'extension-network-policy-v1')):
         command.append('--network-policy')

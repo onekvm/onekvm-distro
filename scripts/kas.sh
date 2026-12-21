@@ -111,6 +111,10 @@ for toolchain in ONEKVM_TOOLCHAIN ONEKVM_RUST_TOOLCHAIN ONEKVM_GO_TOOLCHAIN ONEK
 		*) echo "$toolchain must be prebuilt or source" >&2; exit 2 ;;
 	esac
 done
+case "${ONEKVM_ROOT_VERITY:-}" in
+    ''|0|1) ;;
+    *) echo "ONEKVM_ROOT_VERITY must be 0 or 1" >&2; exit 2 ;;
+esac
 case "$ONEKVM_EDITION" in
 	standard|pro) ;;
 	*) echo "ONEKVM_EDITION must be standard or pro" >&2; exit 2 ;;
@@ -556,6 +560,9 @@ $recall_source"
 fi
 
 {
+	if [ -n "${ONEKVM_ROOT_VERITY:-}" ]; then
+		printf 'ONEKVM_ROOT_VERITY = "%s"\n' "$ONEKVM_ROOT_VERITY"
+	fi
 	printf 'ONEKVM_EDITION = "%s"\n' "$ONEKVM_EDITION"
 	printf 'ONEKVM_RELEASE_CHANNEL = "%s"\n' "$ONEKVM_RELEASE_CHANNEL"
 	if [ "$ONEKVM_RELEASE_CHANNEL" = preview ]; then

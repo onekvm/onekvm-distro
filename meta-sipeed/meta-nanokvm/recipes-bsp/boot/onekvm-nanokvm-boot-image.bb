@@ -23,6 +23,9 @@ do_deploy[depends] += "${@'onekvm-device-nanokvm-kernel-module-lazy-cma:do_deplo
 do_compile[noexec] = "1"
 do_install[noexec] = "1"
 
+inherit onekvm-verity-dtb
+do_deploy[depends] += "${@d.getVar('ONEKVM_VERITY_ROOT') + ':do_image_complete' if d.getVar('ONEKVM_ROOT_VERITY') == '1' else ''}"
+
 do_deploy() {
     install -d ${DEPLOYDIR}
 
@@ -37,6 +40,12 @@ do_deploy() {
             --pool-mib ${ONEKVM_LAZY_CMA_POOL_MIB} \
             "$dtb" ${WORKDIR}/sg2002_licheervnano_sd-lazy-cma.dtb
         dtb=${WORKDIR}/sg2002_licheervnano_sd-lazy-cma.dtb
+    fi
+
+    if [ "${ONEKVM_ROOT_VERITY}" = 1 ]; then
+        cp "$dtb" ${WORKDIR}/slot.dtb
+        dtb=${WORKDIR}/slot.dtb
+        onekvm_verity_dtb "$dtb"
     fi
 
     MKIMAGE=${STAGING_BINDIR_NATIVE}/mkimage \

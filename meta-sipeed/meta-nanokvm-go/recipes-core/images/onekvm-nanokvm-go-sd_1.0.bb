@@ -36,7 +36,7 @@ do_compile() {
         policy_flag=--network-policy
     fi
     rm -f ${B}/onekvm-nanokvm-go-sd.img ${B}/onekvm-nanokvm-go-sd.img.manifest
-    ${PYTHON} ${DEPLOY_DIR_IMAGE}/onekvm-go-scripts/build-sd.py $policy_flag \
+    ${PYTHON} ${DEPLOY_DIR_IMAGE}/onekvm-go-scripts/build-sd.py $policy_flag ${ONEKVM_VERITY_ARG} \
         --firmware ${DEPLOY_DIR_IMAGE}/onekvm-go-firmware-boot --boot ${DEPLOY_DIR_IMAGE}/onekvm-go-boot \
         --rootfs "$rootfs" --image-builder ${DEPLOY_DIR_IMAGE}/onekvm-build-storage-image.py \
         --build-id "$build_id" --extra-bootargs "${ONEKVM_GO_EXTRA_BOOTARGS}" \

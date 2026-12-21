@@ -17,3 +17,13 @@ COMPATIBLE_MACHINE = "^onekvm-nanokvm-pro$"
 
 # Match the small offline Recovery extractor. Rootfs compression is independent.
 BUNDLE_ARGS += ' --mksquashfs-args="-comp gzip" '
+
+inherit onekvm-verity-dtb
+ONEKVM_VERITY_ROOT = "${RAUC_SLOT_rootfs}"
+
+python do_configure:append() {
+    import os
+    if d.getVar('ONEKVM_ROOT_VERITY') == '1':
+        onekvm.verity.bind_dtb(os.path.join(d.getVar('BUNDLE_DIR'), 'pro-sd.dtb'),
+                               d.getVar('ONEKVM_VERITY_META'))
+}

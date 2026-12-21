@@ -1,0 +1,15 @@
+#!/bin/sh
+# PARTLABEL/PARTUUID have been resolved by 89-partlabel. Recovery and NFS
+# already had an opportunity to handle their own roots.
+verity_enabled() {
+    case "$bootparam_root" in
+        /dev/nfs) return 1 ;;
+    esac
+    return 0
+}
+
+verity_run() {
+    verified=$(onekvm-root-verity open "$bootparam_root") ||
+        fatal "Cannot verify the selected root slot"
+    bootparam_root=$verified
+}
