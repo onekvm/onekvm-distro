@@ -77,8 +77,59 @@ class MeasureKtlsTx(unittest.TestCase):
         self.assertIn("OneKVM kTLS DMA counter unavailable", out)
         self.assertNotIn("Kernel TLS counters unavailable", out)
 
+    def test_rx_reports_only_receive_counters(self):
+        self.write("live/proc/crypto", "name : gcm(onekvm)\ndriver : gcm-rv1106-tls")
+        self.write("live/sys/module/tls/parameters/onekvm_ce_rx", "Y")
+        for phase, active, total in [("live", 2, 11), ("next", 1, 12)]:
+            self.write(phase + "/proc/net/tls_stat",
+                       f"TlsCurrRxSw {active}\nTlsRxSw {total}\nTlsRxRekeyReceived {total}\n"
+                       f"TlsRxRekeyOk {total}\nTlsRxRekeyError 0\nTlsDecryptError 0\n"
+                       "TlsDecryptRetry 0\nTlsRxNoPadViolation 0\nTlsTxSw 9")
+            for name, value in (("dma_calls", total * 8), ("cached_calls", total * 6),
+                                ("sw_calls", 0), ("badmsg", 3), ("errors", 0)):
+                self.write(phase + "/" + OFFLOAD + "ktls_rx_" + name, value)
+            self.write(phase + "/" + OFFLOAD + "ktls_dma_calls", total)
+        out = self.measure("--rx", "3")
+        self.assertIn("Registered provider gcm-rv1106-tls", out)
+        self.assertIn("new kTLS RX contexts: Y", out)
+        self.assertRegex(out, r"TlsCurrRxSw\s+2\s+1\s+-1")
+        for name in ("TlsRxSw", "TlsRxRekeyReceived", "TlsRxRekeyOk"):
+            self.assertRegex(out, name + r"\s+11\s+12\s+1")
+        self.assertRegex(out, r"ktls_rx_dma_calls\s+88\s+96\s+8")
+        self.assertRegex(out, r"ktls_rx_cached_calls\s+66\s+72\s+6")
+        self.assertRegex(out, r"ktls_rx_badmsg\s+3\s+3\s+0")
+        for name in ("TlsRxRekeyError", "TlsDecryptError", "TlsDecryptRetry",
+                     "TlsRxNoPadViolation", "ktls_rx_sw_calls", "ktls_rx_errors"):
+            self.assertRegex(out, name + r"\s+0\s+0\s+0")
+        self.assertNotIn("ktls_dma_calls", out)
+        self.assertNotIn("TlsTxSw", out)
+        self.assertNotIn("unavailable", out)
+
+    def test_rx_does_not_infer_hardware_from_tx_or_software(self):
+        self.write("live/proc/crypto", "name : gcm(onekvm)\ndriver : gcm-rv1106-tls")
+        for phase, total in [("live", 1), ("next", 2)]:
+            self.write(phase + "/proc/net/tls_stat", f"TlsRxSw {total}")
+            self.write(phase + "/" + OFFLOAD + "ktls_dma_calls", total)
+        out = self.measure("--rx")
+        self.assertRegex(out, r"TlsRxSw\s+1\s+2\s+1")
+        self.assertIn("OneKVM kTLS RX DMA counter unavailable", out)
+        self.assertNotIn("new kTLS RX contexts", out)
+
+    def test_rx_surfaces_authentication_failures_and_resets(self):
+        self.write("live/sys/module/tls/parameters/onekvm_ce_rx", "N")
+        for phase, total, bad in [("live", 17, 0), ("next", 3, 1)]:
+            self.write(phase + "/proc/net/tls_stat", f"TlsDecryptError {bad}")
+            self.write(phase + "/" + OFFLOAD + "ktls_rx_dma_calls", total)
+            self.write(phase + "/" + OFFLOAD + "ktls_rx_badmsg", bad)
+        out = self.measure("--rx")
+        self.assertIn("new kTLS RX contexts: N", out)
+        self.assertRegex(out, r"ktls_rx_dma_calls\s+17\s+3\s+reset")
+        self.assertRegex(out, r"ktls_rx_badmsg\s+0\s+1\s+1")
+        self.assertRegex(out, r"TlsDecryptError\s+0\s+1\s+1")
+
     def test_invalid_interval(self):
-        for args in [("",), ("0",), ("-2",), ("1s",), ("2", "3")]:
+        for args in [("",), ("0",), ("-2",), ("1s",), ("2", "3"), ("--rx", "0"),
+                     ("--rx", "--rx"), ("--rx", "1", "2")]:
             self.measure(*args, status=2)
 
 

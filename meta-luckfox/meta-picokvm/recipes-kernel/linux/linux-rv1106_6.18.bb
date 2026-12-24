@@ -12,6 +12,7 @@ SRC_URI += " \
     file://0002-linux-rv1106-platform-support.patch \
     file://0003-media-rockchip-kmpp.patch \
     file://0004-crypto-rockchip-gcm-for-ktls-tx.patch \
+    file://0005-crypto-rockchip-gcm-for-ktls-rx.patch \
     file://onekvm-picokvm-nfs.cfg \
 "
 
