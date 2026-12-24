@@ -1,0 +1,90 @@
+# PicoKVM 的 kTLS 发送卸载
+
+[English](../en/picokvm-ktls.md) | 简体中文
+
+RV1106 的 Crypto Engine v3（CE）可以为通过 TCP 发送的 TLS 1.2 和 1.3
+记录执行 AES-128-GCM 和 AES-256-GCM 加密。OpenSSL 负责协商与 KeyUpdate，
+Linux kTLS 负责发送序号、记录封装和分片。接收仍由 OpenSSL 处理。
+此路径不改变 WebRTC 的 SRTP 协议或设备节点权限。
+
+## 启用条件
+
+- [PicoKVM 内核配方](../../meta-luckfox/meta-picokvm/recipes-kernel/linux/linux-rv1106_6.18.bb)
+  引用共享的 `onekvm-ktls-tx.inc` 和机型专用的
+  [CE 补丁](../../meta-luckfox/meta-picokvm/recipes-kernel/linux/linux-rv1106/0004-crypto-rockchip-gcm-for-ktls-tx.patch)。
+  检查 `CONFIG_TLS=y` 和 `CONFIG_CRYPTO_DEV_ROCKCHIP_V3=y`，内核和模块须配套。
+- 目标 OpenSSL 须启用 `enable-ktls`，Core 须支持 `ONEKVM_KTLS_TX`。
+  管理员可在 `/run/systemd/system/onekvm.service.d/` 下新建临时 `.conf` 文件，
+  在 `[Service]` 段设置 `Environment=ONEKVM_KTLS_TX=prefer-aes`。测试后只删除
+  本次新建的文件。每次变更后运行 `systemctl daemon-reload` 和
+  `systemctl restart onekvm.service`。服务重启会断开现有连接，重新连接后检查协商的套件。
+- CE 报告支持 GCM 后，驱动以 `gcm-rv1106-tls` 注册私有算法 `gcm(onekvm)`。
+  仅 kTLS 的 AES-GCM 发送路径选择它。通用 `gcm(aes)` 的优先级不变。
+
+| Core 模式 | 对新连接的影响 |
+| --- | --- |
+| 未设置或 `off` | OpenSSL 在用户态处理 TLS 记录，优先选择 ChaCha20-Poly1305 |
+| `on` 或 `1` | 请求 kTLS TX，继续优先选择 ChaCha20-Poly1305 |
+| `prefer-aes` | 请求 kTLS TX，依次优先选择 AES-128-GCM、AES-256-GCM，保留 ChaCha20-Poly1305 |
+
+客户端只支持 ChaCha20 时仍可连接。OpenSSL 无法启用 kTLS 时继续在用户态处理记录。
+已启用 kTLS 但未取得私有算法时，Linux 可使用通用 GCM。需结合驱动计数判断 CE 是否参与。
+
+在 `onekvm-distro` 下使用本地 Core 工作树构建 PicoKVM SD 镜像时，先核对机型和调试源码。
+只检查内核与模块时，可将第二条命令的 `build image sd` 换成 `build kernel`。
+部署时保持启动文件、根文件系统与模块的构建标识一致。
+
+```sh
+ONEKVM_DEBUG_WORKTREES=onekvm-core make ONEKVM_MACHINE=onekvm-picokvm config show
+ONEKVM_DEBUG_WORKTREES=onekvm-core make ONEKVM_MACHINE=onekvm-picokvm build image sd
+```
+
+## 记录与并发
+
+DMA 门槛默认为 **1 字节**，按单个 AEAD 请求的 `cryptlen` 计算。只读参数为
+`/sys/module/rk_crypto_v3/parameters/ktls_dma_min`。TLS 1.3 会把内部内容类型计入
+加密长度，未填充时比应用数据多 1 字节。一个 65536 字节的应用写入通常拆为四条
+16 KiB 记录。短尾块和受保护的控制记录也可使用 CE，因此 DMA 计数可多于应用写入次数。
+
+私有实现只将可睡眠、非空、达到门槛且不超过 20 KiB、附加认证数据（AAD）不超过
+256 字节、标签为 16 字节的加密请求交给 CE。其他请求和解密走同步软件 GCM。
+驱动复用 SRTP 已有的独立输入和输出 DMA 缓冲区，各为 20 KiB。每个 TLS 上下文
+另有密钥和软件变换状态。散列表复制、轮询和清理仍消耗 CPU。
+
+SRTP 的 `/dev/onekvm-crypto-offload` 保持 root `0600`。同一文件描述符的设密钥和
+整批请求互斥。两个发送路径只在访问引擎和共享缓冲区时共用一把锁，用户空间复制
+在这把锁之外进行。CE 传输失败会向调用方返回错误，不对该记录重试。复位超时后
+驱动停用 CE，后续 kTLS 请求走软件，SRTP 硬件请求返回错误。
+
+## 核实实际路径
+
+在独占测试窗口内，传输前、连接存活期间和结束后分别采样。驱动计数是整机累计值，
+应取同一次启动中的差值。发送大块 AES-GCM 数据时，确认 `TlsCurrTxSw` 在连接期间
+增加、`ktls_dma_calls` 随传输增长，且 `ktls_errors` 没有增加。
+
+```sh
+grep -A5 'gcm(onekvm)' /proc/crypto
+cat /proc/net/tls_stat
+cat /sys/module/rk_crypto_v3/parameters/ktls_dma_min
+cd /sys/class/misc/onekvm-crypto-offload
+for name in ktls_dma_calls ktls_sw_calls ktls_errors tx_packets tx_errors
+do
+    printf '%s ' "$name"
+    cat "$name"
+done
+```
+
+| 指标 | 含义 |
+| --- | --- |
+| `TlsCurrTxSw`、`TlsTxSw` | Linux TLS 软件记录层的当前连接数和累计启用次数。该层也可以调用片上 CE |
+| `TlsTxRekeyOk`、`TlsTxRekeyError` | kTLS 发送密钥更新成功和失败次数 |
+| `ktls_dma_calls` | 私有算法经 CE 成功完成的请求 |
+| `ktls_sw_calls` | 私有算法交给软件处理的请求。用户态 TLS 和直接选择通用 GCM 的请求不计入 |
+| `ktls_errors` | 进入 CE 路径后返回的错误。另查 `dmesg` 中的 DMA 和复位异常 |
+| `tx_packets`、`tx_errors` | 既有 SRTP ioctl 路径的计数，与 kTLS 分开 |
+
+验证时固定协议、密码套件和发送量，交错比较至少三轮。分别记录接收端有效吞吐、
+整机与进程 CPU、RSS 和完整响应耗时。使用带块号和流号的随机数据校验顺序、
+重复、截断和额外数据，覆盖 1–65536 字节、记录边界、错位、并发流和 TLS 1.3
+KeyUpdate。另测 SRTP 与 kTLS 同时发送。单独报告允许自由协商的结果，百兆链路上
+ChaCha20 已可能接近带宽上限。
