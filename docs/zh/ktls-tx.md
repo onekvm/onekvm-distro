@@ -33,8 +33,17 @@ ONEKVM_DEBUG_WORKTREES=onekvm-core,linux-sg2002-cryptodma \
 对应 Core 的 `docs/security.md`。对照测试显式设置 `off`。
 
 自动检测只检查内核和已注册的算法。若保留未启用 kTLS 的旧 OpenSSL，
-即使协商成功并选用了 AES-GCM，也可能全部由用户态处理。请配套更新
-库并重启 Core，在新连接上检查下文的发送和引擎计数。需要暂时强制回退时，
+即使协商成功并选用了 AES-GCM，也可能全部由用户态处理。请同时更新
+`libssl3` 和 `libcrypto3`，再重启 Core。两次构建的包版本号可能相同。
+调试时，可在设备上核对服务可见的两个库与本次 IPK 解包后对应文件的 SHA-256。
+
+```sh
+pid=$(systemctl show onekvm.service -p MainPID --value)
+test "$pid" -gt 0 &&
+  sha256sum "/proc/$pid/root/usr/lib/libssl.so.3" "/proc/$pid/root/usr/lib/libcrypto.so.3"
+```
+
+在新连接上检查下文的发送和引擎计数。需要暂时强制回退时，
 将以下设置中的 `prefer-aes` 改为 `off`，再执行相同的重载与重启命令。
 
 以下操作需要设备管理员权限。两次重启服务都会断开连接。临时设置在系统重启后消失。
@@ -123,6 +132,33 @@ C906 负责 GHASH。新连接未找到板级提供者时沿用内核的 `gcm(aes
 使用 `coherent_buffers=1 cached_data=1 ctr_explicit_counters=1 read_burst=16
 write_burst=6 poll_interval_us=1` 和 `ctr_chain=0 rtos_ghash=0`。
 禁止物理原地 DMA 和原生 CTR。
+
+SG2002 的 GHASH 使用与数据相关的查表，无法保证恒定时间。要求恒定时间的
+部署需核验所选实现。`ONEKVM_KTLS_TX=off` 只影响 Core 新连接的发送路径。
+
+### 按需自测
+
+更新内核或驱动后，可在构建主机上单独构建[自测模块](../../meta-sipeed/meta-nanokvm/recipes-benchmark/sg2002-ktls-selftest/sg2002-ktls-selftest_1.0.bb)。
+正常镜像不安装和加载该模块。
+
+```sh
+ONEKVM_DEBUG_WORKTREES=linux-sg2002-cryptodma \
+  make ONEKVM_MACHINE=onekvm-nanokvm build package sg2002-ktls-selftest
+```
+
+在空闲测试板上确认已启动匹配的内核并加载上述驱动。将构建包中的
+`sg2002_ktls_selftest.ko` 复制到设备的 `/run`，以管理员身份执行以下命令。
+
+```sh
+insmod /run/sg2002_ktls_selftest.ko && rmmod sg2002_ktls_selftest
+dmesg | grep sg2002_ktls_selftest | tail -n 3
+```
+
+插入成功时，最新三条自测日志应依次显示 GHASH 与克隆、CTR 往返、GCM
+已知答案与无效标签拒绝均通过。缺少专用提供者时测试失败。自测会增加引擎
+计数，不能用来判断 HTTPS 是否启用 kTLS。计时前请重新读取基线。
+
+### 检查正在运行的系统
 
 ```sh
 cat /proc/net/tls_stat

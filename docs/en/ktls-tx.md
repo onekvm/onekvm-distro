@@ -39,8 +39,18 @@ version for older defaults. Set `off` explicitly for the baseline.
 
 Auto-detection checks the kernel and registered algorithms only. An older
 OpenSSL built without kTLS may negotiate AES-GCM and still handle every
-record in userspace. Update the libraries together with Core, restart the
-service and check the transmit and engine counters below on a new connection.
+record in userspace. Update both `libssl3` and `libcrypto3`, then restart Core.
+Different builds can have identical package versions. For a debug deployment,
+run this on the device and compare the SHA-256 values of the files visible to
+the service with the corresponding files extracted from the new IPKs.
+
+```sh
+pid=$(systemctl show onekvm.service -p MainPID --value)
+test "$pid" -gt 0 &&
+  sha256sum "/proc/$pid/root/usr/lib/libssl.so.3" "/proc/$pid/root/usr/lib/libcrypto.so.3"
+```
+
+Check the transmit and engine counters below on a new connection.
 To force a temporary fallback, replace `prefer-aes` with `off` below and
 use the same reload and restart commands.
 
@@ -148,6 +158,38 @@ and the validated engine parameters. Use
 `coherent_buffers=1 cached_data=1 ctr_explicit_counters=1 read_burst=16
 write_burst=6 poll_interval_us=1` and `ctr_chain=0 rtos_ghash=0`.
 Never use physical in-place DMA or native CTR.
+
+The SG2002 GHASH implementation uses data-dependent table lookups and
+does not guarantee constant-time execution. Check the selected provider
+if your deployment requires constant time. `ONEKVM_KTLS_TX=off` only
+changes transmission for new Core connections.
+
+### Run the optional self-test
+
+After a kernel or driver change, build the [test module](../../meta-sipeed/meta-nanokvm/recipes-benchmark/sg2002-ktls-selftest/sg2002-ktls-selftest_1.0.bb)
+separately on the build host. Normal images omit the module.
+
+```sh
+ONEKVM_DEBUG_WORKTREES=linux-sg2002-cryptodma \
+  make ONEKVM_MACHINE=onekvm-nanokvm build package sg2002-ktls-selftest
+```
+
+On an idle test board, confirm that the matching kernel is running and
+the drivers above are loaded. Copy `sg2002_ktls_selftest.ko` from the
+package to `/run` on the board and run these commands as root.
+
+```sh
+insmod /run/sg2002_ktls_selftest.ko && rmmod sg2002_ktls_selftest
+dmesg | grep sg2002_ktls_selftest | tail -n 3
+```
+
+After a successful load the last three test messages should confirm
+GHASH and clone checks, CTR round trips, and the GCM known answer and
+invalid tag rejection. Missing board providers fail the test. The test
+increments engine counters and cannot establish whether HTTPS uses kTLS.
+Read a new baseline before timing a transfer.
+
+### Inspect the running system
 
 ```sh
 cat /proc/net/tls_stat
