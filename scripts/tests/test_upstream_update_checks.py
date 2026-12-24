@@ -151,5 +151,48 @@ class UpstreamUpdateTests(unittest.TestCase):
                     kernel.check()
 
 
+    def test_yocto_summary_links_upstream_changes(self):
+        pins = {
+            "bitbake": {"tag": "yocto-6.0.5", "commit": "1" * 40},
+            "openembedded-core": {"tag": "yocto-6.0.5", "commit": "2" * 40},
+            "meta-openembedded": {"branch": "wrynose", "commit": "a" * 40},
+            "meta-rauc": {"branch": "wrynose", "commit": "c" * 40},
+        }
+        updates = {
+            "bitbake": {"tag": "yocto-6.0.5", "commit": "1" * 40},
+            "openembedded-core": {"tag": "yocto-6.0.5", "commit": "2" * 40},
+            "meta-openembedded": {"commit": "b" * 40},
+            "meta-rauc": {"commit": "c" * 40},
+        }
+        result = {"pins": pins, "latest_tag": "yocto-6.0.5", "updates": updates, "update": True}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GITHUB_OUTPUT", None)
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            summary = yocto._write_outputs(result)
+        self.assertIn(
+            "- `meta-openembedded` changes: https://github.com/openembedded/meta-openembedded/compare/"
+            + "a" * 40 + "..." + "b" * 40,
+            summary,
+        )
+        self.assertNotIn("`meta-rauc` changes", summary)
+        self.assertNotIn("release notes", summary)
+
+        updates["openembedded-core"] = {"tag": "yocto-6.0.6", "commit": "3" * 40}
+        updates["bitbake"] = {"tag": "yocto-6.0.6", "commit": "4" * 40}
+        result["latest_tag"] = "yocto-6.0.6"
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GITHUB_OUTPUT", None)
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            summary = yocto._write_outputs(result)
+        self.assertIn(
+            "- `openembedded-core` release notes: "
+            "https://docs.yoctoproject.org/migration-guides/release-notes-6.0.6.html",
+            summary,
+        )
+        self.assertIn(
+            "- `bitbake` changes: https://github.com/openembedded/bitbake/compare/yocto-6.0.5...yocto-6.0.6",
+            summary,
+        )
+
 if __name__ == "__main__":
     unittest.main()
