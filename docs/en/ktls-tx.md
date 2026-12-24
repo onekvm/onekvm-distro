@@ -217,6 +217,21 @@ Requests below the threshold, over 32 KiB or in a context
 that cannot sleep use synchronous software CTR before submission. The
 driver propagates hardware errors without retrying encryption in place.
 
+### Match the counters to the transfer
+
+SPACC increments `dma_jobs` before starting DMA. The private CTR driver
+increments `ktls_dma_calls` after the operation succeeds. The two files do
+not share an atomic snapshot. Even two identical reads of each file can
+include an operation in flight. For an exact comparison, isolate other
+engine users and wait for stable counters before the first request and
+after the last one completes. Then compare the deltas.
+
+To measure the payload alone, take the baseline after the handshake and
+warm-up on the same connection. Take the final reading after the receiver
+confirms delivery and before closing the connection. Whole-connection
+counts also include control records such as session tickets and the close
+alert. Ticket counts depend on configuration and session resumption.
+
 When testing batching, record application write sizes, TLS record counts
 and DMA deltas. Combine fragments of the same frame that are already
 available before writing to OpenSSL. TCP aggregation cannot merge TLS
