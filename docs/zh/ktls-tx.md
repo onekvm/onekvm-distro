@@ -113,6 +113,12 @@ Linux 6.18 在 AES-GCM 发送时优先尝试 `gcm(onekvm)`。正常的组合是
 CryptoDMA 对这些计数器执行 AES，CPU 可在此期间把明文收集到独立缓冲区。
 C906 负责 GHASH。新连接未找到板级提供者时沿用内核的 `gcm(aes)` 选择。
 
+如果协商到 ChaCha20-Poly1305，SG2002 内核在未构建
+`CONFIG_CRYPTO_CHACHA20POLY1305` 时只尝试已注册的 AEAD 实现，避免每次
+建连都查找缺失的模块。仅有 `CONFIG_CRYPTO_LIB_CHACHA20POLY1305` 无法
+提供该实现。若没有匹配的算法，OpenSSL 继续使用协商好的套件在用户态发送。
+启用内核 AEAD 模板后仍按内核原有规则加载。
+
 与 H.265 并发时保持独立的 DMA 输入输出、完整计数器和已验证的引擎参数。
 使用 `coherent_buffers=1 cached_data=1 ctr_explicit_counters=1 read_burst=16
 write_burst=6 poll_interval_us=1` 和 `ctr_chain=0 rtos_ghash=0`。

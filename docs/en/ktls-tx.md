@@ -135,6 +135,14 @@ the CPU gathers plaintext into separate storage. The C906 computes GHASH.
 New connections use normal kernel `gcm(aes)` selection if the board provider
 is unavailable.
 
+When ChaCha20-Poly1305 is negotiated on an SG2002 kernel built without
+`CONFIG_CRYPTO_CHACHA20POLY1305`, TX checks only registered AEAD
+implementations to avoid loading missing modules on every connection.
+`CONFIG_CRYPTO_LIB_CHACHA20POLY1305` alone does not register the AEAD.
+If no implementation matches, OpenSSL sends in userspace with the
+negotiated suite. Kernels built with the AEAD template retain normal
+module loading.
+
 For concurrent H.265, keep separate DMA inputs and outputs, complete counters
 and the validated engine parameters. Use
 `coherent_buffers=1 cached_data=1 ctr_explicit_counters=1 read_burst=16

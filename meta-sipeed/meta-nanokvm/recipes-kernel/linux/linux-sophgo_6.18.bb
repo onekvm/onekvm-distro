@@ -40,6 +40,7 @@ SRC_URI += " \
     file://0015-crypto-cvitek-overlap-ctr-gather.patch \
     file://0016-tls-align-private-aes-gcm-ciphertext.patch \
     file://0017-crypto-cvitek-fill-complete-counters-in-runs.patch \
+    file://0018-tls-avoid-absent-rfc7539-template-probes.patch \
 "
 B = "${WORKDIR}/build"
 
