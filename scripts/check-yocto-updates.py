@@ -151,6 +151,37 @@ def check(path: Path = BASE_FILE) -> dict[str, object]:
     return {"pins": pins, "series": series, "latest_tag": latest_tag, "updates": updates, "update": changed}
 
 
+COMPARE_URLS = {
+    "bitbake": "https://github.com/openembedded/bitbake/compare",
+    "openembedded-core": "https://github.com/openembedded/openembedded-core/compare",
+    "meta-openembedded": "https://github.com/openembedded/meta-openembedded/compare",
+    "meta-rauc": "https://github.com/rauc/meta-rauc/compare",
+}
+RELEASE_NOTES_URL = "https://docs.yoctoproject.org/migration-guides/release-notes-{version}.html"
+
+
+def changelog_links(result: dict[str, object]) -> list[str]:
+    """Link the upstream changes for every repository whose pin moves."""
+    pins = result["pins"]
+    updates = result["updates"]
+    links: list[str] = []
+    for repo in ("bitbake", "openembedded-core"):
+        current_tag = pins[repo].get("tag", "")
+        latest_tag = updates[repo]["tag"]
+        if current_tag != latest_tag:
+            version = latest_tag.removeprefix("yocto-")
+            links.append(f"- `{repo}` release notes: {RELEASE_NOTES_URL.format(version=version)}")
+            links.append(
+                f"- `{repo}` changes: {COMPARE_URLS[repo]}/{current_tag}...{latest_tag}"
+            )
+    for repo in ("meta-openembedded", "meta-rauc"):
+        current = pins[repo]["commit"]
+        latest = updates[repo]["commit"]
+        if current != latest:
+            links.append(f"- `{repo}` changes: {COMPARE_URLS[repo]}/{current}...{latest}")
+    return links
+
+
 def _write_outputs(result: dict[str, object]) -> str:
     pins = result["pins"]
     updates = result["updates"]
@@ -158,6 +189,9 @@ def _write_outputs(result: dict[str, object]) -> str:
     for repo, values in updates.items():
         for key, latest in values.items():
             lines.append(f"| `{repo}` | `{key}` | `{pins[repo].get(key, '')}` | `{latest}` |")
+    links = changelog_links(result)
+    if links:
+        lines += ["", "Upstream changes:", ""] + links
     summary = "\n".join(lines) + "\n"
     output_file = os.environ.get("GITHUB_OUTPUT")
     if output_file:
