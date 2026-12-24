@@ -1,0 +1,617 @@
+From: OneKVM
+Subject: [PATCH] crypto: rockchip: reuse the RV1106 GCM engine for kTLS TX
+
+Register a private Crypto API implementation only when the hardware
+advertises GCM. Serialize both transports and removal without holding
+the engine lock across userspace copies. Keep distinct buffers,
+verify reset before reuse and quarantine the device on reset timeout.
+Use standard kernel GCM for short, non-sleepable or unsupported requests
+and decryption. Report hardware errors to the caller without retry.
+
+Use a cacheable DMA destination for kTLS requests of at least 2 KiB.
+Synchronize DMA ownership in both directions. Keep the coherent
+destination for smaller requests, allocation failure and SRTP.
+Report the cached subset of successful DMA calls separately.
+
+Upstream-Status: Inappropriate [OneKVM hardware support]
+---
+diff --git a/drivers/crypto/rockchip/rk_crypto_v3.c b/drivers/crypto/rockchip/rk_crypto_v3.c
+--- a/drivers/crypto/rockchip/rk_crypto_v3.c
++++ b/drivers/crypto/rockchip/rk_crypto_v3.c
+@@ -1,14 +1,14 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * Rockchip Crypto Engine v3 — AES-GCM + OneKVM SRTP TX offload.
++ * Rockchip Crypto Engine v3 — AES-GCM + OneKVM SRTP and kTLS TX offload.
+  *
+  * Register map and LLI programming come from the vendor 5.10 rkcrypto
+- * driver (rk_crypto_v2_reg.h / rk_crypto_v3_skcipher.c). This is a 6.18
+- * port that only implements AES-GCM encrypt for SRTP, not the full
+- * SM4/RSA/hash stack.
++ * driver (rk_crypto_v2_reg.h / rk_crypto_v3_skcipher.c). This 6.18
++ * port exposes the AES-GCM encryption path used by both transports.
+  */
+ 
+ #include <crypto/aes.h>
++#include <crypto/internal/aead.h>
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+@@ -25,6 +25,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/reset.h>
++#include <linux/scatterlist.h>
+ #include <linux/slab.h>
+ #include <linux/uaccess.h>
+ 
+@@ -133,7 +134,8 @@
+ 	struct clk_bulk_data clks[4];
+ 	int nclks;
+ 	struct reset_control *rst;
+-	struct mutex lock;
++	bool tls_registered;
++	bool disabled;
+ 	struct crypto_lli_desc *lli;
+ 	dma_addr_t lli_dma;
+ 	u8 *aad;
+@@ -142,14 +144,22 @@
+ 	dma_addr_t src_dma;
+ 	u8 *dst;
+ 	dma_addr_t dst_dma;
++	u8 *tls_dst;
++	dma_addr_t tls_dst_dma;
+ };
+ 
+ struct offload_ctx {
++	/* Keep the key stable for the entire ioctl, including a batch. */
++	struct mutex lock;
+ 	u8 key[32];
+ 	unsigned int key_len;
+ };
+ 
+ static struct rk_ce *g_ce;
++/* The misc device and kTLS share one engine. Hold this lock through the
++ * last register and buffer access, including during device removal.
++ */
++static DEFINE_MUTEX(ce_lock);
+ static atomic64_t offload_tx_packets = ATOMIC64_INIT(0);
+ static atomic64_t offload_tx_bytes = ATOMIC64_INIT(0);
+ static atomic64_t offload_tx_errors = ATOMIC64_INIT(0);
+@@ -200,7 +210,7 @@
+ 		word2byte_be(ce_read(ce, base), data + i * 4);
+ }
+ 
+-static void ce_reset(struct rk_ce *ce)
++static int ce_reset(struct rk_ce *ce)
+ {
+ 	u32 st;
+ 	int i;
+@@ -212,10 +222,32 @@
+ 			break;
+ 		cpu_relax();
+ 	}
++	if (i == 1000) {
++		/* Never republish a buffer after an unconfirmed reset. */
++		ce->disabled = true;
++		if (ce->rst)
++			reset_control_assert(ce->rst);
++		dev_err(ce->dev, "CE reset timed out, offload disabled\n");
++		return -ETIMEDOUT;
++	}
+ 	ce_write(ce, CE_BC_CTL, CE_WRITE_MASK_ALL);
+ 	st = ce_read(ce, CE_DMA_INT_ST);
+ 	if (st)
+ 		ce_write(ce, CE_DMA_INT_ST, st);
++	return 0;
++}
++
++static void ce_clear(struct rk_ce *ce, unsigned int aad, unsigned int len,
++		     u8 *dst)
++{
++	/* On an error ce_gcm_run drains or quarantines the engine first. */
++	if (ce->disabled)
++		return;
++	memzero_explicit(ce->src, len);
++	memzero_explicit(dst, len);
++	memzero_explicit(ce->aad, aad);
++	ce_write_be(ce, CE_CH0_KEY_0, (const u8[AES_MAX_KEY_SIZE]) {},
++		    AES_MAX_KEY_SIZE);
+ }
+ 
+ static int ce_poll_done(struct rk_ce *ce)
+@@ -239,9 +271,10 @@
+ 	return -ETIMEDOUT;
+ }
+ 
+-static int ce_gcm_encrypt(struct rk_ce *ce, const u8 *key, unsigned int key_len,
+-			  const u8 *iv, const u8 *aad, u32 aad_len,
+-			  const u8 *src, u32 data_len, u8 *dst, u8 *tag)
++/* Caller holds ce_lock and has populated ce->aad and ce->src. */
++static int ce_gcm_run(struct rk_ce *ce, const u8 *key, unsigned int key_len,
++		      const u8 *iv, u32 aad_len, u32 data_len, u8 *tag,
++		      dma_addr_t dst_dma)
+ {
+ 	struct crypto_lli_desc *lli_aad = &ce->lli[0];
+ 	struct crypto_lli_desc *lli_data = &ce->lli[1];
+@@ -262,7 +295,6 @@
+ 	else
+ 		return -EINVAL;
+ 
+-	ce_reset(ce);
+ 	ce_write_be(ce, CE_CH0_KEY_0, key, key_len);
+ 	ce_write_be(ce, CE_CH0_IV_0, iv, ONEKVM_OFFLOAD_GCM_IV);
+ 	ce_write(ce, CE_CH0_IV_LEN_0, ONEKVM_OFFLOAD_GCM_IV);
+@@ -271,10 +303,6 @@
+ 	ce_write(ce, CE_CH0_AAD_LEN_0, aad_len);
+ 	ce_write(ce, CE_CH0_AAD_LEN_0 + 4, 0);
+ 
+-	if (aad_len)
+-		memcpy(ce->aad, aad, aad_len);
+-	memcpy(ce->src, src, data_len);
+-
+ 	memset(lli_aad, 0, sizeof(*lli_aad) * 2);
+ 	if (aad_len) {
+ 		lli_aad->src_addr = (u32)ce->aad_dma;
+@@ -291,7 +319,7 @@
+ 	}
+ 	lli_data->src_addr = (u32)ce->src_dma;
+ 	lli_data->src_len = data_len;
+-	lli_data->dst_addr = (u32)ce->dst_dma;
++	lli_data->dst_addr = (u32)dst_dma;
+ 	lli_data->dst_len = data_len;
+ 	lli_data->dma_ctrl = LLI_DMA_CTRL_DST_DONE | LLI_DMA_CTRL_LAST;
+ 
+@@ -318,12 +346,278 @@
+ 	}
+ 	ce_read_be(ce, CE_CH0_TAG_0, tag, ONEKVM_OFFLOAD_GCM_TAG);
+ 	dma_rmb();
+-	memcpy(dst, ce->dst, data_len);
+ out:
+ 	ce_write(ce, CE_BC_CTL, CE_WRITE_MASK_ALL);
++	if (error)
++		ce_reset(ce);
+ 	return error;
+ }
+ 
++static int ce_gcm_encrypt(const u8 *key, unsigned int key_len,
++			  const u8 *iv, const u8 *aad, u32 aad_len,
++			  const u8 *src, u32 data_len, u8 *dst, u8 *tag)
++{
++	struct rk_ce *ce;
++	int ret;
++
++	if (!data_len || data_len > ONEKVM_OFFLOAD_MAX_INPUT ||
++	    aad_len > ONEKVM_OFFLOAD_MAX_AAD)
++		return -EINVAL;
++	guard(mutex)(&ce_lock);
++	ce = g_ce;
++	if (!ce || ce->disabled)
++		return -ENODEV;
++	ret = ce_reset(ce);
++	if (ret)
++		return ret;
++	if (aad_len)
++		memcpy(ce->aad, aad, aad_len);
++	memcpy(ce->src, src, data_len);
++	ret = ce_gcm_run(ce, key, key_len, iv, aad_len, data_len, tag,
++			 ce->dst_dma);
++	if (!ret)
++		memcpy(dst, ce->dst, data_len);
++	ce_clear(ce, aad_len, data_len, ce->dst);
++	return ret;
++}
++
++#if IS_ENABLED(CONFIG_TLS)
++/*
++ * Private kTLS TX provider. Never change gcm(aes) selection for SRTP, IPsec
++ * or receivers. Use the normal synchronous GCM transform for other requests.
++ */
++struct ce_tls_ctx {
++	struct crypto_aead *fallback;
++	u8 key[AES_MAX_KEY_SIZE];
++	unsigned int keylen;
++};
++
++/* A TLS 1.3 record includes its inner content type in cryptlen. */
++#define CE_TLS_CACHED_MIN	2048U
++
++static atomic64_t ktls_coherent_calls;
++static atomic64_t ktls_cached_calls;
++static atomic64_t ktls_sw_calls;
++static atomic64_t ktls_errors;
++static unsigned int ktls_dma_min = 1;
++module_param(ktls_dma_min, uint, 0444);
++MODULE_PARM_DESC(ktls_dma_min, "Minimum AEAD cryptlen in bytes for kTLS AES-GCM DMA");
++
++static int ce_tls_init(struct crypto_aead *tfm)
++{
++	struct ce_tls_ctx *ctx = crypto_aead_ctx(tfm);
++
++	ctx->fallback = crypto_alloc_aead("gcm(aes)", 0,
++					  CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK);
++	if (IS_ERR(ctx->fallback))
++		return PTR_ERR(ctx->fallback);
++	crypto_aead_set_reqsize(tfm, sizeof(struct aead_request) +
++				crypto_aead_reqsize(ctx->fallback));
++	return 0;
++}
++
++static void ce_tls_exit(struct crypto_aead *tfm)
++{
++	struct ce_tls_ctx *ctx = crypto_aead_ctx(tfm);
++
++	crypto_free_aead(ctx->fallback);
++	memzero_explicit(ctx, sizeof(*ctx));
++}
++
++static int ce_tls_setkey(struct crypto_aead *tfm, const u8 *key,
++			 unsigned int keylen)
++{
++	struct ce_tls_ctx *ctx = crypto_aead_ctx(tfm);
++	int ret;
++
++	if (keylen != AES_KEYSIZE_128 && keylen != AES_KEYSIZE_192 &&
++	    keylen != AES_KEYSIZE_256)
++		return -EINVAL;
++	ret = crypto_aead_setkey(ctx->fallback, key, keylen);
++	if (ret)
++		return ret;
++	memzero_explicit(ctx->key, sizeof(ctx->key));
++	memcpy(ctx->key, key, keylen);
++	ctx->keylen = keylen;
++	return 0;
++}
++
++static int ce_tls_setauthsize(struct crypto_aead *tfm, unsigned int authsize)
++{
++	struct ce_tls_ctx *ctx = crypto_aead_ctx(tfm);
++
++	return crypto_aead_setauthsize(ctx->fallback, authsize);
++}
++
++static int ce_tls_software(struct aead_request *req, bool encrypt)
++{
++	struct ce_tls_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
++	struct aead_request *subreq = aead_request_ctx(req);
++
++	atomic64_inc(&ktls_sw_calls);
++	aead_request_set_tfm(subreq, ctx->fallback);
++	aead_request_set_callback(subreq, req->base.flags, NULL, NULL);
++	aead_request_set_ad(subreq, req->assoclen);
++	aead_request_set_crypt(subreq, req->src, req->dst, req->cryptlen, req->iv);
++	return encrypt ? crypto_aead_encrypt(subreq) : crypto_aead_decrypt(subreq);
++}
++
++static int ce_tls_decrypt(struct aead_request *req)
++{
++	return ce_tls_software(req, false);
++}
++
++static void ce_free_tls_dst(void *data)
++{
++	struct rk_ce *ce = data;
++
++	dma_free_noncoherent(ce->dev, ONEKVM_OFFLOAD_MAX_INPUT, ce->tls_dst,
++			     ce->tls_dst_dma, DMA_BIDIRECTIONAL);
++}
++
++static void ce_alloc_tls_dst(struct rk_ce *ce)
++{
++	/* Reads from coherent memory are slow on RV1106. A separate
++	 * cached buffer is optional, so the SRTP buffers remain usable
++	 * even if this allocation fails.
++	 */
++	if (!IS_ALIGNED(ONEKVM_OFFLOAD_MAX_INPUT, dma_get_cache_alignment()))
++		return;
++	ce->tls_dst = dma_alloc_noncoherent(ce->dev, ONEKVM_OFFLOAD_MAX_INPUT,
++					    &ce->tls_dst_dma, DMA_BIDIRECTIONAL,
++					    GFP_KERNEL | __GFP_NOWARN);
++	if (!ce->tls_dst)
++		return;
++	if (devm_add_action_or_reset(ce->dev, ce_free_tls_dst, ce))
++		ce->tls_dst = NULL;
++}
++
++static int ce_tls_encrypt(struct aead_request *req)
++{
++	struct crypto_aead *tfm = crypto_aead_reqtfm(req);
++	struct ce_tls_ctx *ctx = crypto_aead_ctx(tfm);
++	u32 aad = req->assoclen, len = req->cryptlen;
++	u8 tag[ONEKVM_OFFLOAD_GCM_TAG];
++	struct rk_ce *ce;
++	unsigned int sync_len = 0;
++	dma_addr_t dst_dma;
++	u8 *dst;
++	int ns, nd, ret;
++
++	if (!(req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP) || !len ||
++	    len < ktls_dma_min || len > ONEKVM_OFFLOAD_MAX_INPUT ||
++	    aad > ONEKVM_OFFLOAD_MAX_AAD ||
++	    crypto_aead_authsize(tfm) != sizeof(tag))
++		return ce_tls_software(req, true);
++
++	ns = sg_nents_for_len(req->src, aad + len);
++	nd = sg_nents_for_len(req->dst, aad + len + sizeof(tag));
++	if (ns < 0 || nd < 0)
++		return -EINVAL;
++
++	/* Serialize access to the engine and its buffers with SRTP and
++	 * device removal.
++	 */
++	mutex_lock(&ce_lock);
++	ce = g_ce;
++	if (!ce || ce->disabled) {
++		mutex_unlock(&ce_lock);
++		return ce_tls_software(req, true);
++	}
++
++	dst = ce->dst;
++	dst_dma = ce->dst_dma;
++	ret = ce_reset(ce);
++	if (ret)
++		goto out;
++	ret = -EFAULT;
++	if (sg_copy_to_buffer(req->src, ns, ce->aad, aad) != aad ||
++	    sg_pcopy_to_buffer(req->src, ns, ce->src, len, aad) != len)
++		goto out;
++
++	if (ce->tls_dst && len >= CE_TLS_CACHED_MIN) {
++		dst = ce->tls_dst;
++		dst_dma = ce->tls_dst_dma;
++		/* CPU also writes during cleanup, hence BIDIRECTIONAL. */
++		sync_len = ALIGN(len, dma_get_cache_alignment());
++		dma_sync_single_for_device(ce->dev, dst_dma, sync_len,
++					   DMA_BIDIRECTIONAL);
++	}
++	ret = ce_gcm_run(ce, ctx->key, ctx->keylen, req->iv, aad, len, tag,
++			 dst_dma);
++	if (sync_len && !ce->disabled)
++		dma_sync_single_for_cpu(ce->dev, dst_dma, sync_len,
++					DMA_BIDIRECTIONAL);
++	if (ret)
++		goto out;
++	if (sg_pcopy_from_buffer(req->dst, nd, dst, len, aad) != len ||
++	    sg_pcopy_from_buffer(req->dst, nd, tag, sizeof(tag),
++				 aad + len) != sizeof(tag))
++		ret = -EFAULT;
++out:
++	memzero_explicit(tag, sizeof(tag));
++	ce_clear(ce, aad, len, dst);
++	mutex_unlock(&ce_lock);
++	/* Never retry a record after committing to DMA. */
++	if (ret)
++		atomic64_inc(&ktls_errors);
++	else
++		atomic64_inc(sync_len ? &ktls_cached_calls : &ktls_coherent_calls);
++	return ret;
++}
++
++static struct aead_alg ce_tls_alg = {
++	.base = {
++		.cra_name = "gcm(onekvm)",
++		.cra_driver_name = "gcm-rv1106-tls",
++		.cra_flags = CRYPTO_ALG_KERN_DRIVER_ONLY | CRYPTO_ALG_NEED_FALLBACK |
++			     CRYPTO_ALG_DUP_FIRST,
++		.cra_priority = 300,
++		.cra_blocksize = 1,
++		.cra_ctxsize = sizeof(struct ce_tls_ctx),
++		.cra_module = THIS_MODULE,
++	},
++	.ivsize = ONEKVM_OFFLOAD_GCM_IV,
++	.maxauthsize = ONEKVM_OFFLOAD_GCM_TAG,
++	.chunksize = AES_BLOCK_SIZE,
++	.init = ce_tls_init,
++	.exit = ce_tls_exit,
++	.setkey = ce_tls_setkey,
++	.setauthsize = ce_tls_setauthsize,
++	.encrypt = ce_tls_encrypt,
++	.decrypt = ce_tls_decrypt,
++};
++
++static ssize_t ktls_dma_calls_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%lld\n", atomic64_read(&ktls_coherent_calls) +
++			  atomic64_read(&ktls_cached_calls));
++}
++static DEVICE_ATTR_RO(ktls_dma_calls);
++
++static ssize_t ktls_cached_calls_show(struct device *dev,
++				      struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%lld\n", atomic64_read(&ktls_cached_calls));
++}
++static DEVICE_ATTR_RO(ktls_cached_calls);
++
++static ssize_t ktls_sw_calls_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%lld\n", atomic64_read(&ktls_sw_calls));
++}
++static DEVICE_ATTR_RO(ktls_sw_calls);
++
++static ssize_t ktls_errors_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%lld\n", atomic64_read(&ktls_errors));
++}
++static DEVICE_ATTR_RO(ktls_errors);
++#endif
++
+ static int offload_validate(const struct onekvm_offload_encrypt_request *req)
+ {
+ 	if (req->version != ONEKVM_OFFLOAD_ABI || req->flags)
+@@ -339,7 +633,7 @@
+ 	return 0;
+ }
+ 
+-static int offload_encrypt_one(struct rk_ce *ce, struct offload_ctx *ctx,
++static int offload_encrypt_one(struct offload_ctx *ctx,
+ 			       struct onekvm_offload_encrypt_request *req)
+ {
+ 	u8 *aad = NULL, *src, *dst, tag[ONEKVM_OFFLOAD_GCM_TAG];
+@@ -368,7 +662,7 @@
+ 		goto free_aad;
+ 	}
+ 
+-	error = ce_gcm_encrypt(ce, ctx->key, ctx->key_len, req->iv,
++	error = ce_gcm_encrypt(ctx->key, ctx->key_len, req->iv,
+ 			       aad, req->aad_len, src, req->data_len, dst, tag);
+ 	if (!error) {
+ 		if (copy_to_user((void __user *)(uintptr_t)req->dst_ptr, dst,
+@@ -400,13 +694,14 @@
+ 	    (cfg.key_len != 16 && cfg.key_len != 24 && cfg.key_len != 32) ||
+ 	    cfg.auth_size != ONEKVM_OFFLOAD_GCM_TAG)
+ 		return -EINVAL;
++	memzero_explicit(ctx->key, sizeof(ctx->key));
+ 	memcpy(ctx->key, cfg.key, cfg.key_len);
+ 	ctx->key_len = cfg.key_len;
+ 	memzero_explicit(cfg.key, sizeof(cfg.key));
+ 	return 0;
+ }
+ 
+-static long offload_encrypt(struct rk_ce *ce, struct offload_ctx *ctx,
++static long offload_encrypt(struct offload_ctx *ctx,
+ 			    void __user *arg)
+ {
+ 	struct onekvm_offload_encrypt_request req;
+@@ -415,14 +710,12 @@
+ 
+ 	if (copy_from_user(&req, arg, sizeof(req)))
+ 		return -EFAULT;
+-	mutex_lock(&ce->lock);
+-	error = offload_encrypt_one(ce, ctx, &req);
+-	mutex_unlock(&ce->lock);
++	error = offload_encrypt_one(ctx, &req);
+ 	atomic64_add(ktime_get_ns() - started, &offload_crypto_ns);
+ 	return error;
+ }
+ 
+-static long offload_encrypt_batch(struct rk_ce *ce, struct offload_ctx *ctx,
++static long offload_encrypt_batch(struct offload_ctx *ctx,
+ 				  void __user *arg)
+ {
+ 	struct onekvm_offload_batch_request batch;
+@@ -442,14 +735,12 @@
+ 	if (IS_ERR(reqs))
+ 		return PTR_ERR(reqs);
+ 
+-	mutex_lock(&ce->lock);
+ 	for (i = 0; i < batch.count; i++) {
+-		error = offload_encrypt_one(ce, ctx, &reqs[i]);
++		error = offload_encrypt_one(ctx, &reqs[i]);
+ 		if (error)
+ 			break;
+ 		batch.completed++;
+ 	}
+-	mutex_unlock(&ce->lock);
+ 	atomic64_inc(&offload_batch_calls);
+ 	atomic64_add(ktime_get_ns() - started, &offload_crypto_ns);
+ 	kfree_sensitive(reqs);
+@@ -461,23 +752,21 @@
+ static long offload_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+ 	struct offload_ctx *ctx = file->private_data;
+-	struct rk_ce *ce = g_ce;
+ 	void __user *uarg = (void __user *)arg;
+ 	long result;
+ 
+-	if (!ce)
+-		return -ENODEV;
++	guard(mutex)(&ctx->lock);
+ 	switch (cmd) {
+ 	case ONEKVM_OFFLOAD_SET_KEY:
+ 		result = offload_set_key(ctx, uarg);
+ 		break;
+ 	case ONEKVM_OFFLOAD_ENCRYPT:
+-		result = offload_encrypt(ce, ctx, uarg);
++		result = offload_encrypt(ctx, uarg);
+ 		if (result)
+ 			atomic64_inc(&offload_tx_errors);
+ 		break;
+ 	case ONEKVM_OFFLOAD_ENCRYPT_BATCH:
+-		result = offload_encrypt_batch(ce, ctx, uarg);
++		result = offload_encrypt_batch(ctx, uarg);
+ 		if (result)
+ 			atomic64_inc(&offload_tx_errors);
+ 		break;
+@@ -494,6 +783,7 @@
+ 
+ 	if (!ctx)
+ 		return -ENOMEM;
++	mutex_init(&ctx->lock);
+ 	file->private_data = ctx;
+ 	return 0;
+ }
+@@ -561,6 +851,12 @@
+ 	&dev_attr_tx_bytes.attr,
+ 	&dev_attr_tx_errors.attr,
+ 	&dev_attr_crypto_ns.attr,
++#if IS_ENABLED(CONFIG_TLS)
++	&dev_attr_ktls_dma_calls.attr,
++	&dev_attr_ktls_cached_calls.attr,
++	&dev_attr_ktls_sw_calls.attr,
++	&dev_attr_ktls_errors.attr,
++#endif
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(offload);
+@@ -576,7 +872,6 @@
+ 	if (!ce)
+ 		return -ENOMEM;
+ 	ce->dev = dev;
+-	mutex_init(&ce->lock);
+ 	ce->reg = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(ce->reg))
+ 		return PTR_ERR(ce->reg);
+@@ -626,13 +921,28 @@
+ 	if (!(aes_ver & CE_GCM_FLAG))
+ 		dev_warn(dev, "AES_VERSION 0x%x has no GCM flag\n", aes_ver);
+ 
++#if IS_ENABLED(CONFIG_TLS)
++	if (aes_ver & CE_GCM_FLAG)
++		ce_alloc_tls_dst(ce);
++#endif
+ 	offload_dev.groups = offload_groups;
+ 	error = misc_register(&offload_dev);
+ 	if (error)
+ 		goto disable_clk;
+ 
+ 	platform_set_drvdata(pdev, ce);
++	mutex_lock(&ce_lock);
+ 	g_ce = ce;
++	mutex_unlock(&ce_lock);
++#if IS_ENABLED(CONFIG_TLS)
++	if (aes_ver & CE_GCM_FLAG) {
++		error = crypto_register_aead(&ce_tls_alg);
++		if (error)
++			dev_warn(dev, "kTLS AES-GCM unavailable: %d\n", error);
++		else
++			ce->tls_registered = true;
++	}
++#endif
+ 	dev_info(dev, "CE v3 AES-GCM offload aes_ver=0x%x\n", aes_ver);
+ 	return 0;
+ 
+@@ -645,7 +955,13 @@
+ {
+ 	struct rk_ce *ce = platform_get_drvdata(pdev);
+ 
++	mutex_lock(&ce_lock);
+ 	g_ce = NULL;
++	mutex_unlock(&ce_lock);
++#if IS_ENABLED(CONFIG_TLS)
++	if (ce->tls_registered)
++		crypto_unregister_aead(&ce_tls_alg);
++#endif
+ 	misc_deregister(&offload_dev);
+ 	clk_bulk_disable_unprepare(ce->nclks, ce->clks);
+ }
+@@ -667,5 +983,5 @@
+ module_platform_driver(rk_ce_driver);
+ 
+ MODULE_LICENSE("GPL");
+-MODULE_DESCRIPTION("Rockchip Crypto Engine v3 AES-GCM / OneKVM SRTP offload");
++MODULE_DESCRIPTION("Rockchip Crypto Engine v3 AES-GCM / OneKVM SRTP and kTLS TX offload");
+ MODULE_AUTHOR("OneKVM");

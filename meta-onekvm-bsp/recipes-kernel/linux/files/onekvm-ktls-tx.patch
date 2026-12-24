@@ -1,0 +1,57 @@
+From: OneKVM
+Subject: [PATCH] tls: prefer private AES-GCM transmit providers when available
+
+Keep TLS sequencing, framing and key updates in the normal TLS record
+layer. Opt in only on TX, only for AES-GCM, and only when a board driver
+has registered a matching provider. Keep ordinary algorithm selection
+for RX and for other kernel consumers. Avoid per-record algorithm lookups.
+
+Upstream-Status: Inappropriate [OneKVM hardware support]
+---
+diff --git a/include/net/tls.h b/include/net/tls.h
+--- a/include/net/tls.h
++++ b/include/net/tls.h
+@@ -100,6 +100,7 @@
+ 	struct list_head tx_list;
+ 	atomic_t encrypt_pending;
+ 	u8 async_capable:1;
++	u8 onekvm_tx:1;
+ 
+ #define BIT_TX_SCHEDULED	0
+ #define BIT_TX_CLOSING		1
+diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
+--- a/net/tls/tls_sw.c
++++ b/net/tls/tls_sw.c
+@@ -579,7 +579,11 @@
+ 			       rec->sg_aead_out,
+ 			       data_len, rec->iv_data);
+ 
+-	aead_request_set_callback(aead_req, CRYPTO_TFM_REQ_MAY_BACKLOG,
++	/* The private synchronous provider serializes access to the same
++	 * hardware as video. TX runs in the socket owner under lock_sock().
++	 */
++	aead_request_set_callback(aead_req, CRYPTO_TFM_REQ_MAY_BACKLOG |
++				  (ctx->onekvm_tx ? CRYPTO_TFM_REQ_MAY_SLEEP : 0),
+ 				  tls_encrypt_done, rec);
+ 
+ 	/* Add the record in tx_list */
+@@ -2925,7 +2929,18 @@
+ 	rec_seq = crypto_info_rec_seq(src_crypto_info, cipher_desc);
+ 
+ 	if (!*aead) {
+-		*aead = crypto_alloc_aead(cipher_desc->cipher_name, 0, 0);
++		/* SG2002 supplies CTR for the standard GCM template. RV1106
++		 * supplies GCM directly. Neither overrides gcm(aes) globally.
++		 */
++		if (tx && !strcmp(cipher_desc->cipher_name, "gcm(aes)") &&
++		    (crypto_has_alg("ctr(onekvm)", CRYPTO_ALG_TYPE_SKCIPHER,
++				    CRYPTO_ALG_TYPE_MASK | CRYPTO_NOLOAD) ||
++		     crypto_has_aead("gcm(onekvm)", 0, CRYPTO_NOLOAD))) {
++			*aead = crypto_alloc_aead("gcm(onekvm)", 0, 0);
++			sw_ctx_tx->onekvm_tx = !IS_ERR(*aead);
++		}
++		if (IS_ERR_OR_NULL(*aead))
++			*aead = crypto_alloc_aead(cipher_desc->cipher_name, 0, 0);
+ 		if (IS_ERR(*aead)) {
+ 			rc = PTR_ERR(*aead);
+ 			*aead = NULL;

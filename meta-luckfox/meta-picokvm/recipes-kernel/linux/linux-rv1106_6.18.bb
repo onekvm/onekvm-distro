@@ -6,9 +6,12 @@ require recipes-kernel/linux/linux-onekvm-mainline.inc
 COMPATIBLE_MACHINE = "^onekvm-picokvm$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
+require recipes-kernel/linux/onekvm-ktls-tx.inc
+
 SRC_URI += " \
     file://0002-linux-rv1106-platform-support.patch \
     file://0003-media-rockchip-kmpp.patch \
+    file://0004-crypto-rockchip-gcm-for-ktls-tx.patch \
     file://onekvm-picokvm-nfs.cfg \
 "
 
