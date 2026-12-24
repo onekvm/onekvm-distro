@@ -90,6 +90,14 @@ and SRTP hardware requests return an error.
 
 ## Verifying the active path
 
+Copy the [counter script](../../scripts/measure-ktls-tx.sh) to the device
+and run `sh measure-ktls-tx.sh 10`. At the prompt, start a new HTTPS
+connection on another host and download a large file. The script reads
+counters and reports deltas after 10 seconds. A connection that closes
+during this interval can leave the `TlsCurrTxSw` delta at zero. Check the
+cumulative `TlsTxSw` and DMA counts too. Missing counters are reported as
+`unavailable`.
+
 Sample before a transfer, while the connection is live and after it closes
 in an exclusive test window. Driver counters are system-wide. Use differences
 within a single boot. For large AES-GCM transfers, verify that

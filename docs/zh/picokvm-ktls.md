@@ -69,6 +69,12 @@ SRTP 的 `/dev/onekvm-crypto-offload` 保持 root `0600`。同一文件描述符
 
 ## 核实实际路径
 
+将[计数脚本](../../scripts/measure-ktls-tx.sh)复制到设备后，运行
+`sh measure-ktls-tx.sh 10`。看到开始提示后，在另一台主机上新建 HTTPS 连接并下载
+大文件。脚本只读取计数，10 秒后打印差值。若连接在采样结束前已关闭，
+`TlsCurrTxSw` 的差值可能为零，此时检查累计的 `TlsTxSw` 和 DMA 计数。
+未提供计数的设备会显示 `unavailable`。
+
 在独占测试窗口内，传输前、连接存活期间和结束后分别采样。驱动计数是整机累计值，
 应取同一次启动中的差值。发送大块 AES-GCM 数据时，确认 `TlsCurrTxSw` 在连接期间
 增加、`ktls_dma_calls` 随传输增长，且 `ktls_errors` 没有增加。要核实可缓存路径，
