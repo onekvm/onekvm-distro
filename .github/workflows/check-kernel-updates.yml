@@ -48,9 +48,11 @@ jobs:
           persist-credentials: false
 
       - name: Update the Linux LTS pin
+        id: update
         run: python3 scripts/check-kernel-updates.py --update
 
       - name: Open or update the Linux LTS pull request
+        if: steps.update.outputs.update == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ github.token }}

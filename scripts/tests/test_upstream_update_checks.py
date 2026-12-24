@@ -1,5 +1,7 @@
 import importlib.util
+import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -91,16 +93,61 @@ class UpstreamUpdateTests(unittest.TestCase):
             self.assertTrue(result["update"])
             self.assertEqual(result["sha256"], "b" * 64)
 
-    def test_kernel_check_retries_a_stale_checksum_list_and_requires_a_match(self):
+    def test_kernel_check_retries_a_stale_checksum_list(self):
         releases = json.dumps({"releases": [{"version": "6.18.68"}]})
-        stale = "a" * 64 + "  linux-6.18.67.tar.xz\n"
+        stale = "a" * 64 + "  linux-6.18.66.tar.xz\n"
         fresh = "b" * 64 + "  linux-6.18.68.tar.xz\n"
         with mock.patch.object(kernel, "parse_kernel_pin", return_value=("6.18.67", "a" * 64)):
             with mock.patch.object(kernel, "fetch_text", side_effect=[releases, stale, fresh]) as fetch:
                 self.assertEqual(kernel.check()["sha256"], "b" * 64)
                 fetch.assert_called_with(kernel.CHECKSUMS_FALLBACK_URL)
-            with mock.patch.object(kernel, "fetch_text", side_effect=[releases, stale, stale]):
-                with self.assertRaisesRegex(kernel.UpdateCheckError, "is missing"):
+
+    def test_pending_kernel_checksum_skips_check_and_update(self):
+        releases = json.dumps({"releases": [{"version": "6.18.71"}]})
+        stale = "a" * 64 + "  linux-6.18.70.tar.xz\n"
+        for command in ("--check", "--update"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                summary = Path(directory) / "summary"
+                env = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
+                with (
+                    mock.patch.dict(os.environ, env),
+                    mock.patch.object(kernel, "parse_kernel_pin", return_value=("6.18.70", "a" * 64)),
+                    mock.patch.object(kernel, "fetch_text", side_effect=[releases, stale, stale]),
+                    mock.patch.object(kernel, "update_kernel_file") as write_pin,
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                ):
+                    self.assertEqual(kernel.main([command]), 0)
+                write_pin.assert_not_called()
+                self.assertEqual(output.read_text().splitlines(),
+                                 ["update=false", "current=6.18.70", "latest=6.18.71", "sha256="])
+                self.assertIn("Skipped", stdout.getvalue())
+                self.assertIn("linux-6.18.71.tar.xz", summary.read_text())
+
+    def test_kernel_check_does_not_skip_invalid_checksums_or_fetch_errors(self):
+        releases = json.dumps({"releases": [{"version": "6.18.71"}]})
+        stale = "a" * 64 + "  linux-6.18.70.tar.xz\n"
+        invalid = stale + "bad  linux-6.18.71.tar.xz\n"
+        changed = "b" * 64 + "  linux-6.18.70.tar.xz\n"
+        for response in (invalid, changed, "<html>unavailable</html>", "", TimeoutError()):
+            with (
+                self.subTest(response=response),
+                mock.patch.object(kernel, "parse_kernel_pin", return_value=("6.18.70", "a" * 64)),
+                mock.patch.object(kernel, "fetch_text", side_effect=[releases, stale, response]),
+            ):
+                with self.assertRaises((kernel.UpdateCheckError, TimeoutError)):
+                    kernel.check()
+
+    def test_current_kernel_still_requires_the_pinned_checksum(self):
+        releases = json.dumps({"releases": [{"version": "6.18.70"}]})
+        older = "b" * 64 + "  linux-6.18.69.tar.xz\n"
+        changed = "b" * 64 + "  linux-6.18.70.tar.xz\n"
+        with mock.patch.object(kernel, "parse_kernel_pin", return_value=("6.18.70", "a" * 64)):
+            with mock.patch.object(kernel, "fetch_text", side_effect=[releases, older, older]):
+                with self.assertRaises(kernel.MissingChecksum):
+                    kernel.check()
+            with mock.patch.object(kernel, "fetch_text", side_effect=[releases, changed]):
+                with self.assertRaisesRegex(kernel.UpdateCheckError, "mismatch"):
                     kernel.check()
 
 

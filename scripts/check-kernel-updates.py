@@ -26,6 +26,10 @@ class UpdateCheckError(RuntimeError):
     """An upstream response could not be used safely."""
 
 
+class MissingChecksum(UpdateCheckError):
+    """The checksum list has no entry for the requested archive."""
+
+
 def parse_version(version: str) -> tuple[int, int, int]:
     match = VERSION_RE.fullmatch(version.strip())
     if not match:
@@ -76,13 +80,13 @@ def parse_sha256sums(payload: str | bytes, version: str) -> str:
         payload = payload.decode("utf-8", errors="replace")
     filename = f"linux-{version}.tar.xz"
     for line in payload.splitlines():
-        match = re.match(r"^([0-9a-f]{64})\s+\*?(.+?)\s*$", line)
-        if match and match.group(2) == filename:
-            checksum = match.group(1).lower()
-            if not SHA_RE.fullmatch(checksum):
-                raise UpdateCheckError(f"invalid SHA-256 checksum for {filename}")
-            return checksum
-    raise UpdateCheckError(f"SHA-256 checksum for {filename} is missing")
+        fields = line.split()
+        if not fields or fields[-1].removeprefix("*") != filename:
+            continue
+        if len(fields) != 2 or not SHA_RE.fullmatch(fields[0]):
+            raise UpdateCheckError(f"invalid SHA-256 checksum for {filename}")
+        return fields[0]
+    raise MissingChecksum(f"SHA-256 checksum for {filename} is missing")
 
 
 def fetch_text(url: str) -> str:
@@ -106,21 +110,45 @@ def update_kernel_file(path: Path, version: str, checksum: str) -> None:
     path.write_text(text)
 
 
+def release_checksum(latest: str, current: str, current_sha: str) -> str:
+    """Return an empty digest only while both lists lag a new release."""
+    cdn = fetch_text(CHECKSUMS_URL)
+    try:
+        return parse_sha256sums(cdn, latest)
+    except MissingChecksum as exc:
+        print(f"{exc}, checking www.kernel.org", file=sys.stderr)
+
+    fallback = fetch_text(CHECKSUMS_FALLBACK_URL)
+    try:
+        return parse_sha256sums(fallback, latest)
+    except MissingChecksum:
+        if parse_version(latest) <= parse_version(current):
+            raise
+        # Both lists must still confirm the pinned archive. Empty or invalid
+        # responses must not turn a failed check into a successful skip.
+        for payload in (cdn, fallback):
+            if parse_sha256sums(payload, current) != current_sha:
+                raise UpdateCheckError(f"SHA-256 mismatch for linux-{current}.tar.xz")
+        return ""
+
+
 def check(path: Path = KERNEL_FILE) -> dict[str, object]:
     current, current_sha = parse_kernel_pin(path)
     series = ".".join(current.split(".")[:2])
     latest = parse_releases(fetch_text(RELEASES_URL), series)
-    # The CDN may still serve the previous checksum list when releases.json changes.
-    try:
-        checksum = parse_sha256sums(fetch_text(CHECKSUMS_URL), latest)
-    except UpdateCheckError as exc:
-        print(f"{exc}, checking www.kernel.org", file=sys.stderr)
-        checksum = parse_sha256sums(fetch_text(CHECKSUMS_FALLBACK_URL), latest)
+    checksum = release_checksum(latest, current, current_sha)
+    if latest == current and checksum != current_sha:
+        raise UpdateCheckError(f"SHA-256 mismatch for linux-{current}.tar.xz")
     return {"current": current, "current_sha256": current_sha, "latest": latest, "sha256": checksum,
-            "update": parse_version(latest) > parse_version(current)}
+            "update": bool(checksum) and parse_version(latest) > parse_version(current)}
 
 
 def _write_outputs(result: dict[str, object]) -> None:
+    notice = ""
+    if not result["sha256"]:
+        notice = ("Skipped update because neither kernel.org checksum list contains "
+                  f"linux-{result['latest']}.tar.xz yet. The next scheduled check will retry.")
+        print(notice)
     output_file = os.environ.get("GITHUB_OUTPUT")
     if output_file:
         with open(output_file, "a", encoding="utf-8") as stream:
@@ -132,7 +160,8 @@ def _write_outputs(result: dict[str, object]) -> None:
         Path(summary_file).write_text(
             "## Linux 6.18 LTS update\n\n"
             "| Current | Latest | SHA-256 |\n| --- | --- | --- |\n"
-            f"| `{result['current']}` | `{result['latest']}` | `{result['sha256']}` |\n"
+            f"| `{result['current']}` | `{result['latest']}` | `{result['sha256'] or 'pending'}` |\n"
+            + (f"\n{notice}\n" if notice else "")
         )
 
 
