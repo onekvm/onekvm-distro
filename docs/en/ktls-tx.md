@@ -1,0 +1,153 @@
+# kTLS transmission in Core
+
+English | [简体中文](../zh/ktls-tx.md)
+
+Core can delegate TLS record transmission for HTTPS and WSS to Linux.
+OpenSSL manages handshakes, certificates, receive processing and TLS 1.3 key
+updates. WebRTC DTLS/SRTP and TLS terminated at a reverse proxy have
+separate paths.
+
+## Requirements and activation
+
+Build the target OpenSSL with `enable-ktls`. The running kernel needs
+`CONFIG_TLS` and algorithms for the negotiated suite. Core must support
+`ONEKVM_KTLS_TX`. For a local SG2002 debug build, run the following in this
+repository to build matching kernel, boot, module, library and application packages.
+Use the machine's normal update procedure for deployment.
+
+```sh
+ONEKVM_DEBUG_WORKTREES=onekvm-core,linux-sg2002-cryptodma \
+  make ONEKVM_MACHINE=onekvm-nanokvm build package \
+  linux-sophgo onekvm-device-nanokvm-boot \
+  onekvm-device-nanokvm-kernel-module-spacc-offload openssl onekvm-core
+```
+
+| `ONEKVM_KTLS_TX` | Behavior on new connections |
+| --- | --- |
+| Unset on Core with auto-detection | Use `prefer-aes` when kTLS and a private provider are available, otherwise use `off` |
+| `off` | Userspace TLS with ChaCha20 first |
+| `on` or `1` | Try kTLS with the existing suite order. Clients may still negotiate ChaCha20. |
+| `prefer-aes` | Try kTLS with AES-128-GCM first, followed by AES-256-GCM and ChaCha20 |
+
+Core versions with auto-detection check for `/proc/net/tls_stat` and a
+`ctr(onekvm)` or `gcm(onekvm)` entry in `/proc/crypto` when starting the
+HTTPS listener. Restart `onekvm.service` to detect a driver loaded later.
+Boards with only a general-purpose `gcm(aes)` provider can select an
+explicit mode for testing. Unknown values select `off`. Remove the variable
+for auto-detection. See `docs/security.md` in the corresponding Core
+version for older defaults. Set `off` explicitly for the baseline.
+
+Auto-detection checks the kernel and registered algorithms only. An older
+OpenSSL built without kTLS may negotiate AES-GCM and still handle every
+record in userspace. Update the libraries together with Core, restart the
+service and check the transmit and engine counters below on a new connection.
+To force a temporary fallback, replace `prefer-aes` with `off` below and
+use the same reload and restart commands.
+
+The commands below require administrator access on the device. Each service
+restart disconnects clients. Rebooting clears the temporary setting. On a
+device with the matching kernel, modules, libraries and Core, enable the AES
+preference for the test.
+
+```sh
+mkdir -p /run/systemd/system/onekvm.service.d
+printf '%s\n' '[Service]' 'Environment=ONEKVM_KTLS_TX=prefer-aes' \
+  > /run/systemd/system/onekvm.service.d/90-ktls-tx.conf
+systemctl daemon-reload
+systemctl restart onekvm.service
+```
+
+Open a new HTTPS or WSS connection and transfer a substantial payload.
+Remove the test override afterwards to restore the previous policy.
+Auto-detection may still prefer AES if a private driver is loaded.
+
+```sh
+rm -f /run/systemd/system/onekvm.service.d/90-ktls-tx.conf
+systemctl daemon-reload
+systemctl restart onekvm.service
+```
+
+## Verification
+
+| Evidence | What it establishes |
+| --- | --- |
+| Core debug fields `cipher` and `ktls_tx` | The suite and whether OpenSSL handed transmission to the kernel for this connection |
+| `TlsTxSw` and `TlsCurrTxSw` in `/proc/net/tls_stat` | Cumulative and active connections using the kernel software record layer in this network namespace |
+| `/proc/crypto` | Registered algorithms and template instances. This alone cannot establish hardware use on a connection. |
+| Changes in driver counters across a transfer | Requests the driver handled, software fallback and errors |
+
+When kTLS is unavailable, OpenSSL can retain userspace processing at
+handshake time. The kernel may also use generic software algorithms. Compare
+the same suite first, then compare with the original default. Match delivered
+bitrates when comparing CPU usage. Enabling kTLS alone does not guarantee
+a CPU reduction.
+
+## Machines and providers
+
+| Machine | How to verify transmission |
+| --- | --- |
+| NanoKVM SG2002 | Check the private CTR provider, GHASH and CryptoDMA counters below |
+| PicoKVM RV1106 | Follow the [PicoKVM kTLS guide](picokvm-ktls.md) for the separate CE counters and fallback conditions |
+| NanoKVM Pro / Go | The kernel selects among registered general-purpose algorithms. Check local engine counters to establish hardware use even when kTLS is active. |
+
+A new board can use an existing kernel `gcm(aes)` implementation. For
+TX-only hardware, include `onekvm-ktls-tx.inc` in the board kernel recipe
+and register `gcm(onekvm)` or the GCM template's `ctr(onekvm)` when the
+driver meets the hardware requirements. Existing connections retain their
+algorithm instances. Reconnect after registration and also verify the
+generic path with the provider disabled.
+
+## NanoKVM SG2002
+
+At boot, `modules-load.d` loads `onekvm_crypto_offload`. Its `modprobe.d`
+soft dependency loads `onekvm_sg2002_ghash_opt` and `cvitek_spacc` first.
+Check for `ctr(onekvm)` before the first connection. The kernel instantiates
+GCM on demand.
+
+For AES-GCM transmission, Linux 6.18 first tries `gcm(onekvm)`. The expected
+combination is `gcm_base(ctr-sg2002-tls,ghash-sg2002-cryptodma)`. Records
+retain independent authentication. The sender aligns the ciphertext start
+after page refill, leaving at most 15 bytes of unused page space per record.
+The wire length stays unchanged. The driver fills complete counters in
+runs ending at low-byte carry boundaries and propagates carries through
+the high bytes. CryptoDMA encrypts these counters while
+the CPU gathers plaintext into separate storage. The C906 computes GHASH.
+New connections use normal kernel `gcm(aes)` selection if the board provider
+is unavailable.
+
+For concurrent H.265, keep separate DMA inputs and outputs, complete counters
+and the validated engine parameters. Use
+`coherent_buffers=1 cached_data=1 ctr_explicit_counters=1 read_burst=16
+write_burst=6 poll_interval_us=1` and `ctr_chain=0 rtos_ghash=0`.
+Never use physical in-place DMA or native CTR.
+
+```sh
+cat /proc/net/tls_stat
+grep -A 2 -E '^name[[:space:]]*:[[:space:]]*(ctr|gcm)\(onekvm\)' /proc/crypto
+cat /sys/module/onekvm_crypto_offload/parameters/ktls_dma_min
+for f in /sys/class/misc/onekvm-crypto-offload/ktls_* \
+         /sys/module/cvitek_spacc/parameters/dma_jobs \
+         /sys/module/cvitek_spacc/parameters/dma_timeouts \
+         /sys/module/cvitek_spacc/parameters/ctr_inplace
+do
+    printf '%s ' "${f##*/}"
+    cat "$f"
+done
+```
+
+Take two samples with no other load. A bulk AES-GCM transfer should
+increase `ktls_dma_calls` and `dma_jobs`. Software calls during key setup
+and for small records contribute to `ktls_sw_calls`. Expect zero change in
+`ktls_errors`, `dma_timeouts` and `ctr_inplace`. Other applications can use
+the same engine. Check `TlsTxRekeyOk` and `TlsTxRekeyError` during key
+updates. `ktls_dma_min` defaults to 65 CTR bytes including the 16-byte
+GCM tag mask. For unpadded application records, DMA starts at 49 bytes in
+TLS 1.2 and 48 bytes in TLS 1.3 due to the extra content type byte.
+Requests below the threshold, over 32 KiB or in a context
+that cannot sleep use synchronous software CTR before submission. The
+driver propagates hardware errors without retrying encryption in place.
+
+When testing batching, record application write sizes, TLS record counts
+and DMA deltas. Combine fragments of the same frame that are already
+available before writing to OpenSSL. TCP aggregation cannot merge TLS
+records that have already been created. Send live video frames promptly.

@@ -1,0 +1,129 @@
+# Core 的 kTLS 发送
+
+[English](../en/ktls-tx.md) | 简体中文
+
+Core 可以把 HTTPS 和 WSS 的 TLS 记录发送交给 Linux。握手、证书、接收和
+TLS 1.3 换钥由 OpenSSL 管理。WebRTC 的 DTLS/SRTP 和反向代理对外的 TLS
+不经过此路径。
+
+## 前提与启用
+
+目标 OpenSSL 需要 `enable-ktls`，运行内核需要 `CONFIG_TLS` 和协商套件对应的算法。
+Core 需要支持 `ONEKVM_KTLS_TX`。调试本地 SG2002 改动时可在本仓库执行以下命令。
+同时构建匹配的内核、启动文件、模块、库和应用，部署遵循机型的升级流程。
+
+```sh
+ONEKVM_DEBUG_WORKTREES=onekvm-core,linux-sg2002-cryptodma \
+  make ONEKVM_MACHINE=onekvm-nanokvm build package \
+  linux-sophgo onekvm-device-nanokvm-boot \
+  onekvm-device-nanokvm-kernel-module-spacc-offload openssl onekvm-core
+```
+
+| `ONEKVM_KTLS_TX` | 新连接行为 |
+| --- | --- |
+| 未设置，Core 支持自动检测 | 内核提供 kTLS 且已注册专用算法时按 `prefer-aes` 处理，其他情况按 `off` 处理 |
+| `off` | 用户态 TLS，优先 ChaCha20 |
+| `on` 或 `1` | 尝试 kTLS，保留原有套件顺序，客户端可能仍协商 ChaCha20 |
+| `prefer-aes` | 尝试 kTLS，优先 AES-128-GCM、AES-256-GCM，保留 ChaCha20 |
+
+支持自动检测的 Core 在启动 HTTPS 监听器时检查 `/proc/net/tls_stat` 和
+`/proc/crypto` 中的 `ctr(onekvm)` 或 `gcm(onekvm)`。驱动加载较晚时需要重启
+`onekvm.service` 重新检测。仅注册通用 `gcm(aes)` 的机型可显式选择测试模式。
+新版 Core 将未知值按 `off` 处理，启用自动检测时请移除变量。旧版本的默认策略见
+对应 Core 的 `docs/security.md`。对照测试显式设置 `off`。
+
+自动检测只检查内核和已注册的算法。若保留未启用 kTLS 的旧 OpenSSL，
+即使协商成功并选用了 AES-GCM，也可能全部由用户态处理。请配套更新
+库并重启 Core，在新连接上检查下文的发送和引擎计数。需要暂时强制回退时，
+将以下设置中的 `prefer-aes` 改为 `off`，再执行相同的重载与重启命令。
+
+以下操作需要设备管理员权限。两次重启服务都会断开连接。临时设置在系统重启后消失。
+在已具备相应内核、模块、库和 Core 的设备上，先启用 AES 优先顺序。
+
+```sh
+mkdir -p /run/systemd/system/onekvm.service.d
+printf '%s\n' '[Service]' 'Environment=ONEKVM_KTLS_TX=prefer-aes' \
+  > /run/systemd/system/onekvm.service.d/90-ktls-tx.conf
+systemctl daemon-reload
+systemctl restart onekvm.service
+```
+
+重新建立 HTTPS 或 WSS 连接并传输足够多的数据。完成后撤销本次设置，恢复原有策略。
+如果设备支持自动检测且已加载专用驱动，撤销后仍可能优先 AES。
+
+```sh
+rm -f /run/systemd/system/onekvm.service.d/90-ktls-tx.conf
+systemctl daemon-reload
+systemctl restart onekvm.service
+```
+
+## 分层验证
+
+| 观察位置 | 能确定的事实 |
+| --- | --- |
+| Core 调试日志中的 `cipher`、`ktls_tx` | 该次握手的套件和 OpenSSL 是否把发送交给内核 |
+| `/proc/net/tls_stat` 的 `TlsTxSw`、`TlsCurrTxSw` | 网络命名空间内累计和当前使用内核软件记录层的连接数 |
+| `/proc/crypto` | 已注册的算法与模板实例，无法据此判断某条连接是否用了硬件 |
+| 加密驱动计数器的传输前后差值 | 驱动收到的请求、软件回退及错误 |
+
+没有可用的 kTLS 时 OpenSSL 可在握手阶段保留用户态处理。内核也可以使用通用软件算法。
+切换偏好前应先用相同套件做对照，再与原默认套件比较。CPU 占用须在相同有效码率下比较。
+仅启用 kTLS 不保证降低 CPU 占用。
+
+## 机型与驱动
+
+| 机型 | 如何确认发送路径 |
+| --- | --- |
+| NanoKVM SG2002 | 按下文检查私有 CTR 驱动、GHASH 和 CryptoDMA 计数 |
+| PicoKVM RV1106 | 按 [PicoKVM kTLS 指南](picokvm-ktls.md) 检查独立的 CE 请求计数和回退条件 |
+| NanoKVM Pro / Go | 由内核选择已注册的通用算法。即使启用了 kTLS，也要通过本机引擎计数确认硬件参与 |
+
+新机型可以直接使用内核已有的 `gcm(aes)` 实现。若硬件只适用于发送，
+在对应机型的内核配方中引入 `onekvm-ktls-tx.inc`，由驱动按能力注册
+`gcm(onekvm)` 或供 GCM 模板使用的 `ctr(onekvm)`。已有连接继续使用
+原来的算法实例。注册后应重新连接，并在禁用该驱动时复核通用路径。
+
+## NanoKVM SG2002
+
+系统启动时通过 `modules-load.d` 加载 `onekvm_crypto_offload`，其 `modprobe.d`
+软依赖会先加载 `onekvm_sg2002_ghash_opt` 和 `cvitek_spacc`。
+可在首条连接之前检查 `ctr(onekvm)`。内核按需创建 GCM 实例。
+
+Linux 6.18 在 AES-GCM 发送时优先尝试 `gcm(onekvm)`。正常的组合是
+`gcm_base(ctr-sg2002-tls,ghash-sg2002-cryptodma)`。每条记录仍单独认证。
+发送缓冲区在取页后对齐密文起点，每条记录最多预留 15 字节页内间隙，线上长度不变。
+驱动按最低字节的进位边界成组填入完整计数器，保留跨高位进位。
+CryptoDMA 对这些计数器执行 AES，CPU 可在此期间把明文收集到独立缓冲区。
+C906 负责 GHASH。新连接未找到板级提供者时沿用内核的 `gcm(aes)` 选择。
+
+与 H.265 并发时保持独立的 DMA 输入输出、完整计数器和已验证的引擎参数。
+使用 `coherent_buffers=1 cached_data=1 ctr_explicit_counters=1 read_burst=16
+write_burst=6 poll_interval_us=1` 和 `ctr_chain=0 rtos_ghash=0`。
+禁止物理原地 DMA 和原生 CTR。
+
+```sh
+cat /proc/net/tls_stat
+grep -A 2 -E '^name[[:space:]]*:[[:space:]]*(ctr|gcm)\(onekvm\)' /proc/crypto
+cat /sys/module/onekvm_crypto_offload/parameters/ktls_dma_min
+for f in /sys/class/misc/onekvm-crypto-offload/ktls_* \
+         /sys/module/cvitek_spacc/parameters/dma_jobs \
+         /sys/module/cvitek_spacc/parameters/dma_timeouts \
+         /sys/module/cvitek_spacc/parameters/ctr_inplace
+do
+    printf '%s ' "${f##*/}"
+    cat "$f"
+done
+```
+
+在无其他负载时采集两次。大块 AES-GCM 传输应使 `ktls_dma_calls` 和
+`dma_jobs` 增加。`ktls_sw_calls` 包含建钥和短记录等软件调用。
+`ktls_errors`、`dma_timeouts` 和 `ctr_inplace` 的增量应为零。其他应用也能使用
+同一引擎。确认换钥时可另查 `TlsTxRekeyOk` 和 `TlsTxRekeyError`。
+`ktls_dma_min` 默认 65 字节，按 CTR 请求计，包含 16 字节的 GCM 标签掩码。
+对未填充的应用数据记录，TLS 1.2 从 49 字节起使用 DMA，TLS 1.3 因多一个内容类型字节，从 48 字节起使用 DMA。
+低于门槛、超过 32 KiB 或无法睡眠的请求在提交前使用同步软件 CTR。
+硬件提交后遇到错误将返回给上层，不能原地重新加密。
+
+评估批量发送时，记录每次应用写入的大小、TLS 记录数与 DMA 增量。已经就绪的
+同一帧分片可在写入 OpenSSL 前合并。TCP 层聚合无法消除已生成的 TLS 记录，
+实时视频应及时发送当前帧。
