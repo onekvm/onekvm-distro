@@ -1,0 +1,208 @@
+From: OneKVM
+Subject: [PATCH] crypto: cvitek: gather plaintext while encrypting counters
+
+Overlap one scatterlist read with hardware ECB on independent, private
+buffers. Always drain DMA, restore CPU ownership and clear staging on
+failure. Expose an entry point requiring the video-safe full counter
+configuration and serialize it with device removal.
+
+Upstream-Status: Inappropriate [vendor platform support]
+---
+diff --git a/drivers/crypto/cvitek-spacc.c b/drivers/crypto/cvitek-spacc.c
+--- a/drivers/crypto/cvitek-spacc.c
++++ b/drivers/crypto/cvitek-spacc.c
+@@ -6,6 +6,7 @@
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
+ #include <crypto/aes.h>
++#include <crypto/cvitek-spacc.h>
+ #include <crypto/sha1.h>
+ #include <crypto/utils.h>
+ #include <linux/unaligned.h>
+@@ -126,6 +127,8 @@
+ };
+ 
+ static struct cvi_spacc *cvitek_spacc_device;
++/* Serialize the kTLS entry point with platform device removal. */
++static DEFINE_MUTEX(spacc_tls_lock);
+ 
+ #ifdef CONFIG_PM_SLEEP
+ static int cvitek_spacc_suspend(struct device *dev)
+@@ -201,12 +204,8 @@
+ 	ioread32(spacc->spacc_base + CRYPTODMA_WR_INT);
+ }
+ 
+-static inline int trigger_cryptodma_engine_and_wait_finish(struct cvi_spacc *spacc)
+-{
+-	u32 status;
+-	u32 expected = spacc->descriptor[CRYPTODMA_CTRL] & DES_USE_SHA ? 2 : 1;
+-	unsigned long deadline;
+-
++static void spacc_start_dma(struct cvi_spacc *spacc)
++{
+ 	if (unlikely(spacc_completion_diagnostics) &&
+ 	    (ioread32(spacc->spacc_base + CRYPTODMA_DMA_CTRL) & DMA_ENABLE)) {
+ 		spacc_busy_starts++;
+@@ -220,6 +219,13 @@
+ 	iowrite32(spacc_write_burst << 24 |
+ 			  spacc_read_burst << 16 |
+ 			  DMA_DESCRIPTOR_MODE << 1 | DMA_ENABLE, spacc->spacc_base + CRYPTODMA_DMA_CTRL);
++}
++
++static int spacc_wait_dma(struct cvi_spacc *spacc)
++{
++	u32 status;
++	u32 expected = spacc->descriptor[CRYPTODMA_CTRL] & DES_USE_SHA ? 2 : 1;
++	unsigned long deadline;
+ 
+ 	/*
+ 	 * Completion is WR_INT, not the DT IRQ. 107's DTB wires PLIC 59
+@@ -273,6 +279,12 @@
+ 	return -ETIMEDOUT;
+ }
+ 
++static int trigger_cryptodma_engine_and_wait_finish(struct cvi_spacc *spacc)
++{
++	spacc_start_dma(spacc);
++	return spacc_wait_dma(spacc);
++}
++
+ static inline void get_hash_result(struct cvi_spacc *spacc, int count)
+ {
+ 	u32 i;
+@@ -494,13 +506,12 @@
+ 	return trigger_cryptodma_engine_and_wait_finish(spacc);
+ }
+ 
+-static int spacc_aes_kernel(struct cvi_spacc *spacc, phys_addr_t buffer,
++static int spacc_start_aes(struct cvi_spacc *spacc, phys_addr_t buffer,
+ 				phys_addr_t destination,
+ 				unsigned int len, const u8 *key,
+ 				unsigned int key_len, const u8 *iv)
+ {
+ 	__aligned(32) u32 dma_descriptor[22] = { 0 };
+-	int error;
+ 
+ 	dma_descriptor[CRYPTODMA_CTRL] = DES_USE_DESCRIPTOR_KEY | DES_USE_AES | 0xF;
+ 	dma_descriptor[CRYPTODMA_CIPHER] = 0x1;
+@@ -528,9 +539,18 @@
+ 	dma_descriptor[CRYPTODMA_DST_ADDR_L] = lower_32_bits(destination);
+ 	dma_descriptor[CRYPTODMA_DST_ADDR_H] = upper_32_bits(destination);
+ 	setup_dma_descriptor(spacc, dma_descriptor);
+-	error = trigger_cryptodma_engine_and_wait_finish(spacc);
+ 	memzero_explicit(dma_descriptor, sizeof(dma_descriptor));
+-	return error;
++	spacc_start_dma(spacc);
++	return 0;
++}
++
++static int spacc_aes_kernel(struct cvi_spacc *spacc, phys_addr_t buffer,
++			    phys_addr_t destination, unsigned int len,
++			    const u8 *key, unsigned int key_len, const u8 *iv)
++{
++	int err = spacc_start_aes(spacc, buffer, destination, len, key, key_len, iv);
++
++	return err ?: spacc_wait_dma(spacc);
+ }
+ 
+ bool cvitek_spacc_kernel_api_ready(void)
+@@ -632,7 +652,7 @@
+ 	spacc_ctr_bounce++;
+ 	if (separate && spacc_ctr_explicit_counters) {
+ 		u8 counter[AES_BLOCK_SIZE];
+-		unsigned int offset, i;
++		unsigned int offset, i, copied = 0;
+ 
+ 		/* Native CTR intermittently drops the last IV word, even in an
+ 		 * idle batch with coherent, distinct input/output buffers. The
+@@ -656,10 +676,21 @@
+ 			memcpy(spacc->kernel_buffer, spacc->ctr_staging, engine_length);
+ 		}
+ 		dma_wmb();
+-		error = spacc_aes_kernel(spacc,
+-					 spacc_cached_data ? spacc->cached_input_dma : spacc->kernel_buffer_dma,
+-					 spacc_cached_data ? spacc->cached_output_dma : spacc->kernel_output_dma, engine_length,
+-					 key, key_len, NULL);
++		error = spacc_start_aes(spacc,
++				spacc_cached_data ? spacc->cached_input_dma :
++						    spacc->kernel_buffer_dma,
++				spacc_cached_data ? spacc->cached_output_dma :
++						    spacc->kernel_output_dma,
++				engine_length, key, key_len, NULL);
++		if (!error) {
++			/* DMA owns only the published counters and keystream.
++			 * Gather plaintext into separate CPU storage while it runs.
++			 * Even a short copy must drain the engine before cleanup.
++			 */
++			copied = sg_copy_to_buffer(source, source_entries,
++						   spacc->ctr_staging, length);
++			error = spacc_wait_dma(spacc);
++		}
+ 		dma_rmb();
+ 		if (spacc_cached_data) {
+ 			dma_sync_single_for_cpu(spacc->dev, spacc->cached_input_dma,
+@@ -669,8 +700,7 @@
+ 		}
+ 		if (error)
+ 			goto clear_buffer;
+-		if (sg_copy_to_buffer(source, source_entries, spacc->ctr_staging,
+-				      length) != length) {
++		if (copied != length) {
+ 			error = -EFAULT;
+ 			goto clear_buffer;
+ 		}
+@@ -740,6 +770,23 @@
+ }
+ EXPORT_SYMBOL_GPL(cvitek_spacc_aes_ctr_encrypt_sg);
+ 
++/* Separate symbol so a kTLS module cannot bind to an older driver whose
++ * concurrent-video capability predates the complete counter requirement.
++ */
++int cvitek_spacc_aes_ctr_encrypt_tls(struct scatterlist *src,
++				     struct scatterlist *dst, unsigned int len,
++				     const u8 *key, unsigned int keylen, const u8 *iv)
++{
++	int ret = -ENODEV;
++
++	mutex_lock(&spacc_tls_lock);
++	if (cvitek_spacc_concurrent_h265_ready())
++		ret = cvitek_spacc_aes_ctr_encrypt_sg(src, dst, len, key, keylen, iv);
++	mutex_unlock(&spacc_tls_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(cvitek_spacc_aes_ctr_encrypt_tls);
++
+ /* One synchronous SHA-1 digest, including padding, with no shared hash state.
+  * HMAC callers use this for the inner and outer digest. Keep the engine lock
+  * across descriptor publication, DMA completion and result collection. */
+@@ -1529,7 +1576,9 @@
+            pr_err("spacc is NULL\n");
+ 		return;
+     }
++	mutex_lock(&spacc_tls_lock);
+ 	WRITE_ONCE(cvitek_spacc_device, NULL);
++	mutex_unlock(&spacc_tls_lock);
+ 	if (spacc->cached_input)
+ 		dma_free_noncoherent(spacc->dev, spacc->kernel_buffer_size, spacc->cached_input,
+ 			spacc->cached_input_dma, DMA_TO_DEVICE);
+diff --git a/include/crypto/cvitek-spacc.h b/include/crypto/cvitek-spacc.h
+new file mode 100644
+--- /dev/null
++++ b/include/crypto/cvitek-spacc.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _CRYPTO_CVITEK_SPACC_H
++#define _CRYPTO_CVITEK_SPACC_H
++
++#include <linux/types.h>
++
++struct scatterlist;
++
++/* Synchronous full-counter CTR for TLS. May sleep. The engine uses
++ * separate DMA buffers even when the caller shares the scatterlists.
++ */
++int cvitek_spacc_aes_ctr_encrypt_tls(struct scatterlist *src,
++				     struct scatterlist *dst, unsigned int len,
++				     const u8 *key, unsigned int keylen, const u8 *iv);
++
++#endif

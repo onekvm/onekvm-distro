@@ -1,0 +1,36 @@
+From: OneKVM
+Subject: [PATCH] tls: avoid probing an absent RFC7539 template on SG2002 TX
+
+The SG2002 image uses the ChaCha20-Poly1305 library but does not
+build the corresponding AEAD template. Avoid repeated module requests
+on new TX sockets when the application negotiated ChaCha20. Preserve
+the usual userspace fallback if there is no registered implementation.
+Ask explicitly for a tested algorithm to suppress crypto_larval_add()
+as well as using CRYPTO_NOLOAD to suppress direct module requests.
+
+Leave RX, AES-GCM and builds with the template enabled unchanged.
+
+Upstream-Status: Inappropriate [OneKVM hardware support]
+---
+diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
+--- a/net/tls/tls_sw.c
++++ b/net/tls/tls_sw.c
+@@ -2948,7 +2948,17 @@
+ 			*aead = crypto_alloc_aead("gcm(onekvm)", 0, 0);
+ 			sw_ctx_tx->onekvm_tx = !IS_ERR(*aead);
+ 		}
+-		if (IS_ERR_OR_NULL(*aead))
++		/* This image can provide the ChaCha20-Poly1305 library
++		 * without the RFC7539 AEAD template. In that case restrict
++		 * TX to already registered algorithms. NOLOAD alone still
++		 * allows a template probe through the crypto manager.
++		 */
++		if (tx && !IS_ENABLED(CONFIG_CRYPTO_CHACHA20POLY1305) &&
++		    src_crypto_info->cipher_type == TLS_CIPHER_CHACHA20_POLY1305)
++			*aead = crypto_alloc_aead(cipher_desc->cipher_name,
++						  CRYPTO_ALG_TESTED,
++						  CRYPTO_ALG_TESTED | CRYPTO_NOLOAD);
++		else if (IS_ERR_OR_NULL(*aead))
+ 			*aead = crypto_alloc_aead(cipher_desc->cipher_name, 0, 0);
+ 		if (IS_ERR(*aead)) {
+ 			rc = PTR_ERR(*aead);

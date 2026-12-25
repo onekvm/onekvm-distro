@@ -1,0 +1,100 @@
+From: OneKVM
+Subject: [PATCH] tls: align the start of SG2002 ciphertext after refilling pages
+
+Reserve a small gap before the first fragment so the RV64 GHASH update
+can use aligned word loads. Do not alter any part of the wire record.
+
+Upstream-Status: Inappropriate [OneKVM hardware support]
+---
+diff --git a/include/linux/skmsg.h b/include/linux/skmsg.h
+--- a/include/linux/skmsg.h
++++ b/include/linux/skmsg.h
+@@ -126,6 +126,8 @@
+ 
+ int sk_msg_alloc(struct sock *sk, struct sk_msg *msg, int len,
+ 		 int elem_first_coalesce);
++int sk_msg_alloc_aligned(struct sock *sk, struct sk_msg *msg, int len,
++			 int elem_first_coalesce, unsigned int prefix);
+ int sk_msg_clone(struct sock *sk, struct sk_msg *dst, struct sk_msg *src,
+ 		 u32 off, u32 len);
+ void sk_msg_trim(struct sock *sk, struct sk_msg *msg, int len);
+diff --git a/net/core/skmsg.c b/net/core/skmsg.c
+--- a/net/core/skmsg.c
++++ b/net/core/skmsg.c
+@@ -24,8 +24,8 @@
+ 	return false;
+ }
+ 
+-int sk_msg_alloc(struct sock *sk, struct sk_msg *msg, int len,
+-		 int elem_first_coalesce)
++int sk_msg_alloc_aligned(struct sock *sk, struct sk_msg *msg, int len,
++			 int elem_first_coalesce, unsigned int prefix)
+ {
+ 	struct page_frag *pfrag = sk_page_frag(sk);
+ 	u32 osize = msg->sg.size;
+@@ -42,6 +42,12 @@
+ 			goto msg_trim;
+ 		}
+ 
++		/* Refill may have reset the page offset and guarantees at least
++		 * 32 bytes. Reserve at most 15 before a new TLS record. This gap
++		 * is outside the SG and never changes the record on the wire.
++		 */
++		if (prefix && !msg->sg.size)
++			pfrag->offset += -(pfrag->offset + prefix) & 15;
+ 		orig_offset = pfrag->offset;
+ 		use = min_t(int, len, pfrag->size - orig_offset);
+ 		if (!sk_wmem_schedule(sk, use)) {
+@@ -82,6 +88,13 @@
+ msg_trim:
+ 	sk_msg_trim(sk, msg, osize);
+ 	return ret;
++}
++EXPORT_SYMBOL_GPL(sk_msg_alloc_aligned);
++
++int sk_msg_alloc(struct sock *sk, struct sk_msg *msg, int len,
++		 int elem_first_coalesce)
++{
++	return sk_msg_alloc_aligned(sk, msg, len, elem_first_coalesce, 0);
+ }
+ EXPORT_SYMBOL_GPL(sk_msg_alloc);
+ 
+diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
+--- a/net/tls/tls_sw.c
++++ b/net/tls/tls_sw.c
+@@ -318,6 +318,15 @@
+ 	sk_msg_trim(sk, &rec->msg_encrypted, target_size);
+ }
+ 
++static int tls_alloc_ciphertext(struct sock *sk, struct sk_msg *msg, int len)
++{
++	struct tls_context *tls_ctx = tls_get_ctx(sk);
++	struct tls_sw_context_tx *ctx = tls_sw_ctx_tx(tls_ctx);
++	unsigned int prefix = ctx->onekvm_tx ? tls_ctx->prot_info.prepend_size : 0;
++
++	return sk_msg_alloc_aligned(sk, msg, len, 0, prefix);
++}
++
+ static int tls_alloc_encrypted_msg(struct sock *sk, int len)
+ {
+ 	struct tls_context *tls_ctx = tls_get_ctx(sk);
+@@ -325,7 +334,7 @@
+ 	struct tls_rec *rec = ctx->open_rec;
+ 	struct sk_msg *msg_en = &rec->msg_encrypted;
+ 
+-	return sk_msg_alloc(sk, msg_en, len, 0);
++	return tls_alloc_ciphertext(sk, msg_en, len);
+ }
+ 
+ static int tls_clone_plaintext_msg(struct sock *sk, int required)
+@@ -642,8 +651,8 @@
+ 	new = tls_get_rec(sk);
+ 	if (!new)
+ 		return -ENOMEM;
+-	ret = sk_msg_alloc(sk, &new->msg_encrypted, msg_opl->sg.size +
+-			   tx_overhead_size, 0);
++	ret = tls_alloc_ciphertext(sk, &new->msg_encrypted,
++				   msg_opl->sg.size + tx_overhead_size);
+ 	if (ret < 0) {
+ 		tls_free_rec(sk, new);
+ 		return ret;

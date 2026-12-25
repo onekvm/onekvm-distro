@@ -14,6 +14,8 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 SOPHGO_KERNEL_SOURCE = "${S}"
 SOPHGO_KERNEL_BUILD = "${B}"
 
+require recipes-kernel/linux/onekvm-ktls-tx.inc
+
 SRC_URI += " \
     file://0001-linux-sg200x-platform-support.patch \
     file://${SOPHGO_BOARD}_defconfig \
@@ -34,6 +36,11 @@ SRC_URI += " \
     file://0011-usb-dwc2-report-missed-isoc-in.patch \
     file://0012-usb-dwc2-signal-remote-wakeup.patch \
     file://0013-net-stmmac-parse-cvitek-gmac-filters.patch \
+    file://0014-crypto-cvitek-use-complete-ctr-counters.patch \
+    file://0015-crypto-cvitek-overlap-ctr-gather.patch \
+    file://0016-tls-align-private-aes-gcm-ciphertext.patch \
+    file://0017-crypto-cvitek-fill-complete-counters-in-runs.patch \
+    file://0018-tls-avoid-absent-rfc7539-template-probes.patch \
 "
 B = "${WORKDIR}/build"
 

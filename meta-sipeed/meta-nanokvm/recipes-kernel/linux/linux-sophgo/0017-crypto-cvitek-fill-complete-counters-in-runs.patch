@@ -1,0 +1,96 @@
+From: OneKVM
+Subject: [PATCH] crypto: cvitek: fill complete AES counters in byte runs
+
+Avoid a second pass over the cached input before every SG submission.
+Prepare each run up to the low byte carry in memory order and propagate
+carries across the full 128-bit counter between runs. Keep the coherent
+buffer copy, separate DMA addresses, cache synchronization and erasure.
+
+Upstream-Status: Inappropriate [vendor platform support]
+---
+diff --git a/drivers/crypto/cvitek-spacc.c b/drivers/crypto/cvitek-spacc.c
+--- a/drivers/crypto/cvitek-spacc.c
++++ b/drivers/crypto/cvitek-spacc.c
+@@ -598,6 +598,36 @@
+ 	return true;
+ }
+ 
++/*
++ * Generate complete counter blocks in cached memory. Each run ends
++ * at the low-byte carry. The bulk loop only increments that byte
++ * in memory order. Carry into the high half once per run if needed.
++ */
++static noinline void spacc_fill_counters(void *dst, const u8 *iv,
++					 unsigned int length)
++{
++	u64 high = get_unaligned_be64(iv);
++	u64 low = get_unaligned_be64(iv + 8);
++	unsigned int blocks = length / AES_BLOCK_SIZE;
++	u64 *p = dst;
++
++	while (blocks) {
++		unsigned int count = min(blocks, 256U - (unsigned int)(low & 255));
++		u64 head = (__force u64)cpu_to_be64(high);
++		u64 tail = (__force u64)cpu_to_be64(low);
++
++		blocks -= count;
++		low += count;
++		if (low < count)
++			high++;
++		do {
++			*p++ = head;
++			*p++ = tail;
++			tail += (__force u64)cpu_to_be64(1);
++		} while (--count);
++	}
++}
++
+ int cvitek_spacc_aes_ctr_encrypt_sg(struct scatterlist *source,
+ 				    struct scatterlist *destination,
+ 				    unsigned int length, const u8 *key,
+@@ -651,23 +681,16 @@
+ 	}
+ 	spacc_ctr_bounce++;
+ 	if (separate && spacc_ctr_explicit_counters) {
+-		u8 counter[AES_BLOCK_SIZE];
+-		unsigned int offset, i, copied = 0;
+-
+-		/* Native CTR intermittently drops the last IV word, even in an
+-		 * idle batch with coherent, distinct input/output buffers. The
+-		 * resulting ciphertext authenticates correctly but decrypts with
+-		 * the wrong counter. Supply every full counter as ECB plaintext
+-		 * instead; AES still runs on the same hardware engine. */
+-		memcpy(counter, iv, sizeof(counter));
+-		for (offset = 0; offset < engine_length; offset += AES_BLOCK_SIZE) {
+-			memcpy(spacc->ctr_staging + offset, counter, sizeof(counter));
+-			for (i = AES_BLOCK_SIZE; i && !++counter[i - 1]; i--)
+-				;
+-		}
+-		memzero_explicit(counter, sizeof(counter));
++		void *counters = spacc_cached_data ? spacc->cached_input : spacc->ctr_staging;
++		unsigned int copied = 0;
++
++		/*
++		 * Native CTR can lose the last IV word. Always encrypt complete
++		 * counters with ECB. Fill the cached DMA allocation directly,
++		 * or stage for a single bulk copy to uncached coherent memory.
++		 */
++		spacc_fill_counters(counters, iv, engine_length);
+ 		if (spacc_cached_data) {
+-			memcpy(spacc->cached_input, spacc->ctr_staging, engine_length);
+ 			dma_sync_single_for_device(spacc->dev, spacc->cached_input_dma,
+ 				engine_length, DMA_TO_DEVICE);
+ 			dma_sync_single_for_device(spacc->dev, spacc->cached_output_dma,
+@@ -705,10 +728,8 @@
+ 			goto clear_buffer;
+ 		}
+ 		/*
+-		 * C906 coherent DMA memory is uncached. Build counters and combine
+-		 * plaintext in cached CPU storage, with one bulk counter publication
+-		 * and word-sized keystream reads. Keep DMA input/output distinct and
+-		 * coherent; the staging buffer must never be a DMA target.
++		 * Combine plaintext in CPU storage after DMA completion.
++		 * The staging buffer must never be a DMA target.
+ 		 */
+ 		crypto_xor(spacc->ctr_staging, spacc_cached_data ? spacc->cached_output : spacc->kernel_output, length);
+ 		result = spacc->ctr_staging;
