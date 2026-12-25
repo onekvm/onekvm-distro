@@ -79,6 +79,29 @@ systemctl restart onekvm.service
 切换偏好前应先用相同套件做对照，再与原默认套件比较。CPU 占用须在相同有效码率下比较。
 仅启用 kTLS 不保证降低 CPU 占用。
 
+### 用一条连接检查自动选择
+
+在构建主机上用 Python 3 和 OpenSSH 运行[连接检查](../../scripts/check-ktls-tx.py)。
+先让设备上的其他 TLS 传输结束。把 `DEVICE` 换成已配置免交互登录且主机密钥已确认的 SSH 目标，
+`ADDRESS` 换成同一设备直连 Core 的地址。`CERT_NAME` 应匹配 HTTPS 证书，
+`TRUSTED_CERT` 是本机已信任的 PEM 格式公开证书或 CA 文件。使用系统信任时可省略
+`--cafile`。HTTPS 端口默认为 443，可用 `--port` 指定其他端口。
+
+```sh
+python3 scripts/check-ktls-tx.py DEVICE ADDRESS --server-name CERT_NAME --cafile TRUSTED_CERT
+```
+
+脚本在 6 秒计数窗口内发起一次不带登录信息的 HTTPS 首页请求，不修改服务设置。
+只在观察到一个新的内核软件发送连接、专用 DMA 增长且未见错误时返回 0 并显示
+`hardware`。返回 1 时根据结果检查模式、库、驱动或其他活动连接，返回 2 表示命令或请求失败。
+`kernel-only` 表示已看到 kTLS，硬件参与尚未确认。可加 `--aes128` 单独核对 TLS 1.2
+AES-128-GCM。两次运行应分开。计数含握手和控制记录，无法据此推断整条业务流量的吞吐或卸载比例。
+
+同一台设备上的不同客户端可能走不同路径。OpenSSL 3.5.9 的 kTLS 发送要求
+TLS 最大片段长度为默认的 16 KiB。若客户端通过 `max_fragment_length` 协商
+512、1024、2048 或 4096 字节，连接可以继续使用用户态 AES-GCM。
+应用单次写入少于 16 KiB 不会自行改变协商上限。请用实际客户端另建连接并核对计数。
+
 ### 在传输前后核对计数
 
 在本仓库根目录运行[只读采样脚本](../../scripts/measure-ktls-tx.sh)，将

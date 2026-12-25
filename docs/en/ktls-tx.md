@@ -92,6 +92,34 @@ the same suite first, then compare with the original default. Match delivered
 bitrates when comparing CPU usage. Enabling kTLS alone does not guarantee
 a CPU reduction.
 
+### Check automatic selection with one connection
+
+Run the [connection check](../../scripts/check-ktls-tx.py) on a host with Python 3 and
+OpenSSH. Wait until other TLS transfers on the device have finished. Use a trusted
+noninteractive SSH destination for `DEVICE` and the direct Core HTTPS address on the
+same device for `ADDRESS`. Set `CERT_NAME` to a name on the HTTPS certificate and
+`TRUSTED_CERT` to a trusted public certificate or CA file in PEM format. Omit
+`--cafile` for system trust. Use `--port` for HTTPS ports other than 443.
+
+```sh
+python3 scripts/check-ktls-tx.py DEVICE ADDRESS --server-name CERT_NAME --cafile TRUSTED_CERT
+```
+
+The script requests the homepage once without login credentials during a six-second
+counter sample. It leaves the service configuration unchanged. It prints `hardware`
+and exits with 0 only when it observes one new kernel software TX connection,
+an increase in dedicated DMA calls and no reported errors. Exit 1 indicates a mode,
+library, driver or traffic condition to check. Exit 2 means the command or request
+failed. `kernel-only` confirms kTLS without confirming hardware use. Run again with
+`--aes128` to check TLS 1.2 AES-128-GCM separately. Counts include handshake and
+control records. They cannot establish throughput or the fraction of data offloaded.
+
+Clients can use different paths on the same device. OpenSSL 3.5.9 requires
+the default 16 KiB maximum fragment length for kTLS TX. A client negotiating
+512, 1024, 2048 or 4096 bytes through `max_fragment_length` can continue
+using AES-GCM in userspace. Short application writes alone leave this limit
+unchanged. Check the counters on a new connection from the actual client.
+
 ### Measure a transfer
 
 From the repository root, run the [read-only probe](../../scripts/measure-ktls-tx.sh).
