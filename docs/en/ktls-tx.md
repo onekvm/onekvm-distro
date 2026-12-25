@@ -10,13 +10,20 @@ separate paths.
 ## Requirements and activation
 
 Build the target OpenSSL with `enable-ktls`. The running kernel needs
-`CONFIG_TLS` and algorithms for the negotiated suite. Core must support
-`ONEKVM_KTLS_TX`. For a local SG2002 debug build, run the following in this
-repository to build matching kernel, boot, module, library and application packages.
-Use the machine's normal update procedure for deployment.
+`CONFIG_TLS` and algorithms for the negotiated suite. Check that the
+[prebuilt Core](core-prebuilt.md) supports `ONEKVM_KTLS_TX`. Updating the
+kernel and libraries alone leaves an older application's TLS policy unchanged.
+
+For SG2002, use a [CryptoDMA module](https://github.com/onekvm/linux-sg2002-cryptodma)
+that registers `ctr-sg2002-tls`. A recipe pinned to a version without this
+provider cannot offload AES-CTR for kTLS. To test a newer driver, check it
+out next to this repository and run the command below from the distro root.
+The override selects the local driver for this build only. Install the
+matching kernel, boot files, modules, libraries and Core using the board's
+normal update procedure.
 
 ```sh
-ONEKVM_DEBUG_WORKTREES=onekvm-core,linux-sg2002-cryptodma \
+ONEKVM_DEBUG_WORKTREES=linux-sg2002-cryptodma \
   make ONEKVM_MACHINE=onekvm-nanokvm build package \
   linux-sophgo onekvm-device-nanokvm-boot \
   onekvm-device-nanokvm-kernel-module-spacc-offload openssl onekvm-core
@@ -34,8 +41,7 @@ Core versions with auto-detection check for `/proc/net/tls_stat` and a
 HTTPS listener. Restart `onekvm.service` to detect a driver loaded later.
 Boards with only a general-purpose `gcm(aes)` provider can select an
 explicit mode for testing. Unknown values select `off`. Remove the variable
-for auto-detection. See `docs/security.md` in the corresponding Core
-version for older defaults. Set `off` explicitly for the baseline.
+for auto-detection. Set `off` explicitly for the baseline.
 
 Auto-detection checks the kernel and registered algorithms only. An older
 OpenSSL built without kTLS may negotiate AES-GCM and still handle every

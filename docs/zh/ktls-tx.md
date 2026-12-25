@@ -9,11 +9,16 @@ TLS 1.3 换钥由 OpenSSL 管理。WebRTC 的 DTLS/SRTP 和反向代理对外的
 ## 前提与启用
 
 目标 OpenSSL 需要 `enable-ktls`，运行内核需要 `CONFIG_TLS` 和协商套件对应的算法。
-Core 需要支持 `ONEKVM_KTLS_TX`。调试本地 SG2002 改动时可在本仓库执行以下命令。
-同时构建匹配的内核、启动文件、模块、库和应用，部署遵循机型的升级流程。
+请确认[预编译的 Core](core-prebuilt.md) 支持 `ONEKVM_KTLS_TX`。仅更新内核和库
+不会改变旧版应用的 TLS 策略。
+
+SG2002 还需要能注册 `ctr-sg2002-tls` 的 [CryptoDMA 模块](https://github.com/onekvm/linux-sg2002-cryptodma)。
+若配方固定的驱动版本缺少该提供者，kTLS 无法使用硬件 AES-CTR。
+可把新版驱动检出到本仓库的同级目录，在本仓库根目录运行以下命令。
+本地驱动仅用于这次构建。按机型升级流程部署匹配的内核、启动文件、模块、库和应用。
 
 ```sh
-ONEKVM_DEBUG_WORKTREES=onekvm-core,linux-sg2002-cryptodma \
+ONEKVM_DEBUG_WORKTREES=linux-sg2002-cryptodma \
   make ONEKVM_MACHINE=onekvm-nanokvm build package \
   linux-sophgo onekvm-device-nanokvm-boot \
   onekvm-device-nanokvm-kernel-module-spacc-offload openssl onekvm-core
@@ -29,8 +34,7 @@ ONEKVM_DEBUG_WORKTREES=onekvm-core,linux-sg2002-cryptodma \
 支持自动检测的 Core 在启动 HTTPS 监听器时检查 `/proc/net/tls_stat` 和
 `/proc/crypto` 中的 `ctr(onekvm)` 或 `gcm(onekvm)`。驱动加载较晚时需要重启
 `onekvm.service` 重新检测。仅注册通用 `gcm(aes)` 的机型可显式选择测试模式。
-新版 Core 将未知值按 `off` 处理，启用自动检测时请移除变量。旧版本的默认策略见
-对应 Core 的 `docs/security.md`。对照测试显式设置 `off`。
+新版 Core 将未知值按 `off` 处理，启用自动检测时请移除变量。对照测试显式设置 `off`。
 
 自动检测只检查内核和已注册的算法。若保留未启用 kTLS 的旧 OpenSSL，
 即使协商成功并选用了 AES-GCM，也可能全部由用户态处理。请同时更新
