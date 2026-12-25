@@ -162,6 +162,19 @@ soft dependency loads `onekvm_sg2002_ghash_opt` and `cvitek_spacc` first.
 Check for `ctr(onekvm)` before the first connection. The kernel instantiates
 GCM on demand.
 
+If two sets of modules share names and a kernel release during testing,
+rebuilding dependency indexes during boot can change which files load on
+the next boot. A one-time `depmod -C` search order applies only to the
+indexes it generates. After each reboot, check for `ctr-sg2002-tls` in
+`/proc/crypto` and the `ktls_dma_calls` counter below. If only
+`/proc/net/tls_stat` is present, check the loaded modules. `modinfo -n`
+shows the file selected by the current index. To identify the running
+version, compare the build ID in each of the three modules' live notes at
+`/sys/module/<module>/notes/.note.gnu.build-id` with `readelf -n` on the
+corresponding build artifact. If they differ, install the matching kernel
+and modules through the board's update process, reboot and verify a new
+connection.
+
 For AES-GCM transmission, Linux 6.18 first tries `gcm(onekvm)`. The expected
 combination is `gcm_base(ctr-sg2002-tls,ghash-sg2002-cryptodma)`. Records
 retain independent authentication. The sender aligns the ciphertext start

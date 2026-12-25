@@ -138,6 +138,15 @@ ssh DEVICE 'sh -s -- 15' < scripts/measure-ktls-tx.sh
 软依赖会先加载 `onekvm_sg2002_ghash_opt` 和 `cvitek_spacc`。
 可在首条连接之前检查 `ctr(onekvm)`。内核按需创建 GCM 实例。
 
+调试时若同一内核版本下并存两套同名模块，启动期间重建依赖索引可能改变下次
+启动选中的版本。一次性的 `depmod -C` 搜索顺序只对该次生成的索引有效。
+每次重启后检查 `/proc/crypto` 中的 `ctr-sg2002-tls` 和下文的
+`ktls_dma_calls`。若只有 `/proc/net/tls_stat`，请核对已加载模块。
+`modinfo -n` 显示当前索引指向的文件。要确认运行版本，可将三个模块在
+`/sys/module/<模块名>/notes/.note.gnu.build-id` 中的 Build ID 与对应构建产物
+的 `readelf -n` 输出比较。版本不符时，按机型升级流程安装匹配的内核和模块，
+重启后再用新连接验证。
+
 Linux 6.18 在 AES-GCM 发送时优先尝试 `gcm(onekvm)`。正常的组合是
 `gcm_base(ctr-sg2002-tls,ghash-sg2002-cryptodma)`。每条记录仍单独认证。
 发送缓冲区在取页后对齐密文起点，每条记录最多预留 15 字节页内间隙，线上长度不变。
