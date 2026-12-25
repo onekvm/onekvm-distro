@@ -70,6 +70,23 @@ systemctl restart onekvm.service
 切换偏好前应先用相同套件做对照，再与原默认套件比较。CPU 占用须在相同有效码率下比较。
 仅启用 kTLS 不保证降低 CPU 占用。
 
+### 在传输前后核对计数
+
+在本仓库根目录运行[只读采样脚本](../../scripts/measure-ktls-tx.sh)，将
+`DEVICE` 替换为已配置好的设备 SSH 目标。看到传输提示后，从另一台主机
+新建一条直连 Core 的 HTTPS 或 WSS 连接，并在采样期间发送大块数据。
+示例采样 15 秒，不安装文件，也不重启服务。
+
+```sh
+ssh DEVICE 'sh -s -- 15' < scripts/measure-ktls-tx.sh
+```
+
+在无其他 TLS 流量的窗口内，`TlsTxSw` 增长说明建立了内核发送连接。
+`ktls_dma_calls` 同时增长才能确认专用引擎参与。检查 `ktls_errors` 和
+`dma_timeouts` 有无增长。短连接在第二次采样前关闭时，`TlsCurrTxSw`
+的差值可以为零。缺失的计数器无法证明硬件空闲。累计值下降时显示
+`reset`，请在驱动稳定后重新采样。采样期间需保持驱动加载状态不变。
+
 ## 机型与驱动
 
 | 机型 | 如何确认发送路径 |

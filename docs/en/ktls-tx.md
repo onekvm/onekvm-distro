@@ -82,6 +82,26 @@ the same suite first, then compare with the original default. Match delivered
 bitrates when comparing CPU usage. Enabling kTLS alone does not guarantee
 a CPU reduction.
 
+### Measure a transfer
+
+From the repository root, run the [read-only probe](../../scripts/measure-ktls-tx.sh).
+Replace `DEVICE` with the configured SSH destination. At the prompt, open a
+fresh HTTPS or WSS connection directly to Core from another host and transfer
+a large payload. This samples for 15 seconds without installing files or
+restarting services.
+
+```sh
+ssh DEVICE 'sh -s -- 15' < scripts/measure-ktls-tx.sh
+```
+
+With other TLS traffic idle, an increase in `TlsTxSw` confirms a new kernel
+TX connection. Look for a simultaneous increase in `ktls_dma_calls` to confirm
+use of the private engine. Check for increases in `ktls_errors` and
+`dma_timeouts`. A connection that closes before the second sample can leave
+`TlsCurrTxSw` unchanged. An unavailable counter gives no evidence of engine
+activity. Keep the drivers loaded throughout the test. A decrease in a
+cumulative counter displays `reset`. Repeat the test after the driver stabilizes.
+
 ## Machines and providers
 
 | Machine | How to verify transmission |
