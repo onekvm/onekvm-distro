@@ -21,6 +21,7 @@ tls=$root/proc/net/tls_stat
 crypto=$root/proc/crypto
 offload=$root/sys/class/misc/onekvm-crypto-offload
 spacc=$root/sys/module/cvitek_spacc/parameters
+eip130=$root/sys/class/misc/axera-eip130/device/stats
 rx_selector=$root/sys/module/tls/parameters/onekvm_ce_rx
 
 if [ -r "$crypto" ]; then
@@ -67,6 +68,14 @@ read_ktls_counters() {
         read_device_counters "$offload"/ktls_dma_calls "$offload"/ktls_cached_calls \
             "$offload"/ktls_sw_calls "$offload"/ktls_errors \
             "$spacc"/dma_jobs "$spacc"/dma_timeouts "$spacc"/ctr_inplace
+        # AX620E exposes one set of engine counters for the entire device.
+        # Keep them distinct from the per-direction OneKVM TLS counters.
+        if [ -r "$eip130" ]; then
+            awk 'NF == 2 && $2 ~ /^[0-9]+$/ &&
+                 $1 ~ /^(requests|bytes|errors|timeouts|poisoned|submissions|completions|unexpected_irqs|recoveries)$/ {
+                     print "eip130_" $1, $2
+                 }' "$eip130"
+        fi
     fi
 }
 
@@ -74,6 +83,16 @@ before=$(read_ktls_counters)
 printf 'Start a new transfer now. Measuring for %s s.\n' "$seconds"
 sleep "$seconds"
 after=$(read_ktls_counters)
+if [ "$direction" = tx ] && [ -r "$eip130" ]; then
+    echo "EIP-130 counters cover all engine clients, including non-TLS traffic."
+    # GCM instances can be created lazily by the first connection.
+    if [ -r "$crypto" ]; then
+        awk '$1 == "name" { algorithm = $3 }
+             $1 == "driver" && (algorithm == "ctr(aes)" || algorithm == "gcm(aes)") {
+                 print "Registered", algorithm, "driver", $3
+             }' "$crypto"
+    fi
+fi
 printf '%s\n---\n%s\n' "$before" "$after" | awk -v direction="$direction" '
     /^---$/ { second = 1; next }
     NF == 2 && $2 ~ /^[0-9]+$/ {

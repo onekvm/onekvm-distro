@@ -12,6 +12,19 @@ TLS 1.3 换钥由 OpenSSL 管理。WebRTC 的 DTLS/SRTP 和反向代理对外的
 请确认[预编译的 Core](core-prebuilt.md) 支持 `ONEKVM_KTLS_TX`。仅更新内核和库
 不会改变旧版应用的 TLS 策略。
 
+[共享内核配置](../../meta-onekvm-bsp/recipes-kernel/linux/files/onekvm-kernel-modules.cfg)
+采用 `CONFIG_TLS=y`，将 TLS 记录层编入内核。可以在提供 `/proc/config.gz`
+的设备上用 `zcat /proc/config.gz | grep -w CONFIG_TLS` 核对运行中的配置。
+
+若选 `CONFIG_TLS=m`，镜像中需要包含配套的 `kernel-module-tls` 包和依赖。
+在 Core 启动前加载 `tls`，自动检测才能看到 `/proc/net/tls_stat`。可通过
+`modules-load.d` 安排开机加载，安装模块包仍需单独配置。要在已安装配套
+模块的设备上临时试用，可先执行 `modprobe tls`，确认能读取
+`/proc/net/tls_stat` 后再按下文重启服务。加载后与内建版使用同一套 TLS 接口。
+
+原内核若关闭了 TLS，还会缺少配套代码，网络结构布局也可能不同。即使
+`uname -r` 没变，也要一起更新内核和配套模块。
+
 SG2002 还需要能注册 `ctr-sg2002-tls` 的 [CryptoDMA 模块](https://github.com/onekvm/linux-sg2002-cryptodma)。
 若配方固定的驱动版本缺少该提供者，kTLS 无法使用硬件 AES-CTR。
 可把新版驱动检出到本仓库的同级目录，在本仓库根目录运行以下命令。
@@ -129,12 +142,31 @@ ssh DEVICE 'sh -s -- 15' < scripts/measure-ktls-tx.sh
 | --- | --- |
 | NanoKVM SG2002 | 按下文检查私有 CTR 驱动、GHASH 和 CryptoDMA 计数 |
 | PicoKVM RV1106 | 按 [PicoKVM kTLS 指南](picokvm-ktls.md) 检查独立的 CE 请求计数和回退条件 |
-| NanoKVM Pro / Go | 由内核选择已注册的通用算法。即使启用了 kTLS，也要通过本机引擎计数确认硬件参与 |
+| NanoKVM Pro / Go | 按下文检查标准 GCM 实现和 EIP-130 的全设备计数 |
 
 新机型可以直接使用内核已有的 `gcm(aes)` 实现。若硬件只适用于发送，
 在对应机型的内核配方中引入 `onekvm-ktls-tx.inc`，由驱动按能力注册
 `gcm(onekvm)` 或供 GCM 模板使用的 `ctr(onekvm)`。已有连接继续使用
 原来的算法实例。注册后应重新连接，并在禁用该驱动时复核通用路径。
+
+### AX620E 和 EIP-130
+
+Axera 驱动注册的是 `ctr(aes)`。仅有这个算法名时，Core 自动策略保持关闭。
+测试 AES 时可选 `prefer-aes`，新建直连会话，先核对实际协商套件和 `TlsTxSw`。
+
+若能读取 `/sys/class/misc/axera-eip130/device/stats`，发送采样脚本会在传输后
+列出已注册的 AES-CTR 和 GCM 驱动。Linux 可能在首次使用时才创建 GCM 实例。
+例如 `gcm_base(axera-eip130-ctr,ghash-generic)` 由引擎执行 CTR，CPU 处理 GHASH。
+仅看注册列表无法确定某条连接实际使用了哪个实现。
+
+保持其他引擎使用者空闲，比较同一文件、同一套件在用户态和 kTLS 下的
+`eip130_requests`、`eip130_bytes`、`eip130_submissions` 和 `eip130_completions`。
+前两项统计成功的加密请求及其字节数，可能包含 SRTP。后两项统计硬件提交和完成次数。
+一次请求可能拆成多次提交，读取硬件随机数也会增加提交和完成次数。
+只看到后两项增加，无法证明 AES 正在使用引擎。
+
+确认 `eip130_poisoned` 保持为零，错误、超时和恢复次数没有增加。
+仅有全设备的引擎活动时，单连接检查仍报告 `kernel-only`。
 
 ## NanoKVM SG2002
 
