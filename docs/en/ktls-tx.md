@@ -14,6 +14,23 @@ Build the target OpenSSL with `enable-ktls`. The running kernel needs
 [prebuilt Core](core-prebuilt.md) supports `ONEKVM_KTLS_TX`. Updating the
 kernel and libraries alone leaves an older application's TLS policy unchanged.
 
+The [shared kernel configuration](../../meta-onekvm-bsp/recipes-kernel/linux/files/onekvm-kernel-modules.cfg)
+uses `CONFIG_TLS=y` to build the TLS record layer into the kernel. On devices
+that expose `/proc/config.gz`, run `zcat /proc/config.gz | grep -w CONFIG_TLS`
+to check the running configuration.
+
+For `CONFIG_TLS=m`, include the matching `kernel-module-tls` package and its
+dependencies in the image. Load `tls` before Core starts so automatic
+detection can see `/proc/net/tls_stat`. A `modules-load.d` entry schedules
+the load at boot. Configure package installation separately. For a temporary
+trial with matching modules already installed, run `modprobe tls` and check
+that `/proc/net/tls_stat` is readable before restarting the service as shown
+below. Once loaded, the module exposes the same TLS interface as a built-in kernel.
+
+A kernel built with TLS disabled lacks supporting code and may have a
+different network structure layout.
+Upgrade the kernel and its module set together even if `uname -r` is unchanged.
+
 For SG2002, use a [CryptoDMA module](https://github.com/onekvm/linux-sg2002-cryptodma)
 that registers `ctr-sg2002-tls`. A recipe pinned to a version without this
 provider cannot offload AES-CTR for kTLS. To test a newer driver, check it
@@ -152,7 +169,7 @@ cumulative counter displays `reset`. Repeat the test after the driver stabilizes
 | --- | --- |
 | NanoKVM SG2002 | Check the private CTR provider, GHASH and CryptoDMA counters below |
 | PicoKVM RV1106 | Follow the [PicoKVM kTLS guide](picokvm-ktls.md) for the separate CE counters and fallback conditions |
-| NanoKVM Pro / Go | The kernel selects among registered general-purpose algorithms. Check local engine counters to establish hardware use even when kTLS is active. |
+| NanoKVM Pro / Go | Check the standard GCM implementation and the device-wide EIP-130 counters below |
 
 A new board can use an existing kernel `gcm(aes)` implementation. For
 TX-only hardware, include `onekvm-ktls-tx.inc` in the board kernel recipe
@@ -160,6 +177,31 @@ and register `gcm(onekvm)` or the GCM template's `ctr(onekvm)` when the
 driver meets the hardware requirements. Existing connections retain their
 algorithm instances. Reconnect after registration and also verify the
 generic path with the provider disabled.
+
+### AX620E and EIP-130
+
+The Axera driver registers `ctr(aes)`. This name alone leaves Core's automatic
+policy off. To test with AES, select `prefer-aes` and start a new direct
+connection. Verify the negotiated cipher and `TlsTxSw` first.
+
+When `/sys/class/misc/axera-eip130/device/stats` is readable, the transmit
+probe also prints the registered AES-CTR and GCM drivers after the transfer.
+Linux may create the GCM instance on first use. In an implementation such as
+`gcm_base(axera-eip130-ctr,ghash-generic)`, the engine supplies CTR and the
+CPU handles GHASH. A registered driver alone cannot identify the implementation
+used by a particular connection.
+
+Observe `eip130_requests`, `eip130_bytes`, `eip130_submissions` and
+`eip130_completions` with other engine clients idle. Compare against a
+userspace transfer of the same file and cipher. The first two counters
+measure successful cipher requests and their byte counts, including SRTP.
+The last two count hardware submissions and completions. A request can span
+multiple submissions. Hardware random number reads also increment both
+hardware counters, so those increments alone cannot establish AES activity.
+
+Check that `eip130_poisoned` stays zero and that errors, timeouts and
+recoveries do not increase. The single-connection check still reports
+`kernel-only` when only device-wide activity is available.
 
 ## NanoKVM SG2002
 

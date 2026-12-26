@@ -77,6 +77,47 @@ class CheckKtlsTx(unittest.TestCase):
             self.assertEqual(probe.verdict(OK + text + "\n", AES)[0], "error")
         self.assertEqual(probe.verdict(OK.replace("1 1 0", "1 2 1"), AES)[0], "error")
 
+    def eip130(self, requests="1", poisoned="0", extra=""):
+        # AX620E probe output: device-wide counters plus the general GCM line.
+        return (OK.replace("Registered provider ctr-sg2002-tls\n", "")
+                .replace("ktls_dma_calls 7 9 2\n", "")
+                .replace("ktls_errors 1 1 0\n", "")
+                + "Registered ctr(aes) driver axera-eip130-ctr\n"
+                + "Registered gcm(aes) driver gcm_base(axera-eip130-ctr,ghash-neon)\n"
+                + f"eip130_requests 0 {requests} {requests}\n"
+                + f"eip130_completions 0 {requests} {requests}\n"
+                + f"eip130_poisoned 0 {poisoned} {poisoned}\n" + extra)
+
+    def test_ax620e_device_wide_engine_stays_kernel_only(self):
+        for requests in ("1", "500"):
+            self.assertEqual(probe.verdict(self.eip130(requests), AES)[0], "kernel-only")
+        self.assertEqual(probe.verdict(self.eip130("1"), "TLS_AES_256_GCM_SHA384")[0], "kernel-only")
+
+    def test_ax620e_hardware_needs_the_onekvm_dma_counter(self):
+        text = self.eip130() + "ktls_dma_calls 7 9 2\nktls_errors 1 1 0\n"
+        text = text.replace("Registered ctr(aes)",
+                            "Registered provider ctr-sg2002-tls\nRegistered ctr(aes)", 1)
+        self.assertEqual(probe.verdict(text, AES)[0], "hardware")
+
+    def test_ax620e_device_wide_errors(self):
+        for extra in ("eip130_errors 0 1 1\n", "eip130_timeouts 0 1 1\n",
+                      "eip130_unexpected_irqs 0 2 2\n", "eip130_recoveries 0 1 1\n"):
+            self.assertEqual(probe.verdict(self.eip130(extra=extra), AES)[0], "error")
+        # An engine already poisoned before the window fails the sample.
+        poisoned = self.eip130().replace("eip130_poisoned 0 0 0", "eip130_poisoned 1 1 0")
+        self.assertEqual(probe.verdict(poisoned, AES)[0], "error")
+        self.assertEqual(probe.verdict(self.eip130(poisoned="1"), AES)[0], "error")
+
+    def test_ax620e_chacha_with_other_engine_traffic_stays_kernel_only(self):
+        # ChaCha kTLS never uses the AES engine. Concurrent SRTP keeps the
+        # device-wide counters moving, which must not look like engine use.
+        text = self.eip130(requests="37").replace("TlsTxSw 4 5 1", "TlsTxSw 4 5 1")
+        self.assertEqual(probe.verdict(text, CHACHA)[0], "kernel-only")
+
+    def test_ax620e_requests_without_a_new_ktls_connection(self):
+        text = self.eip130().replace("TlsTxSw 4 5 1", "TlsTxSw 4 4 0")
+        self.assertEqual(probe.verdict(text, AES)[0], "userspace")
+
 
 if __name__ == "__main__":
     unittest.main()

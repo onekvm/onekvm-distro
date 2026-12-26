@@ -77,6 +77,10 @@ def verdict(output, cipher):
         return "ambiguous", "Core or the system restarted during the check"
     if any(delta.get(k) for k in ("ktls_errors", "dma_timeouts", "ctr_inplace", "TlsTxRekeyError")):
         return "error", "An engine or TLS error counter increased"
+    if before.get("eip130_poisoned") or any(delta.get(k) for k in (
+        "eip130_poisoned", "eip130_errors", "eip130_timeouts", "eip130_unexpected_irqs", "eip130_recoveries",
+    )):
+        return "error", "EIP-130 reported a device-wide error or recovery"
     if not {"TlsTxSw", "TlsCurrTxSw"} <= delta.keys():
         return "unavailable", "No kernel TLS TX counters"
     if (before["TlsCurrTxSw"] or delta["TlsCurrTxSw"] or delta["TlsTxSw"] > 1
@@ -87,6 +91,8 @@ def verdict(output, cipher):
         if dma:
             return "ambiguous", "Engine activity without a new kTLS TX connection"
         return "userspace", "No new kTLS TX connection. Check the mode, kernel and both OpenSSL libraries"
+    if not dma and delta.get("eip130_requests"):
+        return "kernel-only", "kTLS TX observed. EIP-130 activity cannot be attributed to this connection alone"
     if (not dma or "ktls_errors" not in delta
             or not any(line.startswith("Registered provider ") for line in output.splitlines())):
         return "kernel-only", "kTLS TX observed. OneKVM engine use is unconfirmed"
