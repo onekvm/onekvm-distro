@@ -24,8 +24,12 @@ WebRTC 的 SRTP 协议和设备节点权限保持不变。
 
 ## 应用与接收策略
 
-**`ONEKVM_KTLS_TX` 只控制发送。** 只请求 TX 的 Core 仍由 OpenSSL 处理接收。
-要使用硬件解密，应用须在读方向启用 kTLS。OpenSSL 应用可在握手后检查
+只请求 TX 的 Core 仍由 OpenSSL 处理接收。在支持 [Core 接收卸载](ktls-tx.md)
+的版本上，保留下表中允许尝试 kTLS 的发送策略，设置 `ONEKVM_KTLS_RX=on`
+或 `1` 后重启服务。`ONEKVM_KTLS_TX=off` 会关闭两个方向。要保留发送卸载并
+恢复用户态接收，移除接收选项。如果其他配置仍启用接收卸载，显式设置
+`ONEKVM_KTLS_RX=off`。每次修改后重载 systemd 并重启服务。
+OpenSSL 应用可在握手后检查
 `BIO_get_ktls_recv(SSL_get_rbio(ssl))`，返回正值表示已启用内核接收。
 
 PicoKVM 默认在首次安装接收密钥时为 AES-GCM 选择同步 RV1106 驱动。
@@ -103,6 +107,10 @@ SRTP 的用户空间复制在这把锁之外进行。CE 传输失败会返回错
 若连接在采样结束前已关闭，当前连接数的差值可能为零。仅有 `TlsRxSw` 增加
 不能确认使用了硬件。成功上传时，检查 `TlsDecryptError`、`ktls_rx_badmsg`
 和 `ktls_rx_errors` 均未增加。缺失的 DMA 计数显示为 `unavailable`。
+
+DMA 总数和成功使用可缓存输出缓冲区的请求数分开读取。传输进行时，两次读取之间
+仍可能有请求完成，同一窗口内后者的增量可能短暂高于总数增量。比较两者时，在
+建立连接前和关闭连接后分别连续读取两次，确认各组读数稳定且没有其他 TLS 流量。
 
 在独占测试窗口内，传输前、连接存活期间和结束后分别采样。驱动计数是整机累计值，
 应取同一次启动中的差值。发送大块 AES-GCM 数据时，确认 `TlsCurrTxSw` 在连接期间
