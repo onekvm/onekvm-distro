@@ -13,6 +13,7 @@ SRC_URI += " \
     file://0003-media-rockchip-kmpp.patch \
     file://0004-crypto-rockchip-gcm-for-ktls-tx.patch \
     file://0005-crypto-rockchip-gcm-for-ktls-rx.patch \
+    file://0006-media-rockchip-cif-return-capture-buffers-once.patch \
     file://onekvm-picokvm-nfs.cfg \
 "
 
