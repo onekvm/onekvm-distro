@@ -2,9 +2,9 @@
 
 [English](../en/ktls-tx.md) | 简体中文
 
-Core 可以把 HTTPS 和 WSS 的 TLS 记录发送交给 Linux。握手、证书、接收和
-TLS 1.3 换钥由 OpenSSL 管理。WebRTC 的 DTLS/SRTP 和反向代理对外的 TLS
-不经过此路径。
+Core 可以把 HTTPS 和 WSS 的 TLS 记录发送交给 Linux。OpenSSL 管理握手、
+证书和 TLS 1.3 换钥，默认还负责接收。支持接收卸载的 Core 可以同时请求
+内核接收。WebRTC 的 DTLS/SRTP 和反向代理对外的 TLS 不经过此路径。
 
 ## 前提与启用
 
@@ -83,12 +83,26 @@ systemctl daemon-reload
 systemctl restart onekvm.service
 ```
 
+### 可选的接收卸载
+
+先确认安装的 Core 支持 `ONEKVM_KTLS_RX`。仅支持发送的版本会继续用 OpenSSL
+接收。上表中的策略须允许尝试 kTLS 发送，`ONEKVM_KTLS_TX=off` 会关闭两个方向。
+
+测试上传时，在上面的临时配置文件中保留 `Environment=ONEKVM_KTLS_TX=prefer-aes`，
+另起一行添加 `Environment=ONEKVM_KTLS_RX=on`。重载并重启服务后建立新连接。
+`on` 和 `1` 请求内核接收，未设置或其他值均由 OpenSSL 接收。此选项不改变套件顺序。
+
+协商的套件和运行环境决定内核能接管哪些方向。分别核对发送和接收计数，
+并按机型确认驱动是否参与。上传可参照 [PicoKVM 的收发验证](picokvm-ktls.md)。
+接收认证失败会终止连接。
+
 ## 分层验证
 
 | 观察位置 | 能确定的事实 |
 | --- | --- |
-| Core 调试日志中的 `cipher`、`ktls_tx` | 该次握手的套件和 OpenSSL 是否把发送交给内核 |
-| `/proc/net/tls_stat` 的 `TlsTxSw`、`TlsCurrTxSw` | 网络命名空间内累计和当前使用内核软件记录层的连接数 |
+| Core 调试日志中的 `cipher`、`ktls_tx` 和支持接收卸载时的 `ktls_rx` | 该次握手的套件和 OpenSSL 交给内核的方向 |
+| `/proc/net/tls_stat` 的 `TlsTxSw`、`TlsCurrTxSw` | 网络命名空间内累计和当前使用内核软件记录层发送的连接数 |
+| `/proc/net/tls_stat` 的 `TlsRxSw`、`TlsCurrRxSw` | 累计和当前使用内核软件记录层接收的连接数 |
 | `/proc/crypto` | 已注册的算法与模板实例，无法据此判断某条连接是否用了硬件 |
 | 加密驱动计数器的传输前后差值 | 驱动收到的请求、软件回退及错误 |
 
@@ -202,7 +216,8 @@ write_burst=6 poll_interval_us=1` 和 `ctr_chain=0 rtos_ghash=0`。
 禁止物理原地 DMA 和原生 CTR。
 
 SG2002 的 GHASH 使用与数据相关的查表，无法保证恒定时间。要求恒定时间的
-部署需核验所选实现。`ONEKVM_KTLS_TX=off` 只影响 Core 新连接的发送路径。
+部署需核验所选实现。`ONEKVM_KTLS_TX=off` 让 Core 的新连接使用用户态 TLS。
+其他服务仍可使用该驱动。
 
 ### 按需自测
 

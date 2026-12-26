@@ -29,11 +29,15 @@ SRTP protocol and device permissions stay unchanged.
 
 ## Application and receive policy
 
-**`ONEKVM_KTLS_TX` controls transmission only.** Core builds that request
-only TX still use OpenSSL for reception. To use hardware decryption, the
-application must enable kTLS on the read side. With OpenSSL, a positive
-result from `BIO_get_ktls_recv(SSL_get_rbio(ssl))` after the handshake
-confirms kernel reception.
+Core builds that request only TX still use OpenSSL for reception. On builds
+with [Core receive offload](ktls-tx.md), choose a transmit policy below
+that allows a kTLS attempt, set `ONEKVM_KTLS_RX=on` or `1`, and restart the
+service. `ONEKVM_KTLS_TX=off` disables both directions. To keep TX enabled
+and return to userspace reception, remove the RX option or set
+`ONEKVM_KTLS_RX=off` if another setting enables it. Reload systemd and
+restart the service after each change. A positive result from OpenSSL's
+`BIO_get_ktls_recv(SSL_get_rbio(ssl))` after the handshake confirms
+kernel reception.
 
 By default, PicoKVM selects the synchronous RV1106 driver when kTLS installs
 the first AES-GCM receive key. If the driver is unavailable, Linux selects
@@ -134,6 +138,13 @@ can return to its initial value. A rise in `TlsRxSw` alone only confirms
 kernel reception. For a successful upload, check that `TlsDecryptError`,
 `ktls_rx_badmsg` and `ktls_rx_errors` stay unchanged. The script reports
 missing DMA counters as `unavailable`.
+
+The DMA total and the number of successful requests using the cacheable
+output buffer are read separately. Requests can finish between reads, so
+the second count can increase by more than the total over a sampled
+interval. To compare them,
+take two readings before opening the connection and two after closing it.
+Check that each pair is stable and no other TLS traffic is present.
 
 Sample before a transfer, while the connection is live and after it closes
 in an exclusive test window. Driver counters are system-wide. Use differences

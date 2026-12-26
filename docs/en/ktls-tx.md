@@ -3,9 +3,10 @@
 English | [简体中文](../zh/ktls-tx.md)
 
 Core can delegate TLS record transmission for HTTPS and WSS to Linux.
-OpenSSL manages handshakes, certificates, receive processing and TLS 1.3 key
-updates. WebRTC DTLS/SRTP and TLS terminated at a reverse proxy have
-separate paths.
+OpenSSL manages handshakes, certificates and TLS 1.3 key updates. It also
+handles reception by default. Core builds with receive offload can request
+both directions. WebRTC DTLS/SRTP and TLS terminated at a reverse proxy
+have separate paths.
 
 ## Requirements and activation
 
@@ -100,12 +101,31 @@ systemctl daemon-reload
 systemctl restart onekvm.service
 ```
 
+### Optional receive offload
+
+Check that the installed Core build supports `ONEKVM_KTLS_RX`. TX-only
+builds continue to receive through OpenSSL. The policy in the table above
+must allow a kTLS TX attempt. `ONEKVM_KTLS_TX=off` disables both directions.
+
+To test uploads, keep `Environment=ONEKVM_KTLS_TX=prefer-aes` in the
+temporary drop-in above and add `Environment=ONEKVM_KTLS_RX=on` on a new line.
+Reload systemd, restart the service and open a new connection. Both `on`
+and `1` request kernel reception. An unset variable or any other value
+keeps reception in OpenSSL. This option leaves the suite order unchanged.
+
+The negotiated suite and runtime support determine which directions the
+kernel can handle. Check each direction separately and use board-specific
+driver counters to confirm hardware use. For an upload example, see
+[PicoKVM TX and RX verification](picokvm-ktls.md). An authentication
+failure on receive terminates the connection.
+
 ## Verification
 
 | Evidence | What it establishes |
 | --- | --- |
-| Core debug fields `cipher` and `ktls_tx` | The suite and whether OpenSSL handed transmission to the kernel for this connection |
-| `TlsTxSw` and `TlsCurrTxSw` in `/proc/net/tls_stat` | Cumulative and active connections using the kernel software record layer in this network namespace |
+| Core debug fields `cipher`, `ktls_tx` and, on builds with RX support, `ktls_rx` | The negotiated suite and which directions OpenSSL handed to the kernel for this connection |
+| `TlsTxSw` and `TlsCurrTxSw` in `/proc/net/tls_stat` | Cumulative and active connections sending through the kernel software record layer in this network namespace |
+| `TlsRxSw` and `TlsCurrRxSw` in `/proc/net/tls_stat` | Cumulative and active connections receiving through the kernel software record layer |
 | `/proc/crypto` | Registered algorithms and template instances. This alone cannot establish hardware use on a connection. |
 | Changes in driver counters across a transfer | Requests the driver handled, software fallback and errors |
 
@@ -250,8 +270,8 @@ Never use physical in-place DMA or native CTR.
 
 The SG2002 GHASH implementation uses data-dependent table lookups and
 does not guarantee constant-time execution. Check the selected provider
-if your deployment requires constant time. `ONEKVM_KTLS_TX=off` only
-changes transmission for new Core connections.
+if your deployment requires constant time. `ONEKVM_KTLS_TX=off` keeps new
+Core connections in userspace TLS. Other services can still use the driver.
 
 ### Run the optional self-test
 
