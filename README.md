@@ -353,6 +353,10 @@ Tests that depend on build outputs are skipped when those outputs are missing.
 Select `video_only` when starting the workflow manually to build the image and
 run just the video checks. This mode skips the release evidence upload.
 Both modes test the five video extension commits in `kas/components-extensions.lock`.
+After a successful run, download `onekvm-oe-x86-video-<run_id>-<attempt>` from
+the run's Artifacts for the test summary, IPK checksums and picture count for
+each recording. This artifact excludes recordings and the guest console log.
+
 For a local run with a candidate plugin, set `ONEKVM_DEBUG_WORKTREES` to its
 repository name when building the packages, for example
 `ONEKVM_DEBUG_WORKTREES=onekvm-extension-rtsp`.

@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 720
     permissions:
       contents: read
+    env:
+      VIDEO_RUN: video-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: Check out distribution
@@ -108,7 +110,7 @@ jobs:
           ONEKVM_WORKSPACE_DIR: ${{ vars.ONEKVM_CI_WORKSPACE }}
           ONEKVM_COMPONENT_LOCAL_MIRROR: "1"
           ONEKVM_DISABLE_DEV_REPOS: "1"
-          ONEKVM_TEST_RESULTS_DIR: /work/test-results/video-${{ github.run_id }}-${{ github.run_attempt }}
+          ONEKVM_TEST_RESULTS_DIR: /work/test-results/${{ env.VIDEO_RUN }}
         run: |
           make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build package onekvm-extension-vnc onekvm-extension-rustdesk onekvm-extension-rtsp onekvm-extension-rdp onekvm-extension-sunshine onekvm-freerdp uriparser json-c
           status=0
@@ -135,6 +137,17 @@ jobs:
           path: workspace/onekvm-distro/.oe/release/ci-${{ github.run_id }}-${{ github.run_attempt }}/
           if-no-files-found: error
           compression-level: 0
+
+      - name: Upload QEMU video results
+        uses: actions/upload-artifact@v7
+        with:
+          name: onekvm-oe-x86-${{ env.VIDEO_RUN }}
+          path: |
+            workspace/onekvm-distro/.oe/test-results/${{ env.VIDEO_RUN }}/oe-x86-video-*/summary.txt
+            workspace/onekvm-distro/.oe/test-results/${{ env.VIDEO_RUN }}/oe-x86-video-*/packages.sha256
+            workspace/onekvm-distro/.oe/test-results/${{ env.VIDEO_RUN }}/oe-x86-video-*/*.frames
+          include-hidden-files: true
+          if-no-files-found: error
 
       - name: Upload failure diagnostics
         if: failure()
