@@ -120,6 +120,10 @@ END {
         if (mirror_local != "" && key == "video-soph-mmf")
             write_recipe_mirror("onekvm-video-soph-mmf-modules", "osdrv-sg200x", "sg200x-dev")
     }
+    # The x86 acceptance runner has a local checkout with the pinned UI commit.
+    # It may be on a release branch, so use the recipe pin without a branch check.
+    if (mirror_local != "" && !is_debug("onekvm-ui"))
+        print "    ONEKVM_COMPONENT_GIT_URI:pn-onekvm-ui:onekvm-qemux86-64 = \"" local_source("onekvm-ui") "\""
     # Contributed Apps can build the screen SDK without loading the device layer.
     if (mirror_local != "" && !("screen-display-device" in repositories))
         print "    ONEKVM_COMPONENT_GIT_URI:pn-onekvm-screen-ui-native = \"" local_source("onekvm-screen-display") "\""

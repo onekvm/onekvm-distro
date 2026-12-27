@@ -222,9 +222,38 @@ append。补丁规则见 [补丁归属](docs/zh/oe-patch-ownership.md)。
 | --- | --- |
 | `make test x86 smoke` | 快速回归：3 次冷启动和一次签名 A/B 更新与自动回滚 |
 | `make test x86 runtime` | 冷启动、A/B、签名与访问控制、存储故障、断电恢复、多轮 A/B 循环 |
+| `make test x86 video` | 在一次性虚拟机中安装、启用、探测并卸载 VNC、RustDesk、RTSP、RDP 和 Sunshine。分别验证 RustDesk 和 RTSP 的单路、双路收帧，再验证两种协议并发收帧。 |
 | `make test x86 build-paths` | sstate、clean 和断网复建，比对 SquashFS、内核和 initramfs 内容 |
 | `make test x86 evidence` | 归档发布产物和测试证据到 `.oe/release/<id>/`，附统一 `SHA256SUMS` |
 | `make test x86 all` | 依次构建镜像、`build-paths`、`runtime`、`evidence` |
+
+视频插件测试需要 x86 镜像和本地 IPK。先构建镜像，再一起构建所需软件包。
+
+```sh
+make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build image
+make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build package \
+    onekvm-extension-vnc onekvm-extension-rustdesk onekvm-extension-rtsp \
+    onekvm-extension-rdp onekvm-extension-sunshine onekvm-freerdp uriparser json-c
+make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 video
+```
+
+虚拟机通过扩展宿主安装本地插件。只有明确依赖系统 FreeRDP 的 RDP 0.1.2-r0 和
+0.1.3-r0 软件包使用 opkg，测试摘要会注明。虚拟机将 RustDesk 客户端上限设为 2。
+两个客户端分别通过回环地址连接，使用临时密码登录。测试从 IDR 帧开始检查两种协议的 H.264 图像边界
+与时间戳，并确认第二路退出后第一路原连接仍能收帧。VNC 完成 RFB
+初始化并检查画面尺寸与像素深度。RDP 协商 NLA。Sunshine 处理 Moonlight 省略
+`phrase` 的配对请求。模拟视频后端仅支持 H.264。测试将 RTSP 偏好设为 H.265，
+检查服务能否按实际编码声明并传输 H.264。每个客户端都要从 IDR 开始接收，
+RTSP 同一张画面的所有切片共用一个时间戳。每次移除插件后都检查 systemd
+记录的视频服务故障，同时检查虚拟机控制台是否记录了视频进程崩溃。
+关机后再查一次控制台。
+
+构建主机安装了 FFmpeg 时，同一命令会把五份视频都解码到各自最后一张完整画面，
+覆盖第二路接入前、并发播放和第二路退出后。每份视频须无错误地解出至少 5 帧，
+解码帧数须与收到的完整视频访问单元数量相同。RustDesk 的时间戳精度为毫秒，
+不同的画面可能共用一个时间戳。测试单独检查时间戳是否持续增加，摘要分别列出
+传输时间戳计数和解码帧数。
+主机没有 FFmpeg 时，摘要会注明跳过解码。MJPEG 和实际客户端显示在实机验证。
 
 次数用 `OE_X86_BOOT_RUNS`（默认 20）、`OE_X86_SMOKE_BOOT_RUNS`（默认 3）、
 `OE_X86_AB_CYCLES`（默认 20）调整；`make help test x86` 列出全部子命令。手工启动
@@ -271,12 +300,20 @@ python3 -m unittest discover -s scripts/tests -p test_build_config.py  # 单个�
 | 工作流 | 触发 | 内容 |
 | --- | --- | --- |
 | `public-build.yml`（Public OE package build） | PR、推送到 `main`/`master`、手动 | 只用公开仓库准备 NanoKVM 源码，构建 Core、CLI、UI 和语言包 IPK，产物在运行的 Artifacts 中 |
-| `oe-x86.yml`（OE x86_64 acceptance） | 手动或 `oe-x86-*` tag，仅 `onekvm/onekvm-distro` | 在 self-hosted runner 上执行 `make test x86 all` |
+| `oe-x86.yml`（OE x86_64 acceptance） | 手动或 `oe-x86-*` tag，仅 `onekvm/onekvm-distro` | 在 self-hosted runner 上执行 `make test x86 all`，再构建视频插件包并执行 `make test x86 video` |
+
+手动运行时勾选 `video_only`，可构建镜像并只跑视频检查，跳过发布证据上传。
+两种模式都使用 `kas/components-extensions.lock` 中固定的五个视频插件提交。
+在本地验证候选插件时，构建包前可将 `ONEKVM_DEBUG_WORKTREES` 设为对应仓库名，
+例如 `ONEKVM_DEBUG_WORKTREES=onekvm-extension-rtsp`。
 
 x86 工作流的 runner 需要 Docker 或 Podman、至少 80 GiB 可用空间和可写 `/dev/kvm`，
-标签为 `onekvm-oe-x86`。仓库变量 `ONEKVM_CI_WORKSPACE` 指向 runner 上的源码工作区，
+标签为 `onekvm-oe-x86`。在 runner 主机安装 FFmpeg 可检查 H.264 解码结果。未安装时，
+工作流仍检查协议和视频传输，摘要会注明跳过解码。
+仓库变量 `ONEKVM_CI_WORKSPACE` 指向 runner 上的源码工作区，
 其中须有私有层、配方使用的同级 Git 仓库、`kas/components.lock` 固定的提交和 QEMU 桌面
-rootfs。runner 上有私有源码，而 fork 的 PR 可以自带工作流并指定任意 runner 标签，
+rootfs。x86 本地镜像从 runner 的 `onekvm-ui` 仓库读取 UI 配方固定的提交，
+该提交可在任意分支。runner 上有私有源码，而 fork 的 PR 可以自带工作流并指定任意 runner 标签，
 因此：
 
 - runner 只登记在仅允许本仓库使用的 runner 组；

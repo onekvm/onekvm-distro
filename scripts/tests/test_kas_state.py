@@ -120,6 +120,26 @@ class KasStateTests(unittest.TestCase):
         self.assertIn('BBLAYERS:append = " /sources/example/oe-recipes"', config)
         self.assertNotIn("BBLAYERS:append = \" /sources/other/", config)
 
+    def test_x86_ui_mirror_preserves_recipe_pin_and_debug_worktree(self):
+        lock = self.root / "empty.lock"
+        lock.write_text("")
+        output = self.root / "components.yml"
+        generator = REPO / "scripts/generate-component-kas.sh"
+        setting = "ONEKVM_COMPONENT_GIT_URI:pn-onekvm-ui"
+        for mirror, debug, enabled in [("", "", False), ("1", "", True),
+                                       ("1", "onekvm-ui", False)]:
+            with self.subTest(mirror=mirror, debug=debug):
+                subprocess.run([str(generator), str(lock), str(output), mirror, debug],
+                               check=True)
+                config = output.read_text()
+                if enabled:
+                    self.assertIn(
+                        f'{setting}:onekvm-qemux86-64 = '
+                        '"git:///sources/onekvm-ui;protocol=file;nobranch=1"', config)
+                else:
+                    self.assertNotIn(setting, config)
+                self.assertNotIn("SRCREV:pn-onekvm-ui", config)
+
     def test_component_local_mirror_overrides_the_mmf_modules_source(self):
         mmf = next(line.split("|") for line in
                    (REPO / "kas/components-machines.lock").read_text().splitlines()

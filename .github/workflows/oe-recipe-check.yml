@@ -50,6 +50,7 @@ jobs:
           python3 -m unittest \
             scripts.tests.test_kas_state.KasStateTests.test_component_release_branch_is_used_by_kas_and_bitbake \
             scripts.tests.test_kas_state.KasStateTests.test_component_local_mirror_overrides_the_mmf_modules_source \
+            scripts.tests.test_kas_state.KasStateTests.test_x86_ui_mirror_preserves_recipe_pin_and_debug_worktree \
             scripts.tests.test_kas_state.KasStateTests.test_standalone_screen_sdk_source_uses_the_screen_pin_and_mirror \
             scripts.tests.test_kas_state.KasStateTests.test_machine_components_are_filtered_by_machine \
             scripts.tests.test_kas_state.KasStateTests.test_local_lock_adds_requested_and_debug_extensions \
