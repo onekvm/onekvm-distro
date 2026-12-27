@@ -258,9 +258,47 @@ their appends. Patch rules are in [patch ownership](docs/en/oe-patch-ownership.m
 | --- | --- |
 | `make test x86 smoke` | Quick regression: 3 cold boots and one signed A/B update with automatic rollback |
 | `make test x86 runtime` | Cold boots, A/B, signatures and access control, storage faults, power-loss recovery, repeated A/B cycles |
+| `make test x86 video` | Install, enable, probe and remove VNC, RustDesk, RTSP, RDP and Sunshine in a disposable guest. Check one and two streams each for RustDesk and RTSP, then run both protocols together. |
 | `make test x86 build-paths` | sstate, clean and offline rebuilds, comparing SquashFS, kernel and initramfs contents |
 | `make test x86 evidence` | Archives release artifacts and test evidence in `.oe/release/<id>/` with one `SHA256SUMS` |
 | `make test x86 all` | Builds the image, then runs `build-paths`, `runtime` and `evidence` |
+
+The video test needs the x86 image and local IPKs. Build the packages together
+after building the image.
+
+```sh
+make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build image
+make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build package \
+    onekvm-extension-vnc onekvm-extension-rustdesk onekvm-extension-rtsp \
+    onekvm-extension-rdp onekvm-extension-sunshine onekvm-freerdp uriparser json-c
+make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 video
+```
+
+The guest installs local extensions through the extension host. Only RDP
+0.1.2-r0 and 0.1.3-r0 packages that explicitly depend on system FreeRDP use
+opkg. The summary identifies these runs. The guest allows two RustDesk clients
+with a temporary password.
+Both connect over separate loopback connections. The test checks H.264 picture
+boundaries and timestamps from an IDR onward. When the second viewer disconnects,
+the first must keep receiving pictures on its original connection.
+VNC completes RFB initialization and checks framebuffer geometry and pixel
+depth. RDP negotiates NLA. Sunshine handles a Moonlight challenge without
+`phrase`. The simulated video backend provides H.264 only. The test sets the
+RTSP preference to H.265 and requires the server to advertise and deliver
+H.264. Each viewer must start at an IDR. An RTSP picture must keep the same
+timestamp across all its slices. After each removal the test checks systemd
+for failed video services. It also checks the guest console for process
+crashes after each removal and at shutdown.
+
+With FFmpeg on the build host, the same command decodes the five recordings
+through the last complete picture on each connection. This covers playback
+before, during and after a second viewer connects. Each recording must
+decode without errors, with one picture per complete video access unit and
+at least five pictures. Distinct timestamps measure progress independently
+because RustDesk timestamps have millisecond precision. The summary reports
+transport timestamps and decoded frames separately. Without FFmpeg, the
+summary marks decoding as skipped.
+Check MJPEG and actual client display on hardware.
 
 Adjust counts with `OE_X86_BOOT_RUNS` (default 20), `OE_X86_SMOKE_BOOT_RUNS`
 (default 3) and `OE_X86_AB_CYCLES` (default 20); `make help test x86` lists every
@@ -310,13 +348,24 @@ Tests that depend on build outputs are skipped when those outputs are missing.
 | Workflow | Trigger | Contents |
 | --- | --- | --- |
 | `public-build.yml` (Public OE package build) | Pull requests, pushes to `main`/`master`, manual | Prepares NanoKVM sources from public repositories only and builds the Core, CLI, UI and language pack IPKs; artifacts are attached to the run |
-| `oe-x86.yml` (OE x86_64 acceptance) | Manual or `oe-x86-*` tags, only in `onekvm/onekvm-distro` | Runs `make test x86 all` on a self-hosted runner |
+| `oe-x86.yml` (OE x86_64 acceptance) | Manual or `oe-x86-*` tags, only in `onekvm/onekvm-distro` | Runs `make test x86 all`, then builds the video packages and runs `make test x86 video` on a self-hosted runner |
+
+Select `video_only` when starting the workflow manually to build the image and
+run just the video checks. This mode skips the release evidence upload.
+Both modes test the five video extension commits in `kas/components-extensions.lock`.
+For a local run with a candidate plugin, set `ONEKVM_DEBUG_WORKTREES` to its
+repository name when building the packages, for example
+`ONEKVM_DEBUG_WORKTREES=onekvm-extension-rtsp`.
 
 The x86 workflow runner needs Docker or Podman, at least 80 GiB of free space and a
-writable `/dev/kvm`, and carries the label `onekvm-oe-x86`. The repository variable
+writable `/dev/kvm`, and carries the label `onekvm-oe-x86`. Install FFmpeg on the
+runner host to check decoded H.264 pictures. Without it the workflow checks
+protocols and stream delivery and marks decoding as skipped. The repository variable
 `ONEKVM_CI_WORKSPACE` points to the source workspace on the runner, which must
 contain the private layer, the sibling Git repositories used by recipes, the commits
-pinned in `kas/components.lock` and the QEMU desktop rootfs. Because the runner holds
+pinned in `kas/components.lock` and the QEMU desktop rootfs. The x86 local mirror
+reads the UI recipe's pinned commit from `onekvm-ui` on the runner. That commit can
+be on any branch. Because the runner holds
 private sources and a pull request from a fork can bring its own workflow and target
 any runner label:
 

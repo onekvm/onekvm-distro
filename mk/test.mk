@@ -8,6 +8,7 @@ COMMAND_TARGET_test/x86/basic := _test-x86-basic
 COMMAND_TARGET_test/x86/edition := _test-x86-edition
 COMMAND_TARGET_test/x86/security := _test-x86-security
 COMMAND_TARGET_test/x86/storage := _test-x86-storage
+COMMAND_TARGET_test/x86/video := _test-x86-video
 COMMAND_TARGET_test/x86/power-cut := _test-x86-power-cut
 COMMAND_TARGET_test/x86/cycles := _test-x86-cycles
 COMMAND_TARGET_test/x86/build-paths := _test-x86-build-paths
@@ -64,6 +65,21 @@ _test-x86-security:
 _test-x86-storage:
 	$(KAS) shell $(KAS_X86) \
 		-c '/repo/scripts/x86/storage-test.sh'
+
+# kas needs explicit values for the guest test. Decode the samples from this
+# invocation only, after the container has released its build lock.
+export ONEKVM_TEST_RESULTS_DIR
+video-quote = '$(subst ','"'"',$(1))'
+video-vars := ONEKVM_TEST_RESULTS_DIR DEPLOY_DIR_IMAGE DEPLOY_DIR_IPK
+video-env = $(foreach var,$(video-vars),$(if $($(var)),$(var)=$(call video-quote,$($(var)))))
+video-command = KAS_BUILD_DIR=$(X86_TEST_BUILD_DIR) ONEKVM_X86_ATTEMPT=$(VIDEO_ATTEMPT) \
+	$(video-env) /repo/scripts/x86/video-test.sh
+
+.PHONY: _test-x86-video
+_test-x86-video:
+	$(eval override VIDEO_ATTEMPT := $(shell date -u +%Y%m%dT%H%M%SZ-%N))
+	ONEKVM_MACHINE=onekvm-qemux86-64 $(X86_TEST_SHELL) -c $(call video-quote,$(video-command))
+	python3 -B '$(REPO_DIR)/scripts/x86/video-decode.py' '$(VIDEO_ATTEMPT)'
 
 _test-x86-power-cut:
 	$(X86_TEST_SHELL) \
