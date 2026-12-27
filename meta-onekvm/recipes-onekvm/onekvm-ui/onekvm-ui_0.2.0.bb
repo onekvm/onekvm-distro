@@ -4,7 +4,8 @@ LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
 PR = "r76"
 
-SRC_URI = "git://github.com/onekvm/onekvm-ui.git;protocol=https;branch=master"
+ONEKVM_COMPONENT_GIT_URI ??= "git://github.com/onekvm/onekvm-ui.git;protocol=https;branch=master"
+SRC_URI = "${ONEKVM_COMPONENT_GIT_URI}"
 SRCREV = "82846b1ba506f3c94124cd113956b1ce0e273c65"
 
 DEPENDS = "python3-pillow-native"
