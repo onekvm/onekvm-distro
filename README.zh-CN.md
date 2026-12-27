@@ -304,6 +304,9 @@ python3 -m unittest discover -s scripts/tests -p test_build_config.py  # 单个�
 
 手动运行时勾选 `video_only`，可构建镜像并只跑视频检查，跳过发布证据上传。
 两种模式都使用 `kas/components-extensions.lock` 中固定的五个视频插件提交。
+运行成功后，可从该次运行的 Artifacts 下载 `onekvm-oe-x86-video-<run_id>-<attempt>`，
+查看测试摘要、IPK 校验值和每份录像的帧数。该产物不含录像和虚拟机控制台日志。
+
 在本地验证候选插件时，构建包前可将 `ONEKVM_DEBUG_WORKTREES` 设为对应仓库名，
 例如 `ONEKVM_DEBUG_WORKTREES=onekvm-extension-rtsp`。
 
