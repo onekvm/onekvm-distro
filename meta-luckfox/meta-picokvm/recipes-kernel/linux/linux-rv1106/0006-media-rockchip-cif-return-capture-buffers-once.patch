@@ -1,0 +1,568 @@
+From: OneKVM
+Subject: [PATCH] media: rkcif: return capture buffers only after DMA releases them
+
+With no spare and no dummy buffer the two ping-pong slots can reference
+one frame. QBUF publishes a spare before refilling the empty slot. If
+frame end intervenes, the interrupt can replace just one reference and
+then complete a buffer still held in the other slot. A later interrupt
+or STREAMOFF can complete the same vb2 buffer a second time.
+
+Sample the outgoing buffer under vbq_lock, update the slots and transfer
+ownership only if neither slot retains it. Account for an interrupt
+consuming the spare and for starting with just one queued buffer.
+
+Hold early frames until STREAMON succeeds. Quiesce the IRQ and tasklet
+before detaching the queues on stop or failed start. Return each buffer
+outside the spinlock with the state required by vb2, and unwind the
+pipeline references acquired by a failed start. Stop only subdevices
+that reached streaming state when part of the bridge chain failed.
+
+Upstream-Status: Inappropriate [OneKVM downstream Rockchip CIF driver]
+---
+diff --git a/drivers/media/platform/rockchip/cif/capture.c b/drivers/media/platform/rockchip/cif/capture.c
+index e620c08e8245..329700ea811d 100644
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -2654,11 +2654,13 @@ static void rkcif_assign_new_buffer_init(struct rkcif_stream *stream,
+ }
+ 
+ static int rkcif_assign_new_buffer_update(struct rkcif_stream *stream,
+-					  int channel_id)
++					  int channel_id,
++					  struct rkcif_buffer **done)
+ {
+ 	struct rkcif_device *dev = stream->cifdev;
+ 	struct rkcif_dummy_buffer *dummy_buf = &dev->hw_dev->dummy_buf;
+ 	struct v4l2_mbus_config *mbus_cfg = &dev->active_sensor->mbus;
++	struct rkcif_buffer *active = NULL;
+ 	struct rkcif_buffer *buffer = NULL;
+ 	u32 frm_addr_y, frm_addr_uv;
+ 	struct csi_channel_info *channel = &dev->channels[channel_id];
+@@ -2686,18 +2688,27 @@ static int rkcif_assign_new_buffer_update(struct rkcif_stream *stream,
+ 			      get_dvp_reg_index_of_frm1_uv_addr(channel_id);
+ 	}
+ 
++	/* QBUF can also replace a slot. Sample it under the same lock. */
++	spin_lock_irqsave(&stream->vbq_lock, flags);
++	if (stream->frame_phase == CIF_CSI_FRAME0_READY)
++		active = stream->curr_buf;
++	else if (stream->frame_phase == CIF_CSI_FRAME1_READY)
++		active = stream->next_buf;
++
+ 	if (stream->to_stop_dma && (stream->dma_en & RKCIF_DMAEN_BY_ISP)) {
+ 		v4l2_dbg(3, rkcif_debug, &dev->v4l2_dev, "%s %d\n", __func__, __LINE__);
+ 		goto stop_dma;
+ 	}
+ 
+-	spin_lock_irqsave(&stream->vbq_lock, flags);
+ 	if (!list_empty(&stream->buf_head)) {
+-
+ 		if (!dummy_buf->vaddr &&
+ 		    stream->curr_buf == stream->next_buf &&
+-		    rkcif_get_interlace_mode(stream) != RKCIF_INTERLACE_SOFT)
++		    rkcif_get_interlace_mode(stream) != RKCIF_INTERLACE_SOFT) {
++			/* Frame end got the spare before QBUF could refill. */
++			if (active && stream->lack_buf_cnt)
++				stream->lack_buf_cnt--;
+ 			ret = -EINVAL;
++		}
+ 
+ 		if (stream->frame_phase == CIF_CSI_FRAME0_READY) {
+ 			if (!stream->curr_buf)
+@@ -2760,7 +2771,10 @@ static int rkcif_assign_new_buffer_update(struct rkcif_stream *stream,
+ 		} else {
+ 			stream->curr_buf = NULL;
+ 			stream->next_buf = NULL;
+-			if (stream->lack_buf_cnt < 2)
++			/* One buffer at STREAMON can prefill both slots. */
++			if (rkcif_get_interlace_mode(stream) == RKCIF_INTERLACE_NONE)
++				stream->lack_buf_cnt = 2;
++			else if (stream->lack_buf_cnt < 2)
+ 				stream->lack_buf_cnt++;
+ 		}
+ 	}
+@@ -2819,11 +2833,11 @@ static int rkcif_assign_new_buffer_update(struct rkcif_stream *stream,
+ 				rkcif_s_rx_buffer(stream, dbufs);
+ 		}
+ 	}
+-	spin_unlock_irqrestore(&stream->vbq_lock, flags);
+-	return ret;
++	goto out;
++
+ stop_dma:
++	ret = -EINVAL;
+ 	if (stream->buf_replace_cnt) {
+-		spin_lock_irqsave(&stream->vbq_lock, flags);
+ 		buff_addr_y = stream->curr_buf_toisp->dummy.dma_addr;
+ 		if (channel->capture_info.mode == RKMODULE_MULTI_DEV_COMBINE_ONE)
+ 			rkcif_write_buff_addr_multi_dev_combine(stream,
+@@ -2856,9 +2870,17 @@ stop_dma:
+ 			stream->next_buf = NULL;
+ 		}
+ 		stream->buf_replace_cnt--;
+-		spin_unlock_irqrestore(&stream->vbq_lock, flags);
+ 	}
+-	return -EINVAL;
++out:
++	/*
++	 * Both slots can share one buffer when no spare was available.
++	 * Only hand it to vb2 after the last DMA slot has let go.
++	 */
++	if (active == stream->curr_buf || active == stream->next_buf)
++		active = NULL;
++	*done = active;
++	spin_unlock_irqrestore(&stream->vbq_lock, flags);
++	return ret;
+ }
+ 
+ static int rkcif_get_new_buffer_wake_up_mode(struct rkcif_stream *stream)
+@@ -3116,18 +3138,6 @@ static void rkcif_assign_dummy_buffer(struct rkcif_stream *stream)
+ 	spin_unlock_irqrestore(&stream->vbq_lock, flags);
+ }
+ 
+-static int rkcif_assign_new_buffer_pingpong(struct rkcif_stream *stream,
+-					     int init, int channel_id)
+-{
+-	int ret = 0;
+-
+-	if (init)
+-		rkcif_assign_new_buffer_init(stream, channel_id);
+-	else
+-		ret = rkcif_assign_new_buffer_update(stream, channel_id);
+-	return ret;
+-}
+-
+ static void rkcif_assign_new_buffer_init_rockit(struct rkcif_stream *stream,
+ 							  int channel_id)
+ {
+@@ -3811,9 +3821,7 @@ static int rkcif_csi_channel_set(struct rkcif_stream *stream,
+ 	if (rkcif_get_interlace_mode(stream) == RKCIF_INTERLACE_SOFT_AUTO)
+ 		rkcif_buf_init_interlace(stream, channel->id);
+ 	else
+-		rkcif_assign_new_buffer_pingpong(stream,
+-					 RKCIF_YUV_ADDR_STATE_INIT,
+-					 channel->id);
++		rkcif_assign_new_buffer_init(stream, channel->id);
+ 
+ 	if (mbus_type == V4L2_MBUS_CSI2_DPHY) {
+ 		//need always enable crop
+@@ -4133,9 +4141,7 @@ static int rkcif_csi_channel_set_v1(struct rkcif_stream *stream,
+ 		if (rkcif_get_interlace_mode(stream) == RKCIF_INTERLACE_SOFT_AUTO)
+ 			rkcif_buf_init_interlace(stream, channel->id);
+ 		else
+-			rkcif_assign_new_buffer_pingpong(stream,
+-							 RKCIF_YUV_ADDR_STATE_INIT,
+-							 channel->id);
++			rkcif_assign_new_buffer_init(stream, channel->id);
+ 	} else if (mode == RKCIF_STREAM_MODE_TOISP ||
+ 		 mode == RKCIF_STREAM_MODE_TOISP_RDBK) {
+ 		rkcif_assign_new_buffer_pingpong_toisp(stream,
+@@ -4233,9 +4239,7 @@ static int rkcif_csi_channel_set_v1(struct rkcif_stream *stream,
+ 	if (!(capture_info->mode == RKMODULE_MULTI_DEV_COMBINE_ONE &&
+ 	      index < capture_info->multi_dev.dev_num - 1)) {
+ 		if (mode == RKCIF_STREAM_MODE_CAPTURE)
+-			rkcif_assign_new_buffer_pingpong(stream,
+-						 RKCIF_YUV_ADDR_STATE_INIT,
+-						 channel->id);
++			rkcif_assign_new_buffer_init(stream, channel->id);
+ 		else if (mode == RKCIF_STREAM_MODE_TOISP ||
+ 			 mode == RKCIF_STREAM_MODE_TOISP_RDBK)
+ 			rkcif_assign_new_buffer_pingpong_toisp(stream,
+@@ -4439,7 +4443,8 @@ static void rkcif_stream_stop(struct rkcif_stream *stream)
+ 		}
+ 
+ 	} else {
+-		if (atomic_read(&cif_dev->pipe.stream_cnt) == 1) {
++		/* A failed STREAMON may already have dropped its reference. */
++		if (atomic_read(&cif_dev->pipe.stream_cnt) <= 1) {
+ 			val = rkcif_read_register(cif_dev, CIF_REG_DVP_CTRL);
+ 			rkcif_write_register(cif_dev, CIF_REG_DVP_CTRL,
+ 					     val & (~ENABLE_CAPTURE));
+@@ -5272,13 +5277,50 @@ static void rkcif_detach_sync_mode(struct rkcif_device *cif_dev)
+ 	mutex_unlock(&hw->dev_lock);
+ }
+ 
++/* Called with the capture DMA stopped and the stream mutex held. */
++static void rkcif_return_capture_buffers(struct rkcif_stream *stream,
++					 enum vb2_buffer_state state)
++{
++	struct rkcif_device *dev = stream->cifdev;
++	struct rkcif_buffer *buf, *next;
++	unsigned long flags;
++	LIST_HEAD(buffers);
++
++	/* The frame-end IRQ produces work for the completion tasklet. */
++	synchronize_irq(dev->hw_dev->irq);
++	tasklet_kill(&stream->vb_done_tasklet);
++
++	if (state == VB2_BUF_STATE_ERROR) {
++		if (dev->hdr.hdr_mode == HDR_X2 || dev->hdr.hdr_mode == HDR_X3)
++			rkcif_release_rdbk_buf(stream);
++		rkcif_rx_buffer_free(stream);
++	}
++
++	spin_lock_irqsave(&stream->vbq_lock, flags);
++	list_splice_init(&stream->buf_head, &buffers);
++	list_splice_tail_init(&stream->vb_done_list, &buffers);
++	if (stream->curr_buf)
++		list_add_tail(&stream->curr_buf->queue, &buffers);
++	if (stream->next_buf && stream->next_buf != stream->curr_buf)
++		list_add_tail(&stream->next_buf->queue, &buffers);
++	stream->curr_buf = NULL;
++	stream->next_buf = NULL;
++	stream->lack_buf_cnt = 0;
++	atomic_set(&stream->buf_cnt, 0);
++	spin_unlock_irqrestore(&stream->vbq_lock, flags);
++
++	list_for_each_entry_safe(buf, next, &buffers, queue) {
++		list_del(&buf->queue);
++		vb2_buffer_done(&buf->vb.vb2_buf, state);
++	}
++}
++
+ void rkcif_do_stop_stream(struct rkcif_stream *stream,
+ 			  enum rkcif_stream_mode mode)
+ {
+ 	struct rkcif_vdev_node *node = &stream->vnode;
+ 	struct rkcif_device *dev = stream->cifdev;
+ 	struct v4l2_device *v4l2_dev = &dev->v4l2_dev;
+-	struct rkcif_buffer *buf = NULL;
+ 	int ret;
+ 	struct rkcif_hw *hw_dev = dev->hw_dev;
+ 	struct rkmodule_capture_info *capture_info = &dev->channels[0].capture_info;
+@@ -5356,42 +5398,9 @@ void rkcif_do_stop_stream(struct rkcif_stream *stream,
+ 				   !stream->is_wait_dma_stop,
+ 				   msecs_to_jiffies(1000));
+ 	}
+-	if ((mode & RKCIF_STREAM_MODE_CAPTURE) == RKCIF_STREAM_MODE_CAPTURE) {
+-		/* release buffers */
+-		spin_lock_irqsave(&stream->vbq_lock, flags);
+-		if (stream->curr_buf)
+-			list_add_tail(&stream->curr_buf->queue, &stream->buf_head);
+-		if (stream->next_buf &&
+-		    stream->next_buf != stream->curr_buf)
+-			list_add_tail(&stream->next_buf->queue, &stream->buf_head);
+-		spin_unlock_irqrestore(&stream->vbq_lock, flags);
+-
+-		if (dev->hdr.hdr_mode == HDR_X2 ||
+-		    dev->hdr.hdr_mode == HDR_X3)
+-			rkcif_release_rdbk_buf(stream);
+-
+-		stream->curr_buf = NULL;
+-		stream->next_buf = NULL;
+-
+-		rkcif_rx_buffer_free(stream);
+-		list_for_each_entry(buf, &stream->buf_head, queue) {
+-			v4l2_dbg(3, rkcif_debug, &dev->v4l2_dev,
+-				 "stream[%d] buf return addr 0x%x\n",
+-				 stream->id, buf->buff_addr[0]);
+-			vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+-		}
+-		INIT_LIST_HEAD(&stream->buf_head);
+-		while (!list_empty(&stream->vb_done_list)) {
+-			buf = list_first_entry(&stream->vb_done_list,
+-					       struct rkcif_buffer, queue);
+-			if (buf) {
+-				list_del(&buf->queue);
+-				vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+-			}
+-		}
++	if (mode & RKCIF_STREAM_MODE_CAPTURE) {
++		rkcif_return_capture_buffers(stream, VB2_BUF_STATE_ERROR);
+ 		stream->total_buf_num = 0;
+-		atomic_set(&stream->buf_cnt, 0);
+-		stream->lack_buf_cnt = 0;
+ 		stream->dma_en &= ~RKCIF_DMAEN_BY_VICAP;
+ 	}
+ 
+@@ -5440,11 +5449,7 @@ void rkcif_do_stop_stream(struct rkcif_stream *stream,
+ 		if (can_reset && hw_dev->dummy_buf.vaddr)
+ 			rkcif_destroy_dummy_buf(stream);
+ 	}
+-	if (mode == RKCIF_STREAM_MODE_CAPTURE)
+-		tasklet_disable(&stream->vb_done_tasklet);
+-
+ 	stream->cur_stream_mode &= ~mode;
+-	INIT_LIST_HEAD(&stream->vb_done_list);
+ 	v4l2_info(&dev->v4l2_dev, "stream[%d] stopping finished, dma_en 0x%x\n", stream->id, stream->dma_en);
+ 	mutex_unlock(&dev->stream_lock);
+ 	rkcif_detach_sync_mode(dev);
+@@ -6223,9 +6228,7 @@ static int rkcif_stream_start(struct rkcif_stream *stream, unsigned int mode)
+ 							 RKCIF_YUV_ADDR_STATE_INIT);
+ 		} else {
+ 			if (mode == RKCIF_STREAM_MODE_CAPTURE)
+-				rkcif_assign_new_buffer_pingpong(stream,
+-						 RKCIF_YUV_ADDR_STATE_INIT,
+-						 stream->id);
++				rkcif_assign_new_buffer_init(stream, stream->id);
+ 			else if (mode == RKCIF_STREAM_MODE_TOISP ||
+ 				 mode == RKCIF_STREAM_MODE_TOISP_RDBK)
+ 				rkcif_assign_new_buffer_pingpong_toisp(stream,
+@@ -6472,6 +6475,8 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 	struct rkmodule_hdr_cfg hdr_cfg;
+ 	struct rkcif_csi_info csi_info = {0};
+ 	int rkmodule_stream_seq = RKMODULE_START_STREAM_DEFAULT;
++	bool subdevs_started = false;
++	unsigned long flags;
+ 	int ret;
+ 	int i = 0;
+ 	u32 skip_frame = 0;
+@@ -6484,7 +6489,7 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 	if ((stream->cur_stream_mode & RKCIF_STREAM_MODE_CAPTURE) == mode) {
+ 		ret = -EBUSY;
+ 		v4l2_err(v4l2_dev, "stream in busy state\n");
+-		goto destroy_buf;
++		goto out;
+ 	}
+ 	if (stream->dma_en == 0)
+ 		stream->fs_cnt_in_single_frame = 0;
+@@ -6499,8 +6504,9 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 			v4l2_err(v4l2_dev,
+ 				 "update sensor info failed %d\n",
+ 				 ret);
+-			goto out;
++			goto destroy_buf;
+ 		}
++		sensor_info = dev->active_sensor;
+ 	}
+ 	terminal_sensor = &dev->terminal_sensor;
+ 	if (terminal_sensor->sd) {
+@@ -6544,7 +6550,9 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 				v4l2_err(v4l2_dev,
+ 					 "csi num %d, max %d\n",
+ 					 csi_info.csi_num, RKCIF_MAX_CSI_NUM);
+-				goto out;
++				mutex_unlock(&hw_dev->dev_lock);
++				ret = -EINVAL;
++				goto destroy_buf;
+ 			}
+ 			for (i = 0; i < csi_info.csi_num; i++) {
+ 				csi_info.csi_idx[i] = dev->channels[0].capture_info.multi_dev.dev_idx[i];
+@@ -6579,9 +6587,6 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 	}
+ 	mutex_unlock(&hw_dev->dev_lock);
+ 
+-	if (mode == RKCIF_STREAM_MODE_CAPTURE)
+-		tasklet_enable(&stream->vb_done_tasklet);
+-
+ 	if (stream->cur_stream_mode == RKCIF_STREAM_MODE_NONE) {
+ 		ret = dev->pipe.open(&dev->pipe, &node->vdev.entity, true);
+ 		if (ret < 0) {
+@@ -6600,7 +6605,8 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 		    rkmodule_stream_seq == RKMODULE_START_STREAM_FRONT) {
+ 			ret = dev->pipe.set_stream(&dev->pipe, true);
+ 			if (ret < 0)
+-				goto destroy_buf;
++				goto close_pipe;
++			subdevs_started = true;
+ 		}
+ 		ret = v4l2_subdev_call(terminal_sensor->sd,
+ 				       core, ioctl,
+@@ -6625,14 +6631,14 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 	}
+ 
+ 	if (ret < 0)
+-		goto destroy_buf;
++		goto close_pipe;
+ 
+ 	if (stream->cur_stream_mode == RKCIF_STREAM_MODE_NONE) {
+ 		ret = video_device_pipeline_start(&node->vdev, &dev->pipe.pipe);
+ 		if (ret < 0) {
+ 			v4l2_err(&dev->v4l2_dev, "start pipeline failed %d\n",
+ 				 ret);
+-			goto pipe_stream_off;
++			goto stop_stream;
+ 		}
+ 
+ 		if (sensor_info->mbus.type != V4L2_MBUS_PARALLEL &&
+@@ -6640,8 +6646,10 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 			dev->pre_sensor_capture = stream;
+ 			ret = dev->pipe.set_stream(&dev->pipe, true);
+ 			dev->pre_sensor_capture = NULL;
+-			if (ret < 0)
++			if (ret < 0) {
++				video_device_pipeline_stop(&node->vdev);
+ 				goto stop_stream;
++			}
+ 			if (dev->active_sensor &&
+ 			    (dev->active_sensor->mbus.type == V4L2_MBUS_CSI2_DPHY ||
+ 			     dev->active_sensor->mbus.type == V4L2_MBUS_CSI2_CPHY))
+@@ -6669,35 +6677,26 @@ int rkcif_do_start_stream(struct rkcif_stream *stream, enum rkcif_stream_mode mo
+ 		}
+ 	}
+ 	dev->reset_work_cancel = false;
++	/* Only a successful STREAMON may publish early frames to vb2. */
++	spin_lock_irqsave(&stream->vbq_lock, flags);
+ 	stream->cur_stream_mode |= mode;
++	if (mode == RKCIF_STREAM_MODE_CAPTURE && !list_empty(&stream->vb_done_list))
++		tasklet_schedule(&stream->vb_done_tasklet);
++	spin_unlock_irqrestore(&stream->vbq_lock, flags);
+ 	rkcif_monitor_reset_event(dev);
+ 	goto out;
+ 
+ stop_stream:
+ 	rkcif_stream_stop(stream);
+-pipe_stream_off:
+-	dev->pipe.set_stream(&dev->pipe, false);
++close_pipe:
++	if (subdevs_started)
++		dev->pipe.set_stream(&dev->pipe, false);
++	if (stream->cur_stream_mode == RKCIF_STREAM_MODE_NONE)
++		dev->pipe.close(&dev->pipe);
+ 
+ destroy_buf:
+ 	if (mode == RKCIF_STREAM_MODE_CAPTURE)
+-		tasklet_disable(&stream->vb_done_tasklet);
+-	if (stream->curr_buf)
+-		list_add_tail(&stream->curr_buf->queue, &stream->buf_head);
+-	if (stream->next_buf &&
+-	    stream->next_buf != stream->curr_buf)
+-		list_add_tail(&stream->next_buf->queue, &stream->buf_head);
+-
+-	stream->curr_buf = NULL;
+-	stream->next_buf = NULL;
+-	atomic_set(&stream->buf_cnt, 0);
+-	while (!list_empty(&stream->buf_head)) {
+-		struct rkcif_buffer *buf;
+-
+-		buf = list_first_entry(&stream->buf_head,
+-				       struct rkcif_buffer, queue);
+-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_QUEUED);
+-		list_del(&buf->queue);
+-	}
++		rkcif_return_capture_buffers(stream, VB2_BUF_STATE_QUEUED);
+ 
+ out:
+ 	mutex_unlock(&dev->stream_lock);
+@@ -7897,8 +7896,9 @@ void rkcif_vb_done_tasklet(struct rkcif_stream *stream, struct rkcif_buffer *buf
+ 		return;
+ 	spin_lock_irqsave(&stream->vbq_lock, flags);
+ 	list_add_tail(&buf->queue, &stream->vb_done_list);
++	if (stream->cur_stream_mode & RKCIF_STREAM_MODE_CAPTURE)
++		tasklet_schedule(&stream->vb_done_tasklet);
+ 	spin_unlock_irqrestore(&stream->vbq_lock, flags);
+-	tasklet_schedule(&stream->vb_done_tasklet);
+ }
+ 
+ static void rkcif_unregister_stream_vdev(struct rkcif_stream *stream)
+@@ -8021,7 +8021,6 @@ static int rkcif_register_stream_vdev(struct rkcif_stream *stream,
+ 	tasklet_init(&stream->vb_done_tasklet,
+ 		     rkcif_tasklet_handle,
+ 		     (unsigned long)stream);
+-	tasklet_disable(&stream->vb_done_tasklet);
+ 	return 0;
+ unreg:
+ 	video_unregister_device(vdev);
+@@ -9585,26 +9584,18 @@ static void rkcif_update_stream(struct rkcif_device *cif_dev,
+ 		return;
+ 	}
+ 	if (!stream->is_line_wake_up) {
+-
+ 		spin_lock_irqsave(&stream->fps_lock, flags);
+-		if (stream->frame_phase & CIF_CSI_FRAME0_READY) {
+-			if (stream->curr_buf)
+-				active_buf = stream->curr_buf;
++		if (stream->frame_phase & CIF_CSI_FRAME0_READY)
+ 			stream->fps_stats.frm0_timestamp = rkcif_time_get_ns(cif_dev);
+-		} else if (stream->frame_phase & CIF_CSI_FRAME1_READY) {
+-			if (stream->next_buf)
+-				active_buf = stream->next_buf;
++		else if (stream->frame_phase & CIF_CSI_FRAME1_READY)
+ 			stream->fps_stats.frm1_timestamp = rkcif_time_get_ns(cif_dev);
+-		}
+ 		spin_unlock_irqrestore(&stream->fps_lock, flags);
+ 	}
+ 
+ 	rkcif_deal_readout_time(stream);
+ 
+ 	if (!stream->is_line_wake_up) {
+-		ret = rkcif_assign_new_buffer_pingpong(stream,
+-						       RKCIF_YUV_ADDR_STATE_UPDATE,
+-						       mipi_id);
++		ret = rkcif_assign_new_buffer_update(stream, mipi_id, &active_buf);
+ 		if (ret && cif_dev->chip_id < CHIP_RK3588_CIF)
+ 			return;
+ 	} else {
+@@ -10525,9 +10516,7 @@ void rkcif_enable_dma_capture(struct rkcif_stream *stream, bool is_only_enable)
+ 	stream->dma_en |= stream->to_en_dma;
+ 	if (!is_only_enable) {
+ 		if (stream->to_en_dma == RKCIF_DMAEN_BY_VICAP) {
+-			rkcif_assign_new_buffer_pingpong(stream,
+-							 RKCIF_YUV_ADDR_STATE_INIT,
+-							 stream->id);
++			rkcif_assign_new_buffer_init(stream, stream->id);
+ 			rkcif_write_register(cif_dev, get_reg_index_of_frm0_y_vlw(stream->id),
+ 					     channel->virtual_width);
+ 		} else if (stream->to_en_dma == RKCIF_DMAEN_BY_ISP) {
+diff --git a/drivers/media/platform/rockchip/cif/dev.c b/drivers/media/platform/rockchip/cif/dev.c
+index 4741eba6c39c..8b85a904ace2 100644
+--- a/drivers/media/platform/rockchip/cif/dev.c
++++ b/drivers/media/platform/rockchip/cif/dev.c
+@@ -1062,14 +1062,11 @@ static int rkcif_pipeline_open(struct rkcif_pipeline *p,
+ 	if (prepare)
+ 		__cif_pipeline_prepare(p, me);
+ 
+-	if (!p->num_subdevs)
+-		return -EINVAL;
+-
+-	ret = __cif_pipeline_s_cif_clk(p);
++	ret = p->num_subdevs ? __cif_pipeline_s_cif_clk(p) : -EINVAL;
+ 	if (ret < 0)
+-		return ret;
++		atomic_dec(&p->power_cnt);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int rkcif_pipeline_close(struct rkcif_pipeline *p)
+@@ -1231,6 +1228,18 @@ static int rkcif_call_sd_stream(struct rkcif_device *cif_dev,
+ 		rk_tb_client_register_cb(&cif_dev->tb_client);
+ 		return 0;
+ 	}
++	/* A failed start may have enabled only part of the bridge chain. */
++	if (!on && sd) {
++		struct v4l2_subdev_state *state;
++		bool streaming;
++
++		state = v4l2_subdev_lock_and_get_active_state(sd);
++		streaming = v4l2_subdev_is_streaming(sd);
++		if (state)
++			v4l2_subdev_unlock_state(state);
++		if (!streaming)
++			return 0;
++	}
+ 	ret = v4l2_subdev_call(sd, video, s_stream, on);
+ 	if (on && ret < 0 && ret != -ENOIOCTLCMD && ret != -ENODEV)
+ 		return ret;
+@@ -1336,7 +1345,7 @@ static int rkcif_pipeline_set_stream(struct rkcif_pipeline *p, bool on)
+ 						       s_stream,
+ 						       on);
+ 				if (on && ret < 0 && ret != -ENOIOCTLCMD && ret != -ENODEV)
+-					goto err_stream_off;
++					goto err_sensor_off;
+ 			}
+ 		}
+ 
+@@ -1408,7 +1417,7 @@ static int rkcif_pipeline_set_stream(struct rkcif_pipeline *p, bool on)
+ 							       s_stream,
+ 							       on);
+ 					if (on && ret < 0 && ret != -ENOIOCTLCMD && ret != -ENODEV)
+-						goto err_stream_off;
++						goto err_sensor_off;
+ 				}
+ 			}
+ 
+@@ -1422,8 +1431,12 @@ static int rkcif_pipeline_set_stream(struct rkcif_pipeline *p, bool on)
+ 
+ 	return 0;
+ 
++err_sensor_off:
++	while (i > 0)
++		rkcif_call_sd_stream(cif_dev, cif_dev->sditf[--i]->sensor_sd, false);
+ err_stream_off:
+ 	rkcif_pipeline_s_stream_subdevs(cif_dev, false);
++	atomic_dec(&p->stream_cnt);
+ 	rockchip_clear_system_status(SYS_STATUS_CIF0);
+ 	return ret;
+ }
