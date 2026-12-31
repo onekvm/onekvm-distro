@@ -47,7 +47,9 @@ C906L 直接执行 FIP 中的裸二进制，不会处理 ELF 动态重定位。�
 
 若使用支持 `NANOKVM_PCIE_DIAGNOSTICS=y` 的配套 FSBL 构建，进入 DDR 加载前
 STA 短闪一次，DDR 初始化返回后短闪两次。U-Boot 和 Linux 随后会重新控制 STA。
-BootROM 尚未载入 FSBL 时无法给出这些提示。FSBL 的构建开关独立于以上 OE 开关。
+BootROM 尚未载入 FSBL 时无法给出这些提示。诊断构建会选择 ND 时钟档并向 FSBL 传入
+`NANOKVM_PCIE_DIAGNOSTICS=y`。旧版 FSBL 忽略此开关，不能用 STA 判断进度。
+SD0 限速独立控制。
 
 ## initramfs
 

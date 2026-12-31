@@ -56,8 +56,10 @@ both stage values on the board. A string search can miss invalid pointers.
 With a matching FSBL built with `NANOKVM_PCIE_DIAGNOSTICS=y`, STA pulses once
 before loading DDR parameters and twice after DDR initialization returns.
 U-Boot and Linux then take control of STA. The pulses are unavailable if the
-BootROM cannot load the FSBL. The FSBL build switch is separate from the OE
-option above.
+BootROM cannot load the FSBL. The diagnostic build selects the ND
+clock profile and passes `NANOKVM_PCIE_DIAGNOSTICS=y` to the FSBL. Older
+FSBL revisions ignore the flag and provide no STA progress indication.
+The SD0 speed limit is independent.
 
 ## initramfs
 

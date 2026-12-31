@@ -52,7 +52,8 @@ do_compile() {
         LDFLAGS="--no-warn-rwx-segments" \
         FSBL_SECURE_BOOT_SUPPORT= \
         TPU_PERF_MODE=y \
-        OD_CLK_SEL=y \
+        OD_CLK_SEL="${@bb.utils.contains('ONEKVM_NANOKVM_PCIE_DIAGNOSTICS', '1', 'n', 'y', d)}" \
+        NANOKVM_PCIE_DIAGNOSTICS="${@bb.utils.contains('ONEKVM_NANOKVM_PCIE_DIAGNOSTICS', '1', 'y', 'n', d)}" \
         FIP_COMPRESS=lzma
 }
 
