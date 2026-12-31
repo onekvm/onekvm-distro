@@ -2,8 +2,54 @@
 
 [English](../en/nanokvm-early-boot.md) | 简体中文
 
-早期启动分为 initramfs 和 systemd 基础初始化两个阶段。压缩格式与载入限制见
+本文覆盖 TF 卡引导、initramfs 和 systemd 基础初始化。压缩格式与载入限制见
 [启动压缩](nanokvm-boot-compression.md)。
+
+## SG2002 TF 卡兼容性测试
+
+在本地 kas 配置的 `local_conf_header` 中设置 `ONEKVM_NANOKVM_SD_25MHZ = "1"`，
+可将 U-Boot 和 Linux 的 SD0 总线频率上限都设为 25 MHz。默认值为 `"0"`。
+该选项只影响 `onekvm-nanokvm`，保留 SD1 的 Wi-Fi 设置和 SD0 的控制器输入时钟。
+
+用同一次构建的 `fip.bin` 和启动槽的 FIT 测试。U-Boot 在串口输出
+`NanoKVM: SD0 clock limit 25000000 Hz`，Linux 在 mmc0 日志中输出
+`f_max=25000000`。两处都显示上限，实际频率可能因分频而更低。
+若内核提供 `/sys/kernel/debug/mmc0/ios`，可在这里查看协商结果。
+
+## PCIe 小屏启动诊断
+
+只在 **SG2002 NanoKVM PCIe** 上使用 `ONEKVM_NANOKVM_PCIE_DIAGNOSTICS = "1"`。
+默认关闭。诊断镜像直接操作 GPIOA15、22、27，跳过与 SD1 共用引脚的 Cube 探测。
+禁止在 Alpha 上使用，GPIOA27 在该机型连接被控主机的复位线。
+
+将同一诊断构建的 FIP 与 FIT 一起写入。C906L 在 DDR 初始化后，先复位小屏并探测
+GPIO I²C 的 `0x3c`，最多尝试四次。面板先短暂全亮，再显示文字。请从上电前开始
+录制 STA 和小屏，记录最后停留的两行或反复出现的顺序。短暂的阶段可能看不到。
+
+| 小屏 | 已知进度 |
+|---|---|
+| `ONEKVM / DDR OK` | C906L 已运行并写出第一帧 |
+| `UBOOT / SD INIT`、`SD CARD / READ ENV` | U-Boot 尝试选择 SD0、读取启动环境 |
+| `SD CARD / LOAD FIT` | U-Boot 已导入环境，进入 sdboot |
+| `LINUX / START` | Linux 已进入早期设备树处理，尚不能确认 TF 识别与扩容 |
+| `SD ERROR / INIT FAIL`、`ENV READ`、`ENV FORMAT` | 选择卡、读取或导入启动环境失败 |
+| `BOOT STOP / CHECK FIT` | sdboot 返回，需检查启动文件与加载过程 |
+
+U-Boot 与 Linux 在 OLED 共享页偏移 `0x800` 发布阶段。C906L 完成整帧 I²C 写入后在
+`0x880` 写回结果。上两处物理地址分别为 `0x8fff0800` 和 `0x8fff0880`。
+如两值均为 `0x4f4b0004`，Linux 已发布阶段 4，小核写完了该帧。结果高 16 位为
+`0xdead` 表示最近一次阶段写入失败。Linux 客户端接管后不再更新启动阶段。
+I²C 应答无法确认面板实际发光，平时的 `seq/ack` 只能确认小核接收了命令。
+
+C906L 直接执行 FIP 中的裸二进制，不会处理 ELF 动态重定位。阶段表内联保存
+两行文字，诊断固件禁用 PIE。验收时检查 FIP 中实际执行的表和文字，再核对
+实机两个阶段值。只在固件中搜索字符串可能漏掉无效指针。
+
+若使用支持 `NANOKVM_PCIE_DIAGNOSTICS=y` 的配套 FSBL 构建，进入 DDR 加载前
+STA 短闪一次，DDR 初始化返回后短闪两次。U-Boot 和 Linux 随后会重新控制 STA。
+BootROM 尚未载入 FSBL 时无法给出这些提示。诊断构建会选择 ND 时钟档并向 FSBL 传入
+`NANOKVM_PCIE_DIAGNOSTICS=y`。旧版 FSBL 忽略此开关，不能用 STA 判断进度。
+SD0 限速独立控制。
 
 ## initramfs
 

@@ -1,0 +1,18 @@
+Upstream-Status: Inappropriate [NanoKVM C906L RAM reservation]
+
+Reserve the memory above the NanoKVM board's usable RAM top in LMB.
+The relocation cap alone leaves this memory available to EFI and other
+LMB users, which can overwrite the running C906L firmware and its shared
+memory. An LMB reservation tied to ram_top survives the switch from the
+control device tree to the Linux device tree during bootm.
+
+--- a/lib/Kconfig
++++ b/lib/Kconfig
+@@ -1315,6 +1315,7 @@ config LMB_LIMIT_DMA_BELOW_RAM_TOP
+ 	bool
+ 	depends on LMB
+ 	default y if ARCH_BCM283X || ARCH_ROCKCHIP || STARFIVE_JH7110
++	default y if TARGET_LICHEERV_NANO
+ 	help
+ 	  Some architectures can not DMA above ram_top boundary,
+ 	  which is after 4 GiB or 32-bit boundary too. Limit the

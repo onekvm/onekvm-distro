@@ -202,6 +202,14 @@ static void fill_profile(int cube)
 
 int probe_oled(void)
 {
+#ifdef PCIE_DIAGNOSTICS
+	/* Known PCIe board. Do not borrow SD1 pads or probe Cube addresses. */
+	setup_gpio_i2c_pins();
+	if (!gpio_i2c_idle() || probe_addr(OLED_PCIE_ADDR, 0))
+		return -1;
+	fill_profile(0);
+	return 0;
+#else
 	uart_puts("oled: probe i2c1 0x3d\n");
 	setup_i2c1_pins();
 	fill_profile(1);
@@ -238,4 +246,5 @@ int probe_oled(void)
 	shm->flags = 0;
 	uart_puts("oled: none\n");
 	return -1;
+#endif
 }

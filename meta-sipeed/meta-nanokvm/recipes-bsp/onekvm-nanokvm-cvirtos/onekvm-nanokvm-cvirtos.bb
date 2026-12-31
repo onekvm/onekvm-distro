@@ -17,6 +17,7 @@ SRC_URI = " \
     file://src/oled.c \
     file://src/canvas.c \
     file://src/draw.c \
+    file://src/diagnostic.c \
     file://src/boot_cube.oan.h \
     file://src/boot_pcie.oan.h \
     file://src/main.c \
@@ -33,6 +34,7 @@ do_configure[noexec] = "1"
 do_compile() {
     unset CFLAGS CPPFLAGS CXXFLAGS LDFLAGS
     oe_runmake -C "${S}" \
+        PCIE_DIAGNOSTICS="${ONEKVM_NANOKVM_PCIE_DIAGNOSTICS}" \
         CROSS_COMPILE="${TARGET_PREFIX}" \
         CC="${TARGET_PREFIX}gcc --sysroot=${RECIPE_SYSROOT}" \
         OBJCOPY="${TARGET_PREFIX}objcopy" \

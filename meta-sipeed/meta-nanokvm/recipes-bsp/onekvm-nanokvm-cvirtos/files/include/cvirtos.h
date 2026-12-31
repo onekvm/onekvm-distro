@@ -75,6 +75,13 @@ int oled_rearm(void);
 int oled_off(void);
 int probe_oled(void);
 
+#ifdef PCIE_DIAGNOSTICS
+int gpio_i2c_idle(void);
+int show_text(const char *top, const char *bottom);
+void diagnostic_start(void);
+void diagnostic_poll(void);
+#endif
+
 void blink_arm(uint32_t cmd);
 void blink_clear(void);
 void blink_poll(void);

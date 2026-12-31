@@ -1,0 +1,25 @@
+Subject: [PATCH] riscv: mark NanoKVM Linux entry for the diagnostic OLED
+
+Upstream-Status: Inappropriate [NanoKVM PCIe diagnostic image]
+
+--- a/arch/riscv/kernel/setup.c
++++ b/arch/riscv/kernel/setup.c
+@@ -49,7 +49,7 @@
+  * Alpha and cannot take the I2C1 pads back.
+  */
+ #define ONEKVM_OLED_SHM_PHYS       0x8fff0000UL
+-#define ONEKVM_OLED_SHM_SIZE       0x20
++#define ONEKVM_OLED_SHM_SIZE       0x804
+ #define ONEKVM_OLED_SHM_MAGIC      0x44454c4fU
+ #define ONEKVM_OLED_VARIANT_PCIE   1U
+ #define ONEKVM_OLED_VARIANT_CUBE_I2C1 3U
+@@ -82,6 +82,9 @@ static bool __init onekvm_nanokvm_dt_fixup(void)
+ 	magic = readl(shm);
+ 	variant = readl(shm + 0x10);
+ 	flags = readl(shm + 0x1c);
++	/* The stage word is separate from the OLED command and frame. */
++	if (magic == ONEKVM_OLED_SHM_MAGIC && variant == ONEKVM_OLED_VARIANT_PCIE)
++		writel(0x4f4b0004, shm + 0x800);
+ 	early_iounmap(shm, ONEKVM_OLED_SHM_SIZE);
+ 
+ 	if (magic != ONEKVM_OLED_SHM_MAGIC ||

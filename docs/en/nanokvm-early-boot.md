@@ -2,8 +2,64 @@
 
 English | [简体中文](../zh/nanokvm-early-boot.md)
 
-Early boot consists of two stages: initramfs and systemd base initialization.
+This page covers microSD boot, initramfs and systemd base initialization.
 For compression formats and load limits, see [Boot compression](nanokvm-boot-compression.md).
+
+## SG2002 microSD compatibility testing
+
+Set `ONEKVM_NANOKVM_SD_25MHZ = "1"` in the `local_conf_header` section of a local
+kas configuration to cap the SD0 bus at 25 MHz in both U-Boot and Linux. The default
+is `"0"`. This option applies only to `onekvm-nanokvm` and leaves the SD1 Wi-Fi
+settings and the SD0 controller input clock unchanged.
+
+Test with `fip.bin` and the active slot's FIT from the same build. Look for
+`NanoKVM: SD0 clock limit 25000000 Hz` on the U-Boot serial console and
+`f_max=25000000` in the Linux mmc0 log. Both values are limits. The clock divider
+may produce a lower rate. Check `/sys/kernel/debug/mmc0/ios` for negotiated settings
+when the kernel exposes that file.
+
+## PCIe OLED boot diagnostics
+
+Enable `ONEKVM_NANOKVM_PCIE_DIAGNOSTICS = "1"` only on **SG2002 NanoKVM PCIe**.
+It defaults to off. This image uses GPIOA15, 22 and 27 directly and skips the
+Cube probe on the SD1 pads. Never use it on Alpha, where GPIOA27 connects
+to the controlled host's reset line.
+
+Use the FIP and FIT from the same diagnostic build. After DDR initialization,
+the C906L resets the panel and probes GPIO I²C address `0x3c` up to four times.
+The whole panel briefly lights before showing text. Record the STA LED and
+panel from before power-on. Note the last pair of lines or any repeating
+sequence. Some stages may pass too quickly to see.
+
+| Panel | Progress |
+|---|---|
+| `ONEKVM / DDR OK` | C906L is running and has written the first frame |
+| `UBOOT / SD INIT`, `SD CARD / READ ENV` | U-Boot is selecting SD0 or reading the boot environment |
+| `SD CARD / LOAD FIT` | U-Boot imported the environment and is starting sdboot |
+| `LINUX / START` | Linux reached early device tree setup. Card enumeration and expansion are still unconfirmed |
+| `SD ERROR / INIT FAIL`, `ENV READ`, `ENV FORMAT` | Card selection, environment read or import failed |
+| `BOOT STOP / CHECK FIT` | sdboot returned. Check boot files and loading |
+
+U-Boot and Linux publish the stage at offset `0x800` in the OLED shared page.
+C906L reports a completed I²C frame at `0x880`. The physical addresses are
+`0x8fff0800` and `0x8fff0880`. When both read `0x4f4b0004`, Linux has reported
+stage 4 and the C906L has written its frame. A high halfword of `0xdead` in the
+result indicates a failed stage write. Updates stop when a Linux display client
+takes over. I²C acknowledgement cannot prove that pixels lit. The normal
+`seq/ack` only confirms command consumption.
+
+The C906L executes a flat binary from the FIP without applying ELF dynamic
+relocations. Diagnostic builds disable PIE and store both lines of text inline
+in the stage table. Check the table and text in the FIP payload, then verify
+both stage values on the board. A string search can miss invalid pointers.
+
+With a matching FSBL built with `NANOKVM_PCIE_DIAGNOSTICS=y`, STA pulses once
+before loading DDR parameters and twice after DDR initialization returns.
+U-Boot and Linux then take control of STA. The pulses are unavailable if the
+BootROM cannot load the FSBL. The diagnostic build selects the ND
+clock profile and passes `NANOKVM_PCIE_DIAGNOSTICS=y` to the FSBL. Older
+FSBL revisions ignore the flag and provide no STA progress indication.
+The SD0 speed limit is independent.
 
 ## initramfs
 

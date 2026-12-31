@@ -41,6 +41,8 @@ SRC_URI += " \
     file://0016-tls-align-private-aes-gcm-ciphertext.patch \
     file://0017-crypto-cvitek-fill-complete-counters-in-runs.patch \
     file://0018-tls-avoid-absent-rfc7539-template-probes.patch \
+    ${@bb.utils.contains('ONEKVM_NANOKVM_SD_25MHZ', '1', 'file://0019-nanokvm-limit-sd0-to-25mhz.patch', '', d)} \
+    ${@bb.utils.contains('ONEKVM_NANOKVM_PCIE_DIAGNOSTICS', '1', 'file://0020-nanokvm-pcie-linux-stage.patch', '', d)} \
 "
 B = "${WORKDIR}/build"
 
