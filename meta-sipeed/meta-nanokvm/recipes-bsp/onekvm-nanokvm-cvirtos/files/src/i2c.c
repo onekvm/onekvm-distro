@@ -69,7 +69,11 @@ static int i2c_sda_is_high(void)
 
 static void i2c_delay(void)
 {
+#ifdef PCIE_DIAGNOSTICS
+	delay_us(4);
+#else
 	delay_us(1);
+#endif
 }
 
 static void i2c_sda_low(void)
@@ -93,6 +97,38 @@ static void i2c_scl_high(void)
 {
 	gpioa_dir_in(GPIOA_SCL);
 }
+
+#ifdef PCIE_DIAGNOSTICS
+/* A held-low SDA otherwise looks like ACK at every address. Recover a
+ * slave left mid-byte by a reset, using only open-drain clock pulses. */
+int gpio_i2c_idle(void)
+{
+	unsigned int i;
+
+	i2c_release_sda();
+	i2c_release_scl();
+	i2c_delay();
+	for (i = 0; i < 9 && !i2c_sda_is_high(); i++) {
+		if (!(mmio_read32(GPIOA_EXT) & GPIOA_SCL))
+			return 0;
+		i2c_scl_low();
+		i2c_delay();
+		i2c_scl_high();
+		i2c_delay();
+	}
+	if (i) {
+		i2c_scl_low();
+		i2c_sda_low();
+		i2c_delay();
+		i2c_scl_high();
+		i2c_delay();
+		i2c_sda_high();
+		i2c_delay();
+	}
+	return (mmio_read32(GPIOA_EXT) & (GPIOA_SCL | GPIOA_SDA)) ==
+		(GPIOA_SCL | GPIOA_SDA);
+}
+#endif
 
 static int i2c_start(void)
 {
@@ -239,9 +275,15 @@ void gpio_oled_reset(void)
 {
 	gpioa_dir_out(GPIOA_EN);
 	gpioa_rmw(0, GPIOA_EN);
+#ifdef PCIE_DIAGNOSTICS
+	delay_ms(10);
+	gpioa_rmw(GPIOA_EN, 0);
+	delay_ms(30);
+#else
 	delay_ms(1);
 	gpioa_rmw(GPIOA_EN, 0);
 	delay_ms(5);
+#endif
 }
 
 void setup_gpio_i2c_pins(void)

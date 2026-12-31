@@ -140,7 +140,7 @@ static void render_status(uint8_t *frame, const char *top, const char *bottom)
 	draw_centered(frame, bottom, bot_y, scale);
 }
 
-static int show_text(const char *top, const char *bottom)
+int show_text(const char *top, const char *bottom)
 {
 	render_status(last_frame, top, bottom);
 	have_last = 1;

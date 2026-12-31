@@ -239,6 +239,9 @@ int main(void)
 	shm->width = 0;
 	shm->height = 0;
 
+#ifdef PCIE_DIAGNOSTICS
+	diagnostic_start();
+#else
 	if (probe_oled() == 0) {
 		shm->width = dev.width;
 		shm->height = (uint32_t)dev.pages * 8U;
@@ -249,11 +252,16 @@ int main(void)
 			uart_puts("oled: init fail\n");
 		}
 	}
+#endif
 	c906_dcache_clean_range((uintptr_t)shm, sizeof(*shm));
 
 	for (;;) {
 		ghash_poll();
 		mailbox_poll();
+#ifdef PCIE_DIAGNOSTICS
+		if (!last_seq)
+			diagnostic_poll();
+#endif
 		consume_shm();
 		blink_poll();
 		boot_anim_poll();

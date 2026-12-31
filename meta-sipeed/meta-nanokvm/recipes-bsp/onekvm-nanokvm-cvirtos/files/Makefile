@@ -8,6 +8,14 @@ LDFLAGS ?= -nostdlib -Wl,--build-id=none -Wl,-Tsrc/link.ld
 
 OBJS = src/start.o src/util.o src/ghash.o src/i2c.o src/oled.o src/canvas.o src/draw.o src/main.o
 
+ifeq ($(PCIE_DIAGNOSTICS),1)
+CPPFLAGS += -DPCIE_DIAGNOSTICS
+# A raw C906L image has no dynamic loader, even on PIE-default toolchains.
+CFLAGS += -fno-pie -fno-pic
+LDFLAGS += -static -no-pie
+OBJS += src/diagnostic.o
+endif
+
 all: cvirtos.bin
 
 src/%.o: src/%.c include/cvirtos.h include/onekvm_oled_ipc.h include/onekvm_ghash_ipc.h
