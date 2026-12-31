@@ -2,8 +2,21 @@
 
 English | [简体中文](../zh/nanokvm-early-boot.md)
 
-Early boot consists of two stages: initramfs and systemd base initialization.
+This page covers microSD boot, initramfs and systemd base initialization.
 For compression formats and load limits, see [Boot compression](nanokvm-boot-compression.md).
+
+## SG2002 microSD compatibility testing
+
+Set `ONEKVM_NANOKVM_SD_25MHZ = "1"` in the `local_conf_header` section of a local
+kas configuration to cap the SD0 bus at 25 MHz in both U-Boot and Linux. The default
+is `"0"`. This option applies only to `onekvm-nanokvm` and leaves the SD1 Wi-Fi
+settings and the SD0 controller input clock unchanged.
+
+Test with `fip.bin` and the active slot's FIT from the same build. Look for
+`NanoKVM: SD0 clock limit 25000000 Hz` on the U-Boot serial console and
+`f_max=25000000` in the Linux mmc0 log. Both values are limits. The clock divider
+may produce a lower rate. Check `/sys/kernel/debug/mmc0/ios` for negotiated settings
+when the kernel exposes that file.
 
 ## initramfs
 

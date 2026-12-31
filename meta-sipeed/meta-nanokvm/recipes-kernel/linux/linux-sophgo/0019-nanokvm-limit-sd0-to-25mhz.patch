@@ -1,0 +1,21 @@
+Subject: [PATCH] riscv: dts: cap NanoKVM TF cards at 25 MHz
+
+Match the vendor SD0 bus limit after handoff from U-Boot. Keep using
+the live functional clock and leave the Wi-Fi SDIO host untouched.
+
+Upstream-Status: Inappropriate [NanoKVM SD card compatibility mode]
+
+--- a/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
++++ b/arch/riscv/boot/dts/cvitek/sg2002_licheervnano_sd.dts
+@@ -33,10 +33,7 @@
+ 	/* Firmware may leave CLK_SD0 at 100 MHz or 375 MHz. */
+ 	clocks = <&clk CV181X_CLK_SD0>;
+         min-frequency = <400000>; // 400Khz
+-	max-frequency = <50000000>; // 50Mhz
+-	//max-frequency = <25000000>; // 25Mhz
+-	//max-frequency = <10000000>; // 10Mhz
+-	//max-frequency = <5000000>; // 5Mhz
++	max-frequency = <25000000>;
+ };
+ 
+ &cvi_vo {

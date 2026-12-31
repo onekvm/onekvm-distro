@@ -8,6 +8,7 @@ SRC_URI:append:onekvm-nanokvm = " \
     file://0004-nanokvm-keep-c906l-ram.patch \
     file://0005-licheerv-nano-ethaddr-from-chip-uid.patch \
     file://0006-licheerv-nano-reserve-c906l-in-lmb.patch \
+    ${@bb.utils.contains('ONEKVM_NANOKVM_SD_25MHZ', '1', 'file://0007-nanokvm-limit-sd0-to-25mhz.patch', '', d)} \
     file://onekvm-nanokvm-boot.cfg \
 "
 

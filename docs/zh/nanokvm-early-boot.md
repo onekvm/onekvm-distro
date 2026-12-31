@@ -2,8 +2,19 @@
 
 [English](../en/nanokvm-early-boot.md) | 简体中文
 
-早期启动分为 initramfs 和 systemd 基础初始化两个阶段。压缩格式与载入限制见
+本文覆盖 TF 卡引导、initramfs 和 systemd 基础初始化。压缩格式与载入限制见
 [启动压缩](nanokvm-boot-compression.md)。
+
+## SG2002 TF 卡兼容性测试
+
+在本地 kas 配置的 `local_conf_header` 中设置 `ONEKVM_NANOKVM_SD_25MHZ = "1"`，
+可将 U-Boot 和 Linux 的 SD0 总线频率上限都设为 25 MHz。默认值为 `"0"`。
+该选项只影响 `onekvm-nanokvm`，保留 SD1 的 Wi-Fi 设置和 SD0 的控制器输入时钟。
+
+用同一次构建的 `fip.bin` 和启动槽的 FIT 测试。U-Boot 在串口输出
+`NanoKVM: SD0 clock limit 25000000 Hz`，Linux 在 mmc0 日志中输出
+`f_max=25000000`。两处都显示上限，实际频率可能因分频而更低。
+若内核提供 `/sys/kernel/debug/mmc0/ios`，可在这里查看协商结果。
 
 ## initramfs
 
