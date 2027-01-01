@@ -85,6 +85,11 @@ case $- in
                 printf '  Uptime: %s\n' "$uptime_text"
                 printf '  Load:   %s\n' "$load_average"
                 printf '  Memory: %s used\n' "$memory_usage"
+                if [ -x /usr/bin/kvmfs ] && [ "$(id -u)" = 0 ] &&
+                    grep -q ' /mnt/storage .* - f2fs ' /proc/self/mountinfo; then
+                    printf '\n\033[38;2;255;214;153m%s\033[0m\n' \
+                        "rootfs is read-only when idle. Run 'kvmfs rw' to edit, 'kvmfs auto' when done."
+                fi
             )
         fi
         ;;

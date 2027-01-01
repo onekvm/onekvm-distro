@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch NanoKVM network state
+After=onekvm-state-prepare@network.service
+
+[Path]
+PathChanged=/run/onekvm-system-state/network/dhcp-server-lease

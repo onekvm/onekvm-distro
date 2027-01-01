@@ -13,6 +13,11 @@ case "$1" in
     save)
         [ -f "$runtime/clock" ] || exit 0
         [ "$runtime/clock" -nt "$persistent" ] || exit 0
+        policy=/mnt/storage/onekvm/userdata-write-policy
+        if [ -f "$policy" ]; then
+            mode=$(cat "$policy")
+            [ "$mode" != ro ] || exit 0
+        fi
         if [ -e /usr/share/onekvm/userdata-write-protocol ]; then
             exec /usr/bin/onekvm-extension-host storage-with-write "$0" save-window
         fi

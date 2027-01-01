@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch NanoKVM rfkill state
+After=onekvm-state-prepare@rfkill.service
+
+[Path]
+PathChanged=/run/onekvm-system-state/rfkill

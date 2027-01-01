@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+# Socket activation can happen long after the SSH settings write has finished.
+case "$1" in
+    generate)
+        shift
+        if [ -e /usr/share/onekvm/userdata-write-protocol ]; then
+            exec /usr/bin/onekvm-extension-host storage-with-write "$0" write "$@"
+        fi
+        ;;
+    write) shift ;;
+    *) exit 2 ;;
+esac
+
+dir=${DROPBEAR_RSAKEY_DIR:?}
+mkdir -p "$dir"
+exec /usr/sbin/dropbearkey -t rsa -f "$dir/dropbear_rsa_host_key" "$@"
