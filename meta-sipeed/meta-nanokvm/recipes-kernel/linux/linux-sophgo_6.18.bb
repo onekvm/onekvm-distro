@@ -119,6 +119,12 @@ do_configure() {
         LOCALVERSION="" \
         olddefconfig
 
+    if [ "${ONEKVM_ROOT_VERITY}" = 1 ]; then
+        for option in BLK_DEV_DM DM_VERITY DM_VERITY_FEC; do
+            grep -qx "CONFIG_$option=y" "${SOPHGO_KERNEL_BUILD}/.config" ||
+                bbfatal "NanoKVM verified roots require built-in CONFIG_$option"
+        done
+    fi
     grep -qx 'CONFIG_USB_CONFIGFS_F_UVC=y' "${SOPHGO_KERNEL_BUILD}/.config" || \
         bbfatal "NanoKVM camera passthrough requires CONFIG_USB_CONFIGFS_F_UVC"
     grep -qx 'CONFIG_USB_F_UVC=m' "${SOPHGO_KERNEL_BUILD}/.config" || \
