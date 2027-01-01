@@ -25,6 +25,8 @@ B = "${S}"
 
 COMPATIBLE_MACHINE = "^(onekvm-nanokvm-pro|onekvm-nanokvm-go)$"
 AIC_BOARD = "${@d.getVar('MACHINE').removeprefix('onekvm-')}"
+AIC_SDIO_BT ?= "y"
+AIC_LOAD_AT_BOOT ?= "1"
 DEPENDS += "virtual/kernel"
 
 do_configure[noexec] = "1"
@@ -38,7 +40,7 @@ do_compile() {
         CC="${KERNEL_CC}" LD="${KERNEL_LD}" \
         KCFLAGS="${DEBUG_PREFIX_MAP}" \
         CFLAGS_MODULE="${ONEKVM_KERNEL_MODULE_CFLAGS}" \
-        CONFIG_SDIO_BT=y \
+        CONFIG_SDIO_BT=${AIC_SDIO_BT} \
         CONFIG_AIC_FW_PATH="/usr/lib/firmware/aic8800" \
         modules
     oe_runmake -C "${STAGING_KERNEL_BUILDDIR}" \
@@ -48,7 +50,7 @@ do_compile() {
         KCFLAGS="${DEBUG_PREFIX_MAP}" \
         CFLAGS_MODULE="${ONEKVM_KERNEL_MODULE_CFLAGS}" \
         KBUILD_EXTRA_SYMBOLS="${AIC8800_DIR}/aic8800_bsp/Module.symvers" \
-        CONFIG_SDIO_BT=y \
+        CONFIG_SDIO_BT=${AIC_SDIO_BT} \
         CONFIG_AIC_FW_PATH="/usr/lib/firmware/aic8800" \
         modules
 }
@@ -59,8 +61,10 @@ do_install() {
     install -d "$module_dir"
     install -m 0644 "${AIC8800_DIR}/aic8800_bsp/aic8800_bsp.ko" "$module_dir/"
     install -m 0644 "${AIC8800_DIR}/aic8800_fdrv/aic8800_fdrv.ko" "$module_dir/"
-    install -d "${D}${sysconfdir}/modules-load.d"
-    printf '%s\n' aic8800_bsp aic8800_fdrv > "${D}${sysconfdir}/modules-load.d/onekvm-${AIC_BOARD}-wireless.conf"
+    if [ "${AIC_LOAD_AT_BOOT}" = 1 ]; then
+        install -d "${D}${sysconfdir}/modules-load.d"
+        printf '%s\n' aic8800_bsp aic8800_fdrv > "${D}${sysconfdir}/modules-load.d/onekvm-${AIC_BOARD}-wireless.conf"
+    fi
 }
 
 FILES:${PN} = "${nonarch_base_libdir}/modules/*/extra/onekvm/${AIC_BOARD} ${sysconfdir}/modules-load.d/onekvm-${AIC_BOARD}-wireless.conf"

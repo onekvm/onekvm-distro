@@ -122,7 +122,7 @@ for event in ('start', 'end'):
 
     def test_machine_build_directories(self):
         cases = {
-            'onekvm-nanokvm': ('kas/nanokvm-sd.yml', '/work/build', 'bitbake virtual/kernel onekvm-video-soph-mmf-modules onekvm-device-nanokvm-wireless-modules onekvm-nanokvm-oled onekvm-device-nanokvm-kernel-module-lazy-cma onekvm-device-nanokvm-kernel-module-spacc-offload onekvm-kernel-module-nbd'),
+            'onekvm-nanokvm': ('kas/nanokvm-sd.yml', '/work/build', 'bitbake virtual/kernel onekvm-video-soph-mmf-modules onekvm-device-nanokvm-wireless-modules onekvm-nanokvm-oled onekvm-device-nanokvm-aic8800-modules onekvm-device-nanokvm-kernel-module-lazy-cma onekvm-device-nanokvm-kernel-module-spacc-offload onekvm-kernel-module-nbd'),
             'onekvm-picokvm': ('kas/picokvm-system.yml', '/work/build-picokvm', 'bitbake virtual/kernel onekvm-device-nanokvm-kernel-module-lazy-cma onekvm-kernel-module-nbd'),
             'onekvm-nanokvm-pro': ('kas/nanokvm-pro-system.yml', '/work/build-nanokvm-pro', 'bitbake ' + PRO_KERNEL_TARGETS),
             'onekvm-nanokvm-go': ('kas/nanokvm-go-system.yml', '/work/build-nanokvm-go', 'bitbake virtual/kernel onekvm-ax620e-media-modules onekvm-npu-kernel-module-ax630c onekvm-device-nanokvm-kernel-module-lazy-cma onekvm-kernel-module-nbd onekvm-device-nanokvm-go-wireless-modules'),

@@ -34,6 +34,7 @@ SELECTED_BUILD_DIR = $(MACHINE_BUILD_DIR_$(ONEKVM_MACHINE))
 KERNEL_MODULES_ax620e := onekvm-ax620e-media-modules onekvm-npu-kernel-module-ax630c \
 	onekvm-device-nanokvm-kernel-module-lazy-cma onekvm-kernel-module-nbd
 KERNEL_TARGETS_onekvm-nanokvm := virtual/kernel onekvm-video-soph-mmf-modules onekvm-device-nanokvm-wireless-modules onekvm-nanokvm-oled \
+	onekvm-device-nanokvm-aic8800-modules \
 	onekvm-device-nanokvm-kernel-module-lazy-cma onekvm-device-nanokvm-kernel-module-spacc-offload onekvm-kernel-module-nbd
 KERNEL_TARGETS_onekvm-picokvm := virtual/kernel onekvm-device-nanokvm-kernel-module-lazy-cma onekvm-kernel-module-nbd
 KERNEL_TARGETS_onekvm-nanokvm-pro := virtual/kernel $(KERNEL_MODULES_ax620e) onekvm-device-nanokvm-pro-wireless-modules
