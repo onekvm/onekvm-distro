@@ -2,6 +2,29 @@
 
 English | [简体中文](../zh/nanokvm-sdio-idle.md)
 
+## PCIe wireless modules
+
+After board detection, `onekvm-device-nanokvm-wifi.service` checks enumerated
+SDIO WLAN functions under `4320000.wifi-sd` only. Realtek `024C:B733` and
+`024C:B73A` use `8733bs`. For AIC `5449:0145` or vendor `C8A1` with device
+ID `C08D`, `0082`, `2082`, or `9081` through `9086`, the service loads
+`aic8800_bsp` followed by `aic8800_fdrv`. The AIC WLAN class alias also
+matches Realtek devices, so both drivers have alias autoloading disabled.
+The service skips unknown devices.
+
+After loading the driver, the service waits up to five seconds for a wireless
+interface on that controller. Core enumerates the interfaces at startup,
+queries radio capabilities with `iw`, and uses `wpa_supplicant` over D-Bus.
+Networkd configures addresses. Core can start even if Wi-Fi fails. An empty
+slot incurs no interface wait. Wi-Fi NFS root boots skip the service.
+
+Check driver startup with `journalctl -b -u onekvm-device-nanokvm-wifi.service`.
+Use `iw dev` to find the station name and `networkctl status wlan0` to inspect
+its addresses and routes. SDIO enumeration alone cannot confirm authentication
+or a DHCP lease.
+
+## Idle controller
+
 The PCIe variant's optional wireless module has no card-detect line. The shared
 device tree sets `broken-cd`, so Linux continuously attempts enumeration when no
 module is installed. `onekvm-sdio-idle.timer` runs one check 60 seconds after

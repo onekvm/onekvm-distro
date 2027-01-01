@@ -1,0 +1,37 @@
+#!/bin/sh
+# Machine detection already waited for the optional card to enumerate.
+# Never change pinmux, drive reset or rescan the shared storage controller.
+set -eu
+sys=${ONEKVM_WIFI_SYSFS:-/sys}
+host=$sys/bus/platform/devices/4320000.wifi-sd
+
+for function in "$host"/mmc_host/mmc*/mmc*:*/*:*:*; do
+    [ -r "$function/modalias" ] || continue
+    read -r modalias < "$function/modalias" || continue
+    case "$modalias" in
+        sdio:c07v024CdB733|sdio:c07v024CdB73A)
+            modprobe 8733bs ;;
+        sdio:c07v5449d0145|sdio:c07vC8A1dC08D|sdio:c07vC8A1d0082|sdio:c07vC8A1d2082|sdio:c07vC8A1d908[1-6])
+            modprobe aic8800_bsp
+            modprobe aic8800_fdrv ;;
+        *) continue ;;
+    esac
+
+    # Some SDIO firmware boots asynchronously. Wait only for a supported
+    # radio, never for association or a DHCP lease.
+    controller=$(readlink -f "$host")
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11; do
+        for phy in "$sys"/class/net/*/phy80211; do
+            [ -d "$phy" ] || continue
+            case "$(readlink -f "$phy")" in
+                "$controller"/*) ;;
+                *) continue ;;
+            esac
+            echo "NanoKVM Wi-Fi ready: $modalias ${phy%/phy80211}"
+            exit 0
+        done
+        [ "$attempt" = 11 ] || sleep 0.5
+    done
+    echo "NanoKVM Wi-Fi: no wireless interface for $modalias" >&2
+    exit 1
+done

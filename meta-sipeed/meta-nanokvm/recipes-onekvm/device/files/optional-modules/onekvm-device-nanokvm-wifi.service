@@ -1,10 +1,18 @@
 [Unit]
 Description=Load NanoKVM Wi-Fi module
+DefaultDependencies=no
+After=onekvm-machine-nanokvm-detect.service
+Before=onekvm.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExistsGlob=/sys/bus/platform/devices/4320000.wifi-sd/mmc_host/mmc*/mmc*:*/*:*:*/modalias
+ConditionPathExists=!/run/onekvm/nfs-wifi
 
 [Service]
 Type=oneshot
-ExecStart=/sbin/modprobe 8733bs
-ExecStop=/sbin/modprobe -r 8733bs
+ExecStart=/usr/libexec/onekvm/onekvm-nanokvm-wifi
+TimeoutStartSec=15s
+ExecStop=-/sbin/modprobe -r 8733bs
+ExecStop=-/sbin/modprobe -r aic8800_fdrv aic8800_bsp
 ExecStop=-/sbin/modprobe -r cfg80211 rfkill
 RemainAfterExit=yes
 
