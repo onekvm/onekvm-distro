@@ -21,6 +21,15 @@ SRC_URI = " \
     file://onekvm-extensions-startup-idle.conf \
     file://onekvm-nanokvm-userdata.service \
     file://onekvm-nanokvm-mtp.conf \
+    file://onekvm-dropbearkey.conf \
+    file://onekvm-dropbearkey \
+    file://onekvm-system-state \
+    file://onekvm-state-prepare@.service \
+    file://onekvm-state-save@.service \
+    file://onekvm-state-save@network.path \
+    file://onekvm-state-save@rfkill.path \
+    file://onekvm-state-network.conf \
+    file://onekvm-state-rfkill.conf \
     file://onekvm-timesync-clock \
     file://onekvm-timesync-clock-prepare.service \
     file://onekvm-timesync-clock-save.path \
@@ -33,6 +42,18 @@ COMPATIBLE_MACHINE = "^onekvm-nanokvm$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 do_install() {
+    install -d -m0755 ${D}${localstatedir}/lib/systemd/rfkill ${D}${localstatedir}/lib/systemd/network
+    install -Dm0755 ${UNPACKDIR}/onekvm-system-state ${D}${libexecdir}/onekvm/onekvm-system-state
+    for unit in onekvm-state-prepare@.service onekvm-state-save@.service \
+                onekvm-state-save@network.path onekvm-state-save@rfkill.path; do
+        install -Dm0644 ${UNPACKDIR}/$unit ${D}${systemd_system_unitdir}/$unit
+    done
+    install -Dm0644 ${UNPACKDIR}/onekvm-state-network.conf \
+        ${D}${systemd_system_unitdir}/systemd-networkd-persistent-storage.service.d/60-onekvm-state.conf
+    install -Dm0644 ${UNPACKDIR}/onekvm-state-rfkill.conf \
+        ${D}${systemd_system_unitdir}/systemd-rfkill.service.d/60-onekvm-state.conf
+    # The mount point must exist before userdata switches to read-only mode.
+    install -d -m0755 ${D}${localstatedir}/lib/systemd/timesync
     install -Dm0755 ${UNPACKDIR}/onekvm-timesync-clock ${D}${libexecdir}/onekvm/onekvm-timesync-clock
     for unit in onekvm-timesync-clock-prepare.service onekvm-timesync-clock-save.path onekvm-timesync-clock-save.service; do
         install -Dm0644 ${UNPACKDIR}/$unit ${D}${systemd_system_unitdir}/$unit
@@ -41,6 +62,9 @@ do_install() {
         ${D}${systemd_system_unitdir}/systemd-timesyncd.service.d/60-onekvm-clock.conf
     install -Dm0644 ${UNPACKDIR}/onekvm-nanokvm-mtp.conf \
         ${D}${systemd_system_unitdir}/onekvm-mtp.service.d/50-onekvm-userdata.conf
+    install -Dm0644 ${UNPACKDIR}/onekvm-dropbearkey.conf \
+        ${D}${systemd_system_unitdir}/dropbearkey.service.d/50-onekvm-userdata.conf
+    install -Dm0755 ${UNPACKDIR}/onekvm-dropbearkey ${D}${libexecdir}/onekvm/onekvm-dropbearkey
     install -Dm0644 ${UNPACKDIR}/onekvm-nanokvm-userdata.service \
         ${D}${systemd_system_unitdir}/onekvm-nanokvm-userdata.service
     install -d ${D}${systemd_system_unitdir}/onekvm-ready.target.wants
@@ -77,8 +101,9 @@ do_install() {
         ${D}${sysconfdir}/systemd/system/dbus.socket.d/10-onekvm-early.conf
 }
 
-RDEPENDS:${PN} += "onekvm-cli onekvm-persistence systemd onekvm-device-nanokvm-sdio-idle onekvm-extension-host"
+RDEPENDS:${PN} += "util-linux-setpriv onekvm-cli onekvm-persistence systemd onekvm-device-nanokvm-sdio-idle onekvm-extension-host"
 FILES:${PN} += "${libexecdir}/onekvm ${systemd_system_unitdir} ${sysconfdir}/systemd/system ${sysconfdir}/udev/rules.d"
+FILES:${PN} += "${localstatedir}/lib/systemd/timesync ${localstatedir}/lib/systemd/rfkill ${localstatedir}/lib/systemd/network"
 
 # r2 installed 20-onekvm-nanokvm.conf, which sorted after Core's /run 10-onekvm.conf
 # and blocked DNSSEC/mDNS. Remove the leftover on upgrade.

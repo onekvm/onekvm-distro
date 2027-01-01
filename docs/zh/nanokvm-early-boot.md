@@ -120,6 +120,16 @@ NanoKVM SD 启动时 p4 为 F2FS，挂载在 `/mnt/storage`。早期配置和槽
 按需写入：配置保存、RAUC 安装与标记槽、插件与 opkg 事务、应用部署、媒体上传和设备文件
 操作共用写入窗口。窗口结束后同步存储；没有写入窗口，也没有插件申请持续写入时，重挂为只读。
 
+- 系统服务和插件的开机自启、自动校时、时区和静态主机名可能由 systemd 代写到
+  `/etc`。调用方应持有写入窗口直到 D-Bus 请求完成。仅启停系统服务无需更改自启链接。
+- 首次连接 SSH 时，`dropbearkey.service` 在独立的写入窗口内创建主机密钥目录并生成密钥。
+  已有主机密钥时沿用原密钥。SSH 连接本身不占用这个窗口。
+- 无线开关状态和 DHCP 服务端租约从持久目录恢复到 `/run/onekvm-system-state`，
+  文件变化后在短写入窗口内保存。校时服务在 `/run/onekvm-timesync-clock` 更新时间戳，
+  仅在时间戳更新且允许写入时保存。强制只读时，这些变化仅在本次运行期间有效。
+- 需配套支持 `storage-random-seed` 的扩展宿主。关机时写入服务可能已停，
+  宿主在本地持锁运行 systemd 的随机种子工具。强制只读时只将已有种子混入随机池，
+  不增加熵计数，也不覆盖种子。
 - 扩展宿主按已启用插件的选中版本重建持有者清单。停用时，短写入窗口覆盖最后存档和进程
   退出；安装时已批准的权限保留到下次启用。
 - 查询失败、未决的插件事务或其他活动写入窗口都会阻止切回只读。
@@ -130,14 +140,28 @@ NanoKVM SD 启动时 p4 为 F2FS，挂载在 `/mnt/storage`。早期配置和槽
   [onekvm-extension-host](https://github.com/onekvm/onekvm-extension-host) 的
   `docs/extension-storage-write-v1.md`。
 
+root 交互登录时，系统信息下方空一行，然后用一行黄色文字提示如何使用 `kvmfs`。登录脚本不会切换策略。
+`auto` 空闲时的实际挂载状态通常是 `ro`，此时系统仍可按需申请写入。显式选择
+`kvmfs ro` 会拒绝新的持久化请求。检查挂载时，查看 `/proc/self/mountinfo` 中
+`/mnt/storage` 对应行的 ` - f2fs` 之后的超级块选项。根 overlay 和挂载点选项
+仍可能显示 `rw`。
+
 | 管理员命令 | 作用 |
 | --- | --- |
-| `onekvm-extension storage-mode status` | 查看策略、实际挂载状态及持有者清单或查询错误 |
-| `onekvm-extension storage-mode rw` | 保持可写，重启后仍生效 |
-| `onekvm-extension storage-mode auto` | 恢复按需写入 |
-| `onekvm-extension storage-mode ro` | 强制只读；有活动写入者时拒绝 |
-| `onekvm-extension storage-write-holders` | 查询申请者与选中版本，与挂载状态无关 |
+| `kvmfs` 或 `kvmfs status` | 查看策略、实际读写状态和需要持续写入的插件，查询失败时显示错误 |
+| `kvmfs --help` | 查看命令和编辑文件的操作步骤 |
+| `kvmfs --text` | 显示易读文本，终端默认使用此格式 |
+| `kvmfs --json` | 输出 JSON，管道和文件重定向默认使用此格式 |
+| `kvmfs rw` | 保持可写，重启后仍生效 |
+| `kvmfs auto` | 恢复按需写入 |
+| `kvmfs ro` | 强制只读；有活动写入者时拒绝 |
+| `kvmfs holders` | 列出需要持续写入的已启用插件及其版本，不含临时写入任务 |
 | `onekvm-extension storage-with-write <命令>` | 在写入窗口内运行一条命令，用于从 Shell 修改持久文件 |
+
+调试时若替换了正在运行的 `onekvm-extension-host`，旧进程可能仍占用已删除的文件。
+即使 `kvmfs holders` 为空，系统也可能无法切回只读。若回收服务报告 `mount point is busy`
+且宿主的 `/proc/<PID>/exe` 指向已删除的文件，在允许短暂中断控制台时重启
+`onekvm.service`，再用 `kvmfs` 确认空闲时已恢复只读。
 
 按需模式只在 NanoKVM SD 的 p4 启用（服务以 `overlayrootrwdev=/dev/mmcblk0p4` 为条件）。
 根中缺少 userdata 写入协议标记（`/usr/share/onekvm/*userdata-write-protocol`）的旧应用组件

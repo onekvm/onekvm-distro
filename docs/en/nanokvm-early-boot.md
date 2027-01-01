@@ -139,6 +139,19 @@ and opkg transactions, application deployments, media uploads, and device file o
 write window. Storage is synced when the window closes; when no write window is active and no
 extension requests continuous writes, the partition is remounted read-only.
 
+- systemd can persist service and plugin startup links, automatic time synchronization, the time
+  zone and the static hostname under `/etc`. Hold the write lease until the D-Bus request completes.
+  Starting or stopping a system service alone leaves its startup links unchanged.
+- On the first SSH connection, `dropbearkey.service` holds its own write lease while creating the
+  host key directory and generating the key. Existing keys are reused. The SSH session itself does
+  not hold this lease.
+- RF switch state and DHCP server leases are restored into `/run/onekvm-system-state`. A path
+  unit copies changes back during a short write window. Time synchronization updates a
+  timestamp under `/run/onekvm-timesync-clock` and saves it only when newer and writes
+  are allowed. Explicit read-only mode keeps these changes in memory for this boot.
+- The matching extension host runs the systemd random seed tool under the storage locks.
+  Shutdown uses the local locks because the write socket may already be stopped. In explicit
+  read-only mode, the stored seed is mixed without entropy credit and remains unchanged.
 - The extension host rebuilds the holder list from the selected versions of enabled extensions. On
   disable, a short write window covers final state writes and process exit; permissions approved at
   install time are retained for the next enable.
@@ -153,14 +166,31 @@ extension requests continuous writes, the partition is remounted read-only.
   permission; see `docs/extension-storage-write-v1.md` in
   [onekvm-extension-host](https://github.com/onekvm/onekvm-extension-host).
 
+Interactive root logins show a one-line yellow `kvmfs` hint, separated from the
+system information by a blank line. Logging in leaves the policy unchanged.
+With `auto`, an idle mount normally reports `ro` and services can request writes.
+Selecting `kvmfs ro` explicitly denies new write requests. In
+`/proc/self/mountinfo`, check the superblock options after ` - f2fs` on the
+`/mnt/storage` line. Both the root overlay and the per-mount options may still show `rw`.
+
 | Admin command | Effect |
 | --- | --- |
-| `onekvm-extension storage-mode status` | Show policy, actual mount state, and holder list or query error |
-| `onekvm-extension storage-mode rw` | Keep writable across reboots |
-| `onekvm-extension storage-mode auto` | Restore on-demand writes |
-| `onekvm-extension storage-mode ro` | Force read-only; rejected if active writers exist |
-| `onekvm-extension storage-write-holders` | Query requesters and selected versions regardless of mount state |
+| `kvmfs` or `kvmfs status` | Show the policy, current access and plugins that need continuous writes, or the query error |
+| `kvmfs --help` | Show commands and how to edit files |
+| `kvmfs --text` | Show readable text, the default in a terminal |
+| `kvmfs --json` | Print JSON, the default in pipes and redirected files |
+| `kvmfs rw` | Keep writable across reboots |
+| `kvmfs auto` | Restore on-demand writes |
+| `kvmfs ro` | Force read-only; rejected if active writers exist |
+| `kvmfs holders` | List enabled plugins that need continuous writes and their versions. Temporary writes are excluded |
 | `onekvm-extension storage-with-write <command>` | Run a command inside a write window to modify persistent files from a shell |
+
+Replacing a running `onekvm-extension-host` during debugging can leave the old
+process holding a deleted file. This can prevent a read-only remount even when
+`kvmfs holders` is empty. If the reconciliation service reports `mount point is busy`
+and the host's `/proc/<PID>/exe` points to a deleted file, restart `onekvm.service`
+when a brief console interruption is acceptable. Run `kvmfs` to confirm storage
+returns to read-only when idle.
 
 On-demand mode is enabled only on NanoKVM SD p4 (the service is conditioned on
 `overlayrootrwdev=/dev/mmcblk0p4`). Legacy application components whose root lacks the userdata

@@ -1,0 +1,89 @@
+#!/bin/sh
+set -eu
+
+# Only mirror state owned by each daemon. The network directory holds
+# DHCP server leases and is untrusted even during the initial import.
+action=$1
+kind=$2
+runtime=/run/onekvm-system-state/$kind
+persistent=/var/lib/systemd/$kind
+case "$kind" in
+    network) owner=systemd-network ;;
+    rfkill) owner=root ;;
+    *) exit 2 ;;
+esac
+[ ! -L "$persistent" ] && [ ! -L "$runtime" ] || exit 1
+
+as_owner() {
+    if [ "$owner" = root ]; then
+        "$@"
+    else
+        /usr/bin/setpriv --reuid="$owner" --regid="$owner" --clear-groups "$@"
+    fi
+}
+
+case "$action" in
+    prepare)
+        if [ ! -d "$runtime" ]; then
+            install -d -m0755 -o "$owner" -g "$owner" "$runtime"
+            as_owner "$0" restore "$kind"
+        fi
+        exit 0 ;;
+    save)
+        policy=/mnt/storage/onekvm/userdata-write-policy
+        if [ -f "$policy" ]; then
+            mode=$(cat "$policy")
+            [ "$mode" != ro ] || exit 0
+        fi
+        if [ -e /usr/share/onekvm/userdata-write-protocol ]; then
+            exec /usr/bin/onekvm-extension-host storage-with-write "$0" commit "$kind"
+        fi
+        action=commit ;;
+esac
+
+if [ "$action" = commit ]; then
+    # New images ship the empty bind mount point as root:root. Repair
+    # only this parent, never follow entries controlled by networkd.
+    if [ ! -d "$persistent" ] || [ "$(stat -c '%U:%G' "$persistent")" != "$owner:$owner" ]; then
+        install -d -m0755 -o "$owner" -g "$owner" "$persistent"
+    fi
+    as_owner "$0" persist "$kind"
+    exit 0
+fi
+
+if [ "$kind" = network ]; then
+    persistent=$persistent/dhcp-server-lease
+    runtime=$runtime/dhcp-server-lease
+fi
+case "$action" in
+    restore) src=$persistent dst=$runtime ;;
+    persist) src=$runtime dst=$persistent ;;
+    *) exit 2 ;;
+esac
+[ ! -L "$src" ] && [ ! -L "$dst" ] || exit 1
+if [ "$action" = persist ] && [ ! -d "$src" ]; then
+    exit 0
+fi
+umask 0077
+mkdir -p "$dst"
+tmp=
+trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi' EXIT
+for file in "$src"/*; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    dest=$dst/${file##*/}
+    [ ! -L "$dest" ] || exit 1
+    if [ -f "$dest" ] && cmp -s "$file" "$dest"; then
+        continue
+    fi
+    tmp=$(mktemp "$dst/.onekvm.XXXXXX")
+    cat "$file" >"$tmp"
+    mv -f "$tmp" "$dest"
+    tmp=
+done
+# networkd unlinks the last lease when a lease set becomes empty.
+if [ "$kind" = network ] && [ "$action" = persist ]; then
+    for file in "$dst"/*; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        [ -e "$src/${file##*/}" ] || rm -f "$file"
+    done
+fi

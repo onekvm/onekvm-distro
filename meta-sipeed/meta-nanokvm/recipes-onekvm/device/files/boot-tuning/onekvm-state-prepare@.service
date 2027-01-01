@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore NanoKVM %i state
+DefaultDependencies=no
+After=var-volatile-lib.service systemd-sysusers.service
+RequiresMountsFor=/var/lib/systemd
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/onekvm/onekvm-system-state prepare %i
+RemainAfterExit=yes

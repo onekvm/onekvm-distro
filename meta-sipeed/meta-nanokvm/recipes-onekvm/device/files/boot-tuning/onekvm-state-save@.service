@@ -1,0 +1,11 @@
+[Unit]
+Description=Save NanoKVM %i state
+After=onekvm-userdata-write.socket onekvm-state-prepare@%i.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Coalesce bursts before requesting write access. The path unit must stay
+# armed even when DHCP renewals exceed the default service start limit.
+ExecStartPre=/bin/sleep 1
+ExecStart=/usr/libexec/onekvm/onekvm-system-state save %i
