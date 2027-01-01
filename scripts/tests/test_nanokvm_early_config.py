@@ -40,6 +40,16 @@ class TimesyncTests(unittest.TestCase):
             self.assertEqual((root / "saved").stat().st_mtime_ns, (root / "run/clock").stat().st_mtime_ns)
             host.unlink()
             subprocess.run([save, "save"], check=True)
+            # Recheck the timestamps after obtaining the write lease. A newer
+            # stamp may have been saved by another writer while we waited.
+            saved = root / "saved"
+            newer = saved.stat().st_mtime_ns + 2_000_000_000
+            os.utime(saved, ns=(newer, newer))
+            subprocess.run([save, "save-window"], check=True)
+            self.assertEqual(saved.stat().st_mtime_ns, newer)
+            (root / "run/clock").unlink()
+            subprocess.run([save, "save-window"], check=True)
+            self.assertEqual(saved.stat().st_mtime_ns, newer)
 
 
 class SystemStateTests(unittest.TestCase):

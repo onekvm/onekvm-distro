@@ -2,6 +2,12 @@
 set -eu
 runtime=/run/onekvm-timesync-clock
 persistent=/var/lib/systemd/timesync/clock
+
+needs_save() {
+    # Some /bin/sh implementations require both files to exist for -nt.
+    [ -f "$runtime/clock" ] && { [ ! -e "$persistent" ] || [ "$runtime/clock" -nt "$persistent" ]; }
+}
+
 case "$1" in
     prepare)
         install -d -m0755 -o systemd-timesync -g systemd-timesync "$runtime"
@@ -11,8 +17,7 @@ case "$1" in
         fi
         ;;
     save)
-        [ -f "$runtime/clock" ] || exit 0
-        [ "$runtime/clock" -nt "$persistent" ] || exit 0
+        needs_save || exit 0
         policy=/mnt/storage/onekvm/userdata-write-policy
         if [ -f "$policy" ]; then
             mode=$(cat "$policy")
@@ -24,7 +29,7 @@ case "$1" in
         exec "$0" save-window
         ;;
     save-window)
-        if [ "$runtime/clock" -nt "$persistent" ]; then
+        if needs_save; then
             touch -r "$runtime/clock" "$persistent"
             sync -f "$persistent"
         fi
