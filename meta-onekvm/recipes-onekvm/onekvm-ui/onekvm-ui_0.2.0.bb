@@ -33,13 +33,8 @@ do_compile() {
     onekvm_ui_product "$ui_build"
 
     export HOME=${WORKDIR}/home
-    onekvm_web_use_shared_cache
-    export CI=1
-    mkdir -p "${HOME}"
-
     cd "$ui_build"
-    corepack ${ONEKVM_WEB_PNPM} install --frozen-lockfile
-    corepack ${ONEKVM_WEB_PNPM} run build
+    onekvm_web_run build
 
     test -f "$ui_build/dist/index.html"
     test -f "$ui_build/dist-recovery/index.html"

@@ -10,21 +10,34 @@ ONEKVM_NODE_NATIVE ??= "nodejs-bin-native"
 DEPENDS:append = " ${ONEKVM_NODE_NATIVE}"
 ONEKVM_WEB_BUILD_DIR ?= "${WORKDIR}/web-build"
 ONEKVM_WEB_SCRIPT ?= "build:web"
-# pnpm for projects whose package.json names no packageManager; matches onekvm-ui.
+# Fallback for revisions predating the packageManager field.
 ONEKVM_WEB_PNPM ?= "pnpm@10.8.0"
 # Downloaded packages are shared between recipes and machines, like sccache.
 ONEKVM_WEB_CACHE_DIR ?= "${@os.path.join(os.path.dirname(d.getVar('SSTATE_DIR')), 'web-cache')}"
 do_compile[network] = "1"
 
-onekvm_web_use_shared_cache() {
+onekvm_web_run() {
     export COREPACK_HOME=${ONEKVM_WEB_CACHE_DIR}/corepack
     export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-    export npm_config_cache=${ONEKVM_WEB_CACHE_DIR}/npm
-    export npm_config_store_dir=${ONEKVM_WEB_CACHE_DIR}/pnpm-store
+    export CI=1
+    mkdir -p "$HOME"
+
+    pnpm=${ONEKVM_WEB_PNPM}
+    if grep -q '"packageManager"' package.json; then
+        pnpm=pnpm
+    fi
+    if [ ! -f pnpm-lock.yaml ]; then
+        # The pinned terminal and OCR revisions still ship their old locks.
+        # Import only in the build copy. Never install from an unlocked tree.
+        [ -f package-lock.json ] || bbfatal "missing pnpm-lock.yaml in ${S}"
+        corepack "$pnpm" import
+    fi
+    corepack "$pnpm" install --frozen-lockfile --store-dir="${ONEKVM_WEB_CACHE_DIR}/pnpm-store"
+    corepack "$pnpm" run "$1"
 }
 
 onekvm_web_build() {
-    # A subshell keeps the directory change and npm settings out of the task.
+    # Keep the directory change and build environment local to this step.
     (
     web=${ONEKVM_WEB_BUILD_DIR}
     rm -rf "$web"
@@ -39,23 +52,7 @@ onekvm_web_build() {
     fi
 
     export HOME=${WORKDIR}/web-home
-    onekvm_web_use_shared_cache
-    export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
-    export CI=1
-    mkdir -p "$HOME"
     cd "$web"
-    if [ -f pnpm-lock.yaml ]; then
-        pnpm=${ONEKVM_WEB_PNPM}
-        if grep -q '"packageManager"' package.json; then
-            pnpm=pnpm
-        fi
-        corepack $pnpm install --frozen-lockfile
-        corepack $pnpm run ${ONEKVM_WEB_SCRIPT}
-    elif [ -f package-lock.json ]; then
-        npm ci
-        npm run ${ONEKVM_WEB_SCRIPT}
-    else
-        bbfatal "no package-lock.json or pnpm-lock.yaml in ${S}"
-    fi
+    onekvm_web_run "${ONEKVM_WEB_SCRIPT}"
     )
 }

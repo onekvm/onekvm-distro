@@ -598,8 +598,7 @@ if [ "$ONEKVM_RAUC_SIGNING" = "release" ]; then
 	RELEASE_RAUC_MOUNT="-v $ONEKVM_RAUC_RELEASE_DIR:/work/release-rauc:ro"
 fi
 
-# Web UI dist is produced by the onekvm-ui recipe (npm), not here.
-# bitbake only builds it when something depends on onekvm-ui.
+# BitBake runs the pnpm build when a target depends on onekvm-ui.
 
 SIGNING_DIR="$KAS_STATE_DIR/signing"
 # Reuse the main checkout's development keys. Generating a new keyring here
