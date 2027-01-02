@@ -418,9 +418,12 @@ default path requires no extra mounts.
 
 ### Web
 
-`onekvm-ui` and extensions inheriting `onekvm-web` share the Corepack, npm, and
-pnpm stores under the sibling `web-cache` directory next to `SSTATE_DIR`
-(`.oe/web-cache` by default).
+`onekvm-ui` and extensions inheriting `onekvm-web` share the Corepack cache
+and pnpm store in `web-cache` next to `SSTATE_DIR` (`.oe/web-cache` by default).
+Commit `pnpm-lock.yaml` with the source. The build uses the pnpm version in
+`package.json` and runs `pnpm install --frozen-lockfile`. For older revisions
+that only have `package-lock.json`, it first runs `pnpm import` in the build
+copy. The source checkout stays unchanged.
 
 ### Shared directories and cleanup
 

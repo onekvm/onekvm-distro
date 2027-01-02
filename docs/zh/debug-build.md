@@ -349,7 +349,10 @@ ONEKVM_RUST_CACHE_DIR = "/work/sccache"
 ### Web
 
 `onekvm-ui` 和继承 `onekvm-web` 的扩展共用 `SSTATE_DIR` 同级的 `web-cache`
-（默认 `.oe/web-cache`）中的 Corepack、npm 和 pnpm store。
+（默认 `.oe/web-cache`）中的 Corepack 缓存和 pnpm store。
+请随源码提交 `pnpm-lock.yaml`。构建使用 `package.json` 指定的 pnpm 版本执行
+`pnpm install --frozen-lockfile`。旧版源码只有 `package-lock.json` 时，
+先在构建副本中执行 `pnpm import`，源码工作树保持不变。
 
 ### 共享目录与清理
 
